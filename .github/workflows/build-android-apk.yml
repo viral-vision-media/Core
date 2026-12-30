@@ -1,0 +1,88 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build web bundle
+        run: npm run build
+
+      - name: Initialize Capacitor Android project
+        env:
+          CORE_APP_URL: ${{ vars.CORE_APP_URL }}
+        run: |
+          npm install --no-save @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          node -e '
+            const fs = require("fs");
+            const cfg = {
+              appId: "com.core.discipline",
+              appName: "Core",
+              webDir: "dist",
+              server: { androidScheme: "https" }
+            };
+            if (process.env.CORE_APP_URL) {
+              cfg.server.url = process.env.CORE_APP_URL;
+            }
+            fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2));
+          '
+          npx cap add android
+          node -e '
+            const fs = require("fs");
+            const p = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(p, "utf8");
+            const perms = [
+              "android.permission.RECORD_AUDIO",
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.VIBRATE"
+            ];
+            const additions = perms
+              .filter(perm => !xml.includes(perm))
+              .map(perm => `    <uses-permission android:name="${perm}" />`)
+              .join("\n");
+            if (additions) {
+              xml = xml.replace("<uses-permission android:name=\"android.permission.INTERNET\" />",
+                `<uses-permission android:name="android.permission.INTERNET" />\n${additions}`);
+              fs.writeFileSync(p, xml);
+            }
+          '
+          npx cap sync android
+
+      - name: Assemble Debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../Core-debug.apk
+
+      - name: Upload Core APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Core-Android-APK
+          path: Core-debug.apk
+          if-no-files-found: error

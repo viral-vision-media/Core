@@ -97,7 +97,10 @@ export const InstallModal: React.FC<InstallModalProps> = ({
 
         <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            Need a standalone <strong>.apk</strong> file? This web workspace can’t compile Android binaries directly, so you can paste your published app URL into a free packager like <strong>PWABuilder</strong> to generate a signed Android APK in about a minute.
+            <strong>Chrome not showing Install?</strong> Preview links (<code>ais-pre-...</code>) sit behind Google sign-in, which blocks installation. Click <strong>Publish</strong> in AI Studio first, then open the public URL in Chrome.
+          </p>
+          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+            <strong>Want an .apk file from GitHub?</strong> Push this repo via AI Studio’s <strong>GitHub</strong> panel, open your repo’s <strong>Actions → Build Android APK</strong> tab, and download <strong>Core-Android-APK</strong> (or package your published URL on <strong>pwabuilder.com</strong>).
           </p>
           <button
             type="button"
