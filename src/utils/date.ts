@@ -1,0 +1,220 @@
+import { DailyMetrics, Habit } from '../types/core';
+
+export function toDateKey(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function fromDateKey(key: string): Date {
+  const [y, m, d] = key.split('-').map(Number);
+  return new Date(y, (m || 1) - 1, d || 1);
+}
+
+export function addDays(key: string, offset: number): string {
+  const date = fromDateKey(key);
+  date.setDate(date.getDate() + offset);
+  return toDateKey(date);
+}
+
+export function getLastNDays(endKey: string, count: number): string[] {
+  const result: string[] = [];
+  for (let i = count - 1; i >= 0; i--) {
+    result.push(addDays(endKey, -i));
+  }
+  return result;
+}
+
+export function formatShortDate(key: string): string {
+  const d = fromDateKey(key);
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+export function formatWeekdayShort(key: string): string {
+  const d = fromDateKey(key);
+  return d.toLocaleDateString('en-US', { weekday: 'short' });
+}
+
+export function formatFullDate(key: string): string {
+  const d = fromDateKey(key);
+  return d.toLocaleDateString('en-US', {
+    weekday: 'long',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+export function daysBetween(startIso: string, endDate: Date = new Date()): number {
+  const start = new Date(startIso);
+  const diff = endDate.getTime() - start.getTime();
+  return Math.max(0, Math.floor(diff / (1000 * 60 * 60 * 24)));
+}
+
+export function emptyDailyMetrics(): DailyMetrics {
+  return {
+    waterMl: 0,
+    sleepHours: 0,
+    sleepQuality: 0,
+    mood: 0,
+    energy: 0,
+    workoutMinutes: 0,
+    workoutType: '',
+    focusMinutes: 0,
+    screenTimeHours: 0,
+    gratitude: '',
+  };
+}
+
+export function isHabitComplete(habit: Habit, value: number | undefined): boolean {
+  if (!value) return false;
+  return habit.type === 'boolean' ? value >= 1 : value >= habit.target;
+}
+
+export function getHabitStreak(
+  habit: Habit,
+  habitLogs: Record<string, Record<string, number>>,
+  todayKey: string
+): { current: number; best: number } {
+  let current = 0;
+  let cursor = todayKey;
+
+  // Allow today to be incomplete while preserving yesterday's streak
+  if (!isHabitComplete(habit, habitLogs[cursor]?.[habit.id])) {
+    cursor = addDays(cursor, -1);
+  }
+
+  for (let i = 0; i < 365; i++) {
+    if (isHabitComplete(habit, habitLogs[cursor]?.[habit.id])) {
+      current++;
+      cursor = addDays(cursor, -1);
+    } else {
+      break;
+    }
+  }
+
+  // Best streak across recorded dates
+  const keys = Object.keys(habitLogs).sort();
+  let best = 0;
+  let run = 0;
+  let prevKey: string | null = null;
+  for (const key of keys) {
+    if (isHabitComplete(habit, habitLogs[key]?.[habit.id])) {
+      if (prevKey && addDays(prevKey, 1) === key) {
+        run++;
+      } else {
+        run = 1;
+      }
+      if (run > best) best = run;
+      prevKey = key;
+    } else {
+      run = 0;
+      prevKey = key;
+    }
+  }
+
+  return { current, best: Math.max(best, current) };
+}
+
+export function createId(prefix: string): string {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function getGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return 'Good morning';
+  if (hour < 17) return 'Good afternoon';
+  return 'Good evening';
+}
+
+export function getMoodLabel(mood: number): string {
+  switch (mood) {
+    case 1: return 'Rough';
+    case 2: return 'Low';
+    case 3: return 'Okay';
+    case 4: return 'Good';
+    case 5: return 'Great';
+    default: return 'Unlogged';
+  }
+}
+
+/** Formats a Date object in crisp 12-hour AM/PM format (e.g., "7:45 AM" or "7:45:09 AM"). */
+export function formatTime12h(date: Date, withSeconds = false): string {
+  return date.toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+    ...(withSeconds ? { second: '2-digit' } : {}),
+    hour12: true,
+  });
+}
+
+/** Splits a Date into numeric time + AM/PM period for large hero clocks. */
+export function splitTime12h(date: Date): { time: string; seconds: string; period: string } {
+  const h24 = date.getHours();
+  const period = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  const min = String(date.getMinutes()).padStart(2, '0');
+  const sec = String(date.getSeconds()).padStart(2, '0');
+  return { time: `${h12}:${min}`, seconds: sec, period };
+}
+
+/** Formats a 24-hour "HH:MM" string into 12-hour "h:MM AM/PM". */
+export function formatHHMM12h(hhmm: string): string {
+  if (!hhmm || !hhmm.includes(':')) return hhmm || '--:--';
+  const [rawH, rawM] = hhmm.split(':').map(Number);
+  const h = Number.isFinite(rawH) ? rawH : 0;
+  const m = Number.isFinite(rawM) ? rawM : 0;
+  const period = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${String(m).padStart(2, '0')} ${period}`;
+}
+
+/** Returns minutes from now until the next occurrence of `hhmm` (0..1439). */
+export function minutesUntilHHMM(now: Date, hhmm: string): number {
+  const [h, m] = (hhmm || '00:00').split(':').map(Number);
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const targetMin = (h || 0) * 60 + (m || 0);
+  return ((targetMin - nowMin) % 1440 + 1440) % 1440;
+}
+
+/** Formats minutes as "6h 15m" or "42m". */
+export function formatDurationHm(totalMinutes: number): string {
+  const m = Math.max(0, Math.round(totalMinutes));
+  const hrs = Math.floor(m / 60);
+  const mins = m % 60;
+  if (hrs === 0) return `${mins}m`;
+  if (mins === 0) return `${hrs}h`;
+  return `${hrs}h ${mins}m`;
+}
+
+/** Checks if `now` falls inside the overnight sleep window [bedTime, wakeTime). */
+export function isWithinSleepWindow(now: Date, bedTime: string, wakeTime: string): boolean {
+  const [bh, bm] = (bedTime || '22:30').split(':').map(Number);
+  const [wh, wm] = (wakeTime || '06:00').split(':').map(Number);
+  const cur = now.getHours() * 60 + now.getMinutes();
+  const bed = (bh || 22) * 60 + (bm || 30);
+  const wake = (wh || 6) * 60 + (wm || 0);
+  if (bed === wake) return false;
+  if (bed > wake) {
+    return cur >= bed || cur < wake;
+  }
+  return cur >= bed && cur < wake;
+}
+
+/** Returns ideal bedtimes for 4, 5, and 6 full 90-minute sleep cycles before `wakeTime`. */
+export function getOptimalBedtimes(wakeTime: string): Array<{ cycles: number; hours: number; label: string }> {
+  const [wh, wm] = (wakeTime || '06:00').split(':').map(Number);
+  const wakeMin = (wh || 6) * 60 + (wm || 0);
+  return [6, 5, 4].map((cycles) => {
+    const durationMin = cycles * 90 + 15; // +15 min to fall asleep
+    const bedMin = ((wakeMin - durationMin) % 1440 + 1440) % 1440;
+    const h = String(Math.floor(bedMin / 60)).padStart(2, '0');
+    const m = String(bedMin % 60).padStart(2, '0');
+    return {
+      cycles,
+      hours: cycles * 1.5,
+      label: formatHHMM12h(`${h}:${m}`),
+    };
+  });
+}
+

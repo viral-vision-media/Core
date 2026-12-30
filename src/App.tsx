@@ -1,0 +1,1245 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  BarChart3,
+  BatteryCharging,
+  BatteryLow,
+  Bell,
+  BookOpen,
+  CheckSquare,
+  Download,
+  Droplets,
+  Dumbbell,
+  Flag,
+  Flame,
+  Hash,
+  Home,
+  Mic,
+  Moon,
+  Settings,
+  Sun,
+  Timer,
+  Utensils,
+  Wind,
+  X,
+} from 'lucide-react';
+import { BottomDock } from './components/BottomDock';
+import { ActiveLockAlert, DisciplineLockModal } from './components/DisciplineLockModal';
+import { InstallModal } from './components/InstallModal';
+import { PagesHubModal } from './components/PagesHubModal';
+import { getRandomStoicQuote } from './data/stoic';
+import { useBattery } from './hooks/useBattery';
+import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
+import { useWeather } from './hooks/useWeather';
+import { useCoreStore } from './store/useCoreStore';
+import {
+  HabitCategory,
+  MealType,
+  NavTab,
+  Reminder,
+  ReminderCategory,
+  TaskPriority,
+} from './types/core';
+import {
+  playBatteryAlertTone,
+  playHourlyChime,
+  playReminderChime,
+  speakWithGemini,
+  startAlarmSound,
+  stopAlarmSound,
+} from './utils/audio';
+import {
+  emptyDailyMetrics,
+  formatTime12h,
+  isHabitComplete,
+  isWithinSleepWindow,
+  toDateKey,
+} from './utils/date';
+import { AgentAction, AgentView } from './views/AgentView';
+import { BreathingPage } from './views/BreathingPage';
+import { ChartsView } from './views/ChartsView';
+import { GymPage } from './views/GymPage';
+import { MealsPage } from './views/MealsPage';
+import { MoreView } from './views/MoreView';
+import { RemindersPage } from './views/RemindersPage';
+import { SleepPage } from './views/SleepPage';
+import { TasksView } from './views/TasksView';
+import { TimersPage } from './views/TimersPage';
+import { TodayView } from './views/TodayView';
+import { TrackersView } from './views/TrackersView';
+import { WaterPage } from './views/WaterPage';
+
+const SIDEBAR_GROUPS: Array<{
+  title: string;
+  items: Array<{ id: NavTab; label: string; icon: typeof Home }>;
+}> = [
+  {
+    title: 'Overview',
+    items: [
+      { id: 'today', label: 'Home', icon: Home },
+      { id: 'ai', label: 'AI Voice Coach', icon: Mic },
+    ],
+  },
+  {
+    title: 'Daily Growth',
+    items: [
+      { id: 'habits', label: 'Habits', icon: Flame },
+      { id: 'counters', label: 'Counters', icon: Hash },
+      { id: 'tasks', label: 'To-Do Tasks', icon: CheckSquare },
+      { id: 'goals', label: 'Life Goals', icon: Flag },
+    ],
+  },
+  {
+    title: 'Body & Discipline',
+    items: [
+      { id: 'water', label: 'Water Intake', icon: Droplets },
+      { id: 'meals', label: 'Meals & Care', icon: Utensils },
+      { id: 'breathing', label: 'Breathing', icon: Wind },
+      { id: 'gym', label: 'Workout & Yoga', icon: Dumbbell },
+      { id: 'sleep', label: 'Sleep & Alarm', icon: Moon },
+      { id: 'timers', label: 'Timers & HIIT', icon: Timer },
+      { id: 'reminders', label: 'Reminders', icon: Bell },
+    ],
+  },
+  {
+    title: 'Insights & Tools',
+    items: [
+      { id: 'charts', label: 'Charts & Growth', icon: BarChart3 },
+      { id: 'focus', label: 'Focus Timer', icon: Timer },
+      { id: 'journal', label: 'Journal', icon: BookOpen },
+      { id: 'settings', label: 'Settings & Install', icon: Settings },
+    ],
+  },
+];
+
+const VALID_TABS = new Set<NavTab>([
+  'today',
+  'habits',
+  'counters',
+  'tasks',
+  'goals',
+  'water',
+  'meals',
+  'breathing',
+  'gym',
+  'sleep',
+  'timers',
+  'reminders',
+  'ai',
+  'charts',
+  'focus',
+  'journal',
+  'settings',
+]);
+
+export default function App() {
+  const store = useCoreStore();
+  const { data } = store;
+  const [activeTab, setActiveTab] = useState<NavTab>('today');
+  const [selectedDate, setSelectedDate] = useState<string>(toDateKey());
+  const [showInstallModal, setShowInstallModal] = useState(false);
+  const [showPagesHub, setShowPagesHub] = useState(false);
+  const [activeAlert, setActiveAlert] = useState<Reminder | null>(null);
+  const [lockAlert, setLockAlert] = useState<ActiveLockAlert | null>(null);
+  const [now, setNow] = useState(() => new Date());
+  const [speakingStoic, setSpeakingStoic] = useState(false);
+
+  const battery = useBattery();
+  const weather = useWeather();
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const isOnline = useOnlineStatus();
+
+  const lastAlarmDateRef = useRef('');
+  const lastHourChimeRef = useRef('');
+  const lastTrainingSlotRef = useRef('');
+  const batteryLastAlertMsRef = useRef(0);
+  const batterySilencedRef = useRef(false);
+  const nightWarnedRef = useRef(false);
+
+  const navigate = useCallback((tab: NavTab) => {
+    setActiveTab(tab);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  // Keep a crisp 12-hour app clock ticking
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Request AI-generated Stoic / discipline check-in line
+  const requestStoicAI = useCallback(
+    async (occasion = 'daily discipline reset'): Promise<string | null> => {
+      try {
+        const today = toDateKey();
+        const metrics = data.dailyLogs[today] || emptyDailyMetrics();
+        const doneHabits = data.habits.filter((h) => isHabitComplete(h, data.habitLogs[today]?.[h.id])).length;
+        const summary = `${doneHabits}/${data.habits.length} habits, ${metrics.waterMl}ml water, ${metrics.workoutMinutes}m workout`;
+        const res = await fetch('/api/voice/stoic', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            occasion,
+            timeText: formatTime12h(new Date()),
+            name: data.settings.name,
+            battery: battery.level,
+            summary,
+          }),
+        });
+        if (!res.ok) return null;
+        const json = (await res.json()) as { text?: string };
+        return json.text?.trim() || null;
+      } catch {
+        return null;
+      }
+    },
+    [battery.level, data.dailyLogs, data.habitLogs, data.habits, data.settings.name]
+  );
+
+  // Speak any text naturally using Gemini TTS
+  const speakText = useCallback(
+    async (text: string) => {
+      setSpeakingStoic(true);
+      try {
+        const audio = await speakWithGemini(
+          text,
+          data.settings.voiceName,
+          'Deep, calm, authoritative, grounded male Stoic mentor voice'
+        );
+        audio.onended = () => setSpeakingStoic(false);
+        audio.onerror = () => setSpeakingStoic(false);
+      } catch {
+        setSpeakingStoic(false);
+      }
+    },
+    [data.settings.voiceName]
+  );
+
+  // Speak live 12-hour time + Stoic / AI discipline briefing
+  const speakBriefing = useCallback(
+    async (customText?: string) => {
+      if (customText) {
+        await speakText(customText);
+        return;
+      }
+      setSpeakingStoic(true);
+      const timeStr = formatTime12h(new Date());
+      const aiLine = await requestStoicAI('time check and Stoic discipline nudge');
+      const fallback = getRandomStoicQuote();
+      const line = aiLine || `It is ${timeStr}. ${fallback.text} Remember: stay disciplined.`;
+      await speakText(line);
+    },
+    [requestStoicAI, speakText]
+  );
+
+  const fireReminder = useCallback(
+    (rem: Reminder) => {
+      const q = getRandomStoicQuote();
+      if (data.settings.soundAlerts) {
+        playReminderChime();
+      }
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        try {
+          new Notification(`Core — ${rem.category}`, {
+            body: `${rem.title} (${formatTime12h(new Date())})`,
+            icon: '/pwa-192x192.png',
+          });
+        } catch {
+          // Ignore notification restrictions inside iframes
+        }
+      }
+
+      if (data.settings.strictCheckIn && rem.strict) {
+        setLockAlert({
+          kind: 'reminder',
+          title: rem.title,
+          message: `It’s ${formatTime12h(new Date())}. Complete this ${rem.category.toLowerCase()} check-in before moving on.`,
+          reminder: rem,
+          quote: `${q.text} — ${q.author}`,
+        });
+      } else {
+        setActiveAlert(rem);
+      }
+
+      if (data.settings.stoicAutoVoice && rem.speakAI) {
+        requestStoicAI(`${rem.category} reminder: ${rem.title}`).then((line) => {
+          speakText(line || `${rem.title}. ${q.text}`);
+        });
+      }
+    },
+    [data.settings.soundAlerts, data.settings.stoicAutoVoice, data.settings.strictCheckIn, requestStoicAI, speakText]
+  );
+
+  const triggerAlarm = useCallback(() => {
+    if (data.settings.soundAlerts) startAlarmSound();
+    const q = getRandomStoicQuote();
+    setLockAlert({
+      kind: 'alarm',
+      title: data.settings.alarmLabel || 'Rise & win the morning',
+      message: 'This alarm rings for 30 minutes with no snooze. Solve 3 math checks or type I AM AWAKE to silence it.',
+      quote: `${q.text} — ${q.author}`,
+      alarmEndsAt: Date.now() + 30 * 60 * 1000,
+    });
+    if (data.settings.stoicAutoVoice) {
+      requestStoicAI('strong morning wake-up alarm briefing urging the man to get out of bed now').then((line) => {
+        if (line) speakText(line);
+      });
+    }
+  }, [data.settings.alarmLabel, data.settings.soundAlerts, data.settings.stoicAutoVoice, requestStoicAI, speakText]);
+
+  // Auto-stop unstoppable alarm after full 30-minute ring window
+  useEffect(() => {
+    if (lockAlert?.kind === 'alarm' && lockAlert.alarmEndsAt && now.getTime() >= lockAlert.alarmEndsAt) {
+      stopAlarmSound();
+      setLockAlert(null);
+    }
+  }, [lockAlert, now]);
+
+  // Late-night phone guard (warns once per session if opened inside sleep window)
+  useEffect(() => {
+    if (!data.settings.nightGuard || nightWarnedRef.current) return;
+    if (isWithinSleepWindow(new Date(), data.settings.bedTime, data.settings.wakeTime)) {
+      nightWarnedRef.current = true;
+      const timer = window.setTimeout(() => {
+        const q = getRandomStoicQuote();
+        setLockAlert({
+          kind: 'night',
+          title: 'You should be resting right now',
+          message: `Your sleep window started. Put the phone down soon so tomorrow starts sharp and disciplined.`,
+          quote: `${q.text} — ${q.author}`,
+        });
+        if (data.settings.stoicAutoVoice) {
+          requestStoicAI('late night phone usage warning urging user to sleep').then((line) => {
+            if (line) speakText(line);
+          });
+        }
+      }, 1500);
+      return () => window.clearTimeout(timer);
+    }
+  }, [data.settings.bedTime, data.settings.nightGuard, data.settings.stoicAutoVoice, data.settings.wakeTime, requestStoicAI, speakText]);
+
+  // Repeated low-battery voice & modal alert (every 5 minutes while <= 20% and not charging)
+  useEffect(() => {
+    if (!data.settings.batteryAlerts) return;
+    if (!battery.low || battery.charging) {
+      batterySilencedRef.current = false;
+      batteryLastAlertMsRef.current = 0;
+      return;
+    }
+
+    const alertBattery = () => {
+      if (batterySilencedRef.current || battery.level === null) return;
+      batteryLastAlertMsRef.current = Date.now();
+      if (data.settings.soundAlerts) playBatteryAlertTone();
+      setLockAlert({
+        kind: 'battery',
+        title: `Battery is low (${battery.level}%)`,
+        message: 'Plug in your charger now so your reminders and morning alarm stay alive. This alert repeats every 5 minutes until charging.',
+      });
+      if (data.settings.stoicAutoVoice) {
+        speakText(
+          `Heads up ${data.settings.name}. Your battery is at ${battery.level} percent. Please plug in your charger now.`
+        );
+      }
+    };
+
+    if (Date.now() - batteryLastAlertMsRef.current > 4.5 * 60 * 1000) {
+      alertBattery();
+    }
+
+    const repeatId = window.setInterval(alertBattery, 5 * 60 * 1000);
+    return () => window.clearInterval(repeatId);
+  }, [battery.charging, battery.level, battery.low, data.settings.batteryAlerts, data.settings.name, data.settings.soundAlerts, data.settings.stoicAutoVoice, speakText]);
+
+  // Live scheduler: Morning Alarm + Hourly Time Chime + Reminders
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const d = new Date();
+      const nowMs = d.getTime();
+      const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      const todayKey = toDateKey(d);
+
+      // Morning Alarm
+      if (
+        data.settings.alarmEnabled &&
+        hhmm === data.settings.wakeTime &&
+        lastAlarmDateRef.current !== todayKey
+      ) {
+        lastAlarmDateRef.current = todayKey;
+        triggerAlarm();
+      }
+
+      // Optional Hourly Chime
+      const hourStamp = `${todayKey}_${d.getHours()}`;
+      if (
+        data.settings.hourlyChime &&
+        d.getMinutes() === 0 &&
+        lastHourChimeRef.current !== hourStamp
+      ) {
+        lastHourChimeRef.current = hourStamp;
+        if (data.settings.soundAlerts) playHourlyChime();
+        if (data.settings.stoicAutoVoice) {
+          speakText(`It is ${formatTime12h(d)}. Reset your posture and drink a sip of water.`);
+        }
+      }
+
+      // Reminders
+      for (const rem of data.reminders) {
+        if (!rem.enabled) continue;
+
+        if (rem.snoozedUntil) {
+          if (nowMs >= new Date(rem.snoozedUntil).getTime()) {
+            store.markReminderTriggered(rem.id);
+            fireReminder(rem);
+            break;
+          }
+          continue;
+        }
+
+        const lastMs = rem.lastTriggeredAt ? new Date(rem.lastTriggeredAt).getTime() : 0;
+        if (rem.intervalMinutes > 0) {
+          const intervalMs = rem.intervalMinutes * 60000;
+          if (lastMs === 0) {
+            if (rem.time === hhmm) {
+              store.markReminderTriggered(rem.id);
+              fireReminder(rem);
+              break;
+            }
+          } else if (nowMs - lastMs >= intervalMs) {
+            store.markReminderTriggered(rem.id);
+            fireReminder(rem);
+            break;
+          }
+        } else if (rem.time === hhmm && nowMs - lastMs > 90000) {
+          store.markReminderTriggered(rem.id);
+          fireReminder(rem);
+          break;
+        }
+      }
+      // Multi-slot Daily Training Schedule (Morning / Evening / Night)
+      const slots = data.settings.trainingSchedule || [];
+      for (const slot of slots) {
+        const stamp = `${todayKey}_${slot.id}`;
+        if (slot.enabled && slot.time === hhmm && lastTrainingSlotRef.current !== stamp) {
+          lastTrainingSlotRef.current = stamp;
+          fireReminder({
+            id: `slot_${slot.id}`,
+            title: `${slot.label} ${slot.discipline} Session`,
+            category: 'Gym',
+            time: slot.time,
+            intervalMinutes: 0,
+            enabled: true,
+            strict: true,
+            speakAI: true,
+          });
+          break;
+        }
+      }
+    }, 15000);
+    return () => window.clearInterval(id);
+  }, [data.reminders, data.settings.alarmEnabled, data.settings.hourlyChime, data.settings.soundAlerts, data.settings.stoicAutoVoice, data.settings.trainingSchedule, data.settings.wakeTime, fireReminder, speakText, store, triggerAlarm]);
+
+  // Execute real Gemini agent tool calls directly on the Core store
+  const executeAgentActions = useCallback(
+    (actions: AgentAction[]): string[] => {
+      const today = toDateKey();
+      const labels: string[] = [];
+
+      for (const action of actions) {
+        const a = action.args || {};
+        switch (action.name) {
+          case 'log_water': {
+            const amt = Math.max(50, Number(a.amountMl) || 250);
+            store.addWater(today, amt);
+            labels.push(`+${amt}ml water`);
+            break;
+          }
+          case 'add_habit': {
+            const title = String(a.title || '').trim();
+            if (title) {
+              const cat = (['Health', 'Mind', 'Work', 'Growth'].includes(String(a.category))
+                ? String(a.category)
+                : 'Health') as HabitCategory;
+              const type = a.type === 'target' ? 'target' : 'boolean';
+              store.addHabit({
+                title,
+                category: cat,
+                type,
+                target: type === 'target' ? Math.max(1, Number(a.target) || 10) : 1,
+                unit: type === 'target' ? String(a.unit || 'min') : 'done',
+              });
+              labels.push(`Added habit: ${title}`);
+            }
+            break;
+          }
+          case 'toggle_habit': {
+            const q = String(a.titleMatch || '').toLowerCase();
+            const match = data.habits.find((h) => h.title.toLowerCase().includes(q));
+            if (match) {
+              const done = Boolean(a.completed);
+              store.setHabitValue(
+                today,
+                match.id,
+                done ? (match.type === 'boolean' ? 1 : match.target) : 0
+              );
+              labels.push(`${done ? 'Completed' : 'Unchecked'}: ${match.title}`);
+            }
+            break;
+          }
+          case 'add_task': {
+            const title = String(a.title || '').trim();
+            if (title) {
+              const priority = (['High', 'Medium', 'Low'].includes(String(a.priority))
+                ? String(a.priority)
+                : 'Medium') as TaskPriority;
+              store.addTask({
+                title,
+                priority,
+                category: String(a.category || 'Personal'),
+                dueDate: today,
+              });
+              labels.push(`Added task: ${title}`);
+            }
+            break;
+          }
+          case 'complete_task': {
+            const q = String(a.titleMatch || '').toLowerCase();
+            const match = data.tasks.find((t) => !t.completed && t.title.toLowerCase().includes(q));
+            if (match) {
+              store.toggleTask(match.id);
+              labels.push(`Done: ${match.title}`);
+            }
+            break;
+          }
+          case 'add_counter': {
+            const title = String(a.title || '').trim();
+            if (title) {
+              store.addCounter({
+                title,
+                unit: String(a.unit || (a.kind === 'streak' ? 'days' : 'times')),
+                step: Math.max(1, Number(a.step) || 1),
+                value: 0,
+                goal: a.goal ? Number(a.goal) : undefined,
+                kind: a.kind === 'streak' ? 'streak' : 'count',
+              });
+              labels.push(`Added counter: ${title}`);
+            }
+            break;
+          }
+          case 'update_counter': {
+            const q = String(a.titleMatch || '').toLowerCase();
+            const match = data.counters.find((c) => c.title.toLowerCase().includes(q));
+            if (match) {
+              const delta = Number(a.delta) || 1;
+              store.stepCounter(match.id, delta);
+              labels.push(`${match.title}: ${delta > 0 ? `+${delta}` : delta}`);
+            }
+            break;
+          }
+          case 'log_mood_energy': {
+            const patch: { mood?: number; energy?: number } = {};
+            if (a.mood !== undefined) patch.mood = Math.max(1, Math.min(5, Math.round(Number(a.mood))));
+            if (a.energy !== undefined) patch.energy = Math.max(1, Math.min(5, Math.round(Number(a.energy))));
+            store.updateDailyMetrics(today, patch);
+            labels.push('Logged mood/energy');
+            break;
+          }
+          case 'log_sleep': {
+            const hours = Math.max(0, Math.min(16, Number(a.hours) || 7.5));
+            const patch: { sleepHours: number; sleepQuality?: number } = { sleepHours: hours };
+            if (a.quality !== undefined) patch.sleepQuality = Math.max(1, Math.min(5, Math.round(Number(a.quality))));
+            store.updateDailyMetrics(today, patch);
+            labels.push(`Sleep: ${hours}h`);
+            break;
+          }
+          case 'log_workout': {
+            const minutes = Math.max(1, Number(a.minutes) || 20);
+            store.addWorkoutMinutes(today, minutes, String(a.workoutType || 'Workout'));
+            labels.push(`Workout: +${minutes}m`);
+            break;
+          }
+          case 'add_reminder': {
+            const title = String(a.title || '').trim();
+            if (title) {
+              const allowed = ['Water', 'Breathing', 'Gym', 'Focus', 'Sleep', 'Stoic', 'Meal', 'Care', 'Wake', 'Posture', 'General'];
+              const cat = (allowed.includes(String(a.category)) ? String(a.category) : 'General') as ReminderCategory;
+              store.addReminder({
+                title,
+                category: cat,
+                time: String(a.time || '09:00'),
+                intervalMinutes: Math.max(0, Number(a.intervalMinutes) || 0),
+                enabled: true,
+                strict: ['Water', 'Breathing', 'Gym', 'Sleep', 'Wake'].includes(cat),
+                speakAI: true,
+              });
+              labels.push(`Reminder: ${title}`);
+            }
+            break;
+          }
+          case 'remove_habit': {
+            const q = String(a.titleMatch || '').toLowerCase();
+            const match = data.habits.find((h) => h.title.toLowerCase().includes(q));
+            if (match) {
+              store.deleteHabit(match.id);
+              labels.push(`Removed habit: ${match.title}`);
+            }
+            break;
+          }
+          case 'remove_task': {
+            const q = String(a.titleMatch || '').toLowerCase();
+            const match = data.tasks.find((t) => t.title.toLowerCase().includes(q));
+            if (match) {
+              store.deleteTask(match.id);
+              labels.push(`Removed task: ${match.title}`);
+            }
+            break;
+          }
+          case 'remove_reminder': {
+            const q = String(a.titleMatch || '').toLowerCase();
+            const match = data.reminders.find((r) => r.title.toLowerCase().includes(q));
+            if (match) {
+              store.deleteReminder(match.id);
+              labels.push(`Removed reminder: ${match.title}`);
+            }
+            break;
+          }
+          case 'log_meal': {
+            const type = (['Breakfast', 'Lunch', 'Dinner', 'Snack'].includes(String(a.type))
+              ? String(a.type)
+              : 'Snack') as MealType;
+            const desc = String(a.description || '').trim();
+            if (desc) {
+              const d = new Date();
+              store.addMeal({
+                date: today,
+                type,
+                description: desc,
+                calories: a.calories ? Number(a.calories) : undefined,
+                time: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
+              });
+              labels.push(`Logged ${type}: ${desc}`);
+            }
+            break;
+          }
+          case 'log_care': {
+            const item = String(a.item || '') as 'bath' | 'skincareAm' | 'skincarePm';
+            if (['bath', 'skincareAm', 'skincarePm'].includes(item)) {
+              const done = a.done === undefined ? true : Boolean(a.done);
+              store.toggleCareCheck(today, item, done);
+              labels.push(`Updated ${item}: ${done ? 'done' : 'pending'}`);
+            }
+            break;
+          }
+          case 'set_alarm': {
+            const patch: { wakeTime?: string; alarmEnabled?: boolean; alarmLabel?: string } = {};
+            if (a.time) patch.wakeTime = String(a.time);
+            if (a.enabled !== undefined) patch.alarmEnabled = Boolean(a.enabled);
+            if (a.label) patch.alarmLabel = String(a.label);
+            store.updateSettings(patch);
+            labels.push(`Alarm updated${patch.wakeTime ? ` to ${patch.wakeTime}` : ''}`);
+            break;
+          }
+          case 'add_routine_step': {
+            const period = a.period === 'Evening' ? 'Evening' : 'Morning';
+            const title = String(a.title || '').trim();
+            const rtn = data.routines.find((r) => r.period === period) || data.routines[0];
+            if (title && rtn) {
+              store.addRoutineStep(rtn.id, title, Math.max(1, Number(a.minutes) || 5));
+              labels.push(`Added to ${period} routine: ${title}`);
+            }
+            break;
+          }
+          case 'add_journal': {
+            store.addJournalEntry({
+              date: today,
+              mood: Math.max(1, Math.min(5, Number(a.mood) || 4)),
+              win: String(a.win || ''),
+              lesson: String(a.lesson || ''),
+              gratitude: String(a.gratitude || ''),
+              note: String(a.note || ''),
+            });
+            labels.push('Saved journal entry');
+            break;
+          }
+          case 'navigate_tab': {
+            const raw = String(a.tab || 'today') as NavTab;
+            const target: NavTab = VALID_TABS.has(raw) ? raw : 'today';
+            navigate(target);
+            labels.push(`Opened ${target}`);
+            break;
+          }
+          default:
+            break;
+        }
+      }
+      return labels;
+    },
+    [data.counters, data.habits, data.reminders, data.routines, data.tasks, navigate, store]
+  );
+
+  const handleInstallButton = async () => {
+    if (isInstallable) {
+      const ok = await install();
+      if (!ok) setShowInstallModal(true);
+    } else {
+      setShowInstallModal(true);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F5F7FA] dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 flex flex-col md:flex-row">
+      {/* Spacious Grouped Desktop Sidebar (16 dedicated pages) */}
+      <aside className="hidden md:flex md:flex-col md:w-[258px] md:shrink-0 md:sticky md:top-0 md:h-screen bg-white dark:bg-[#0F151D] border-r border-slate-200 dark:border-slate-800/90 px-4 py-5 justify-between">
+        <div className="flex flex-col min-h-0 flex-1 gap-5">
+          <div className="flex items-center justify-between px-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => navigate('today')}
+              className="flex items-center gap-2.5 text-left"
+            >
+              <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true" className="shrink-0">
+                <rect width="32" height="32" rx="8" className="fill-slate-900 dark:fill-slate-800" />
+                <circle
+                  cx="16"
+                  cy="16"
+                  r="9"
+                  fill="none"
+                  stroke="#14B8A6"
+                  strokeWidth="2.8"
+                  strokeDasharray="42 57"
+                  strokeLinecap="round"
+                  transform="rotate(-90 16 16)"
+                />
+                <circle cx="16" cy="16" r="3.4" fill="#14B8A6" />
+              </svg>
+              <div className="leading-tight">
+                <span className="text-lg font-bold tracking-tight font-[var(--font-display)] text-slate-900 dark:text-white whitespace-nowrap">
+                  Core
+                </span>
+                <p className="text-[10px] font-mono text-slate-400 tabular-nums">
+                  {formatTime12h(now)}
+                </p>
+              </div>
+            </button>
+
+            {battery.supported && battery.level !== null && (
+              <span
+                className={`text-[11px] font-mono tabular-nums inline-flex items-center gap-1 ${
+                  battery.low ? 'text-rose-500 font-semibold' : 'text-slate-400'
+                }`}
+              >
+                {battery.charging ? (
+                  <BatteryCharging className="w-3.5 h-3.5 text-emerald-500" />
+                ) : battery.low ? (
+                  <BatteryLow className="w-3.5 h-3.5" />
+                ) : null}
+                {battery.level}%
+              </span>
+            )}
+          </div>
+
+          <nav className="flex-1 overflow-y-auto space-y-5 pr-1 no-scrollbar" aria-label="Main navigation">
+            {SIDEBAR_GROUPS.map((group) => (
+              <div key={group.title} className="space-y-1">
+                <p className="px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  {group.title}
+                </p>
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => navigate(item.id)}
+                      className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-teal-50 text-teal-800 dark:bg-teal-500/15 dark:text-teal-300'
+                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <Icon className="w-[17px] h-[17px] shrink-0" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </nav>
+        </div>
+
+        {/* Always-Visible Install / Download Button + Theme Toggle */}
+        <div className="space-y-2 pt-4 border-t border-slate-100 dark:border-slate-800/80 shrink-0">
+          <button
+            type="button"
+            onClick={handleInstallButton}
+            className="w-full h-10 rounded-xl bg-teal-600 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 hover:bg-teal-700 active:scale-95 transition whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            {isInstalled ? 'App Info' : 'Download / Install'}
+          </button>
+          <button
+            type="button"
+            onClick={store.toggleTheme}
+            className="w-full h-10 px-3 rounded-xl flex items-center gap-2.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors whitespace-nowrap"
+          >
+            {data.settings.theme === 'dark' ? (
+              <>
+                <Sun className="w-4 h-4" />
+                Light Mode
+              </>
+            ) : (
+              <>
+                <Moon className="w-4 h-4" />
+                Dark Mode
+              </>
+            )}
+          </button>
+        </div>
+      </aside>
+
+      {/* Mobile Top Bar (54px) with 12-hour Clock & ALWAYS-VISIBLE Install Button */}
+      <header className="md:hidden sticky top-0 z-30 h-[54px] px-4 bg-white/95 dark:bg-[#0F151D]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 pt-safe">
+        <button
+          type="button"
+          onClick={() => navigate('today')}
+          className="flex items-center gap-2 whitespace-nowrap shrink-0"
+        >
+          <svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true">
+            <rect width="32" height="32" rx="8" className="fill-slate-900 dark:fill-slate-800" />
+            <circle
+              cx="16"
+              cy="16"
+              r="9"
+              fill="none"
+              stroke="#14B8A6"
+              strokeWidth="2.8"
+              strokeDasharray="42 57"
+              strokeLinecap="round"
+              transform="rotate(-90 16 16)"
+            />
+            <circle cx="16" cy="16" r="3.4" fill="#14B8A6" />
+          </svg>
+          <span className="text-base font-bold tracking-tight font-[var(--font-display)] text-slate-900 dark:text-white">
+            Core
+          </span>
+          <span className="text-[11px] font-mono text-slate-400 tabular-nums ml-1">
+            {formatTime12h(now)}
+          </span>
+        </button>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleInstallButton}
+            className="h-9 px-3 rounded-lg bg-teal-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Install
+          </button>
+          <button
+            type="button"
+            onClick={store.toggleTheme}
+            aria-label="Toggle theme"
+            className="h-9 w-9 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            {data.settings.theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+        </div>
+      </header>
+
+      {/* Main Content Area (16 dedicated spacious pages) */}
+      <main className="flex-1 min-w-0 px-4 sm:px-8 lg:px-12 py-6 sm:py-9 pb-24 md:pb-14">
+        <div className="max-w-6xl mx-auto">
+          {activeTab === 'today' && (
+            <TodayView
+              data={data}
+              selectedDate={selectedDate}
+              battery={battery}
+              weather={weather}
+              speakingStoic={speakingStoic}
+              onSelectDate={setSelectedDate}
+              onToggleHabit={store.toggleHabit}
+              onSetHabitValue={store.setHabitValue}
+              onAddWater={store.addWater}
+              onUpdateDaily={store.updateDailyMetrics}
+              onToggleTask={store.toggleTask}
+              onQuickAddTask={(title) =>
+                store.addTask({
+                  title,
+                  priority: 'Medium',
+                  category: 'Personal',
+                  dueDate: selectedDate,
+                })
+              }
+              onAddJournalNote={(note) =>
+                store.addJournalEntry({
+                  date: selectedDate,
+                  mood: data.dailyLogs[selectedDate]?.mood || 4,
+                  win: '',
+                  lesson: '',
+                  gratitude: '',
+                  note,
+                })
+              }
+              onNavigate={navigate}
+              onSpeakBriefing={speakBriefing}
+              onRequestStoicAI={() => requestStoicAI('daily Stoic discipline drop')}
+              onTestCheckIn={() => {
+                const waterRem = data.reminders.find((r) => r.category === 'Water') || data.reminders[0];
+                if (waterRem) {
+                  setLockAlert({
+                    kind: 'reminder',
+                    title: waterRem.title,
+                    message: `It’s ${formatTime12h(new Date())}. Check in to build relentless daily discipline.`,
+                    reminder: waterRem,
+                    quote: getRandomStoicQuote().text,
+                  });
+                }
+              }}
+            />
+          )}
+
+          {activeTab === 'habits' && (
+            <TrackersView
+              forcedSection="habits"
+              data={data}
+              selectedDate={selectedDate}
+              onAddHabit={store.addHabit}
+              onDeleteHabit={store.deleteHabit}
+              onToggleHabit={store.toggleHabit}
+              onSetHabitValue={store.setHabitValue}
+              onAddCounter={store.addCounter}
+              onStepCounter={store.stepCounter}
+              onResetCounter={store.resetCounter}
+              onDeleteCounter={store.deleteCounter}
+              onAddWater={store.addWater}
+              onUpdateDaily={store.updateDailyMetrics}
+            />
+          )}
+
+          {activeTab === 'counters' && (
+            <TrackersView
+              forcedSection="counters"
+              data={data}
+              selectedDate={selectedDate}
+              onAddHabit={store.addHabit}
+              onDeleteHabit={store.deleteHabit}
+              onToggleHabit={store.toggleHabit}
+              onSetHabitValue={store.setHabitValue}
+              onAddCounter={store.addCounter}
+              onStepCounter={store.stepCounter}
+              onResetCounter={store.resetCounter}
+              onDeleteCounter={store.deleteCounter}
+              onAddWater={store.addWater}
+              onUpdateDaily={store.updateDailyMetrics}
+            />
+          )}
+
+          {activeTab === 'tasks' && (
+            <TasksView
+              forcedSection="tasks"
+              data={data}
+              onAddTask={store.addTask}
+              onToggleTask={store.toggleTask}
+              onDeleteTask={store.deleteTask}
+              onAddGoal={store.addGoal}
+              onUpdateGoalProgress={store.updateGoalProgress}
+              onToggleMilestone={store.toggleMilestone}
+              onAddMilestone={store.addMilestone}
+              onDeleteGoal={store.deleteGoal}
+              onToggleRoutineStep={store.toggleRoutineStep}
+              onResetRoutine={store.resetRoutine}
+              onAddRoutineStep={store.addRoutineStep}
+              onDeleteRoutineStep={store.deleteRoutineStep}
+              onAddRoutine={store.addRoutine}
+            />
+          )}
+
+          {activeTab === 'goals' && (
+            <TasksView
+              forcedSection="goals"
+              data={data}
+              onAddTask={store.addTask}
+              onToggleTask={store.toggleTask}
+              onDeleteTask={store.deleteTask}
+              onAddGoal={store.addGoal}
+              onUpdateGoalProgress={store.updateGoalProgress}
+              onToggleMilestone={store.toggleMilestone}
+              onAddMilestone={store.addMilestone}
+              onDeleteGoal={store.deleteGoal}
+              onToggleRoutineStep={store.toggleRoutineStep}
+              onResetRoutine={store.resetRoutine}
+              onAddRoutineStep={store.addRoutineStep}
+              onDeleteRoutineStep={store.deleteRoutineStep}
+              onAddRoutine={store.addRoutine}
+            />
+          )}
+
+          {activeTab === 'water' && (
+            <WaterPage
+              data={data}
+              onAddWater={store.addWater}
+              onResetWater={(dk) => store.updateDailyMetrics(dk, { waterMl: 0 })}
+              onToggleReminder={store.toggleReminder}
+              onAddWaterReminder={() =>
+                store.addReminder({
+                  title: 'Drink 250ml water',
+                  category: 'Water',
+                  time: '09:00',
+                  intervalMinutes: 60,
+                  enabled: true,
+                  strict: true,
+                })
+              }
+            />
+          )}
+
+          {activeTab === 'breathing' && (
+            <BreathingPage data={data} onOpenReminders={() => navigate('reminders')} />
+          )}
+
+          {activeTab === 'gym' && (
+            <GymPage
+              data={data}
+              onAddWorkoutMinutes={store.addWorkoutMinutes}
+              onUpdateSettings={store.updateSettings}
+              onOpenTimers={() => navigate('timers')}
+            />
+          )}
+
+          {activeTab === 'sleep' && (
+            <SleepPage
+              data={data}
+              onUpdateSettings={store.updateSettings}
+              onUpdateDaily={store.updateDailyMetrics}
+              onTestAlarm={triggerAlarm}
+              onOpenBreathing={() => navigate('breathing')}
+            />
+          )}
+
+          {activeTab === 'timers' && (
+            <TimersPage data={data} onAddWorkoutMinutes={store.addWorkoutMinutes} />
+          )}
+
+          {activeTab === 'reminders' && (
+            <RemindersPage
+              data={data}
+              onAddReminder={store.addReminder}
+              onToggleReminder={store.toggleReminder}
+              onDeleteReminder={store.deleteReminder}
+              onUpdateSettings={store.updateSettings}
+              onRestorePresets={store.restoreDefaultReminders}
+              onTestReminder={fireReminder}
+            />
+          )}
+
+          {activeTab === 'meals' && (
+            <MealsPage
+              meals={data.meals || []}
+              checklist={data.dailyLogs[selectedDate]?.dailyChecklist || {}}
+              onAddMeal={store.addMeal}
+              onDeleteMeal={store.deleteMeal}
+              onToggleCare={(field) => store.toggleCareCheck(selectedDate, field)}
+            />
+          )}
+
+          {activeTab === 'ai' && (
+            <AgentView
+              data={data}
+              weather={weather}
+              onExecuteActions={executeAgentActions}
+              onChangeVoice={(voiceName) => store.updateSettings({ voiceName })}
+              onToggleAutoSpeak={() => store.updateSettings({ autoSpeak: !data.settings.autoSpeak })}
+            />
+          )}
+
+          {activeTab === 'charts' && <ChartsView data={data} />}
+
+          {activeTab === 'focus' && (
+            <MoreView
+              forcedSection="focus"
+              data={data}
+              isInstallable={isInstallable}
+              isInstalled={isInstalled}
+              isIOS={isIOS}
+              onInstallApp={install}
+              onOpenInstallModal={() => setShowInstallModal(true)}
+              onNavigate={navigate}
+              onToggleTheme={store.toggleTheme}
+              onUpdateSettings={store.updateSettings}
+              onToggleModule={store.toggleModule}
+              onLogFocus={store.logFocusSession}
+              onAddJournal={store.addJournalEntry}
+              onDeleteJournal={store.deleteJournalEntry}
+              onExport={store.exportData}
+              onImport={store.importData}
+              onResetEmpty={store.resetToEmpty}
+              onRestoreSample={store.restoreSampleData}
+            />
+          )}
+
+          {activeTab === 'journal' && (
+            <MoreView
+              forcedSection="journal"
+              data={data}
+              isInstallable={isInstallable}
+              isInstalled={isInstalled}
+              isIOS={isIOS}
+              onInstallApp={install}
+              onOpenInstallModal={() => setShowInstallModal(true)}
+              onNavigate={navigate}
+              onToggleTheme={store.toggleTheme}
+              onUpdateSettings={store.updateSettings}
+              onToggleModule={store.toggleModule}
+              onLogFocus={store.logFocusSession}
+              onAddJournal={store.addJournalEntry}
+              onDeleteJournal={store.deleteJournalEntry}
+              onExport={store.exportData}
+              onImport={store.importData}
+              onResetEmpty={store.resetToEmpty}
+              onRestoreSample={store.restoreSampleData}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <MoreView
+              forcedSection="settings"
+              data={data}
+              isInstallable={isInstallable}
+              isInstalled={isInstalled}
+              isIOS={isIOS}
+              onInstallApp={install}
+              onOpenInstallModal={() => setShowInstallModal(true)}
+              onNavigate={navigate}
+              onToggleTheme={store.toggleTheme}
+              onUpdateSettings={store.updateSettings}
+              onToggleModule={store.toggleModule}
+              onLogFocus={store.logFocusSession}
+              onAddJournal={store.addJournalEntry}
+              onDeleteJournal={store.deleteJournalEntry}
+              onExport={store.exportData}
+              onImport={store.importData}
+              onResetEmpty={store.resetToEmpty}
+              onRestoreSample={store.restoreSampleData}
+            />
+          )}
+        </div>
+      </main>
+
+      {/* Upgraded Floating Glassmorphic Smart Command Dock */}
+      <BottomDock
+        activeTab={activeTab}
+        onSelect={(tab) => {
+          setShowPagesHub(false);
+          navigate(tab);
+        }}
+        onOpenAllPages={() => setShowPagesHub(true)}
+      />
+
+      {/* Non-strict Toast Banner */}
+      {activeAlert && (
+        <div className="fixed top-16 md:top-5 right-4 left-4 sm:left-auto sm:w-96 z-50 bg-white dark:bg-[#121820] border border-teal-500/50 rounded-2xl p-4 shadow-2xl animate-slide-up space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <Bell className="w-4 h-4 text-teal-600 dark:text-teal-400 mt-0.5 shrink-0" />
+              <div>
+                <p className="text-xs font-mono text-teal-700 dark:text-teal-300">
+                  {activeAlert.category} Reminder · {formatTime12h(now)}
+                </p>
+                <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                  {activeAlert.title}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveAlert(null)}
+              aria-label="Dismiss reminder"
+              className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="flex items-center gap-2">
+            {activeAlert.category === 'Water' && (
+              <button
+                type="button"
+                onClick={() => {
+                  store.addWater(toDateKey(), 250);
+                  setActiveAlert(null);
+                }}
+                className="flex-1 h-9 rounded-xl bg-sky-600 text-white text-xs font-medium"
+              >
+                Log +250ml
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                store.snoozeReminder(activeAlert.id, 10);
+                setActiveAlert(null);
+              }}
+              className="px-3 h-9 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium"
+            >
+              Snooze 10m
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Strict Discipline Lock / Morning Alarm / Night Guard / Battery Alert Modal */}
+      <DisciplineLockModal
+        alert={lockAlert}
+        now={now}
+        speaking={speakingStoic}
+        onSpeakText={speakText}
+        onComplete={() => {
+          stopAlarmSound();
+          if (lockAlert?.kind === 'battery') {
+            batterySilencedRef.current = true;
+          }
+          setLockAlert(null);
+        }}
+        onSnooze={(mins) => {
+          stopAlarmSound();
+          if (lockAlert?.reminder) {
+            store.snoozeReminder(lockAlert.reminder.id, mins);
+          }
+          setLockAlert(null);
+        }}
+        onQuickAction={(act) => {
+          if (act === 'water') store.addWater(toDateKey(), 250);
+          else if (act === 'breathing') navigate('breathing');
+          else if (act === 'gym') navigate('gym');
+          else if (act === 'sleep') navigate('sleep');
+        }}
+      />
+
+      {/* Subtle Offline Notice */}
+      {!isOnline && (
+        <div className="fixed bottom-20 md:bottom-5 left-4 right-4 sm:right-auto z-50 px-3.5 py-2 rounded-xl bg-amber-600 text-white text-xs font-medium shadow-lg">
+          Offline mode — all changes save on your device.
+        </div>
+      )}
+
+      {/* Mobile All-Pages Hub (16 dedicated pages) */}
+      <PagesHubModal
+        open={showPagesHub}
+        activeTab={activeTab}
+        data={data}
+        onSelect={navigate}
+        onClose={() => setShowPagesHub(false)}
+      />
+
+      {/* Always-Accessible Install / APK Modal */}
+      <InstallModal
+        open={showInstallModal}
+        onClose={() => setShowInstallModal(false)}
+        isInstallable={isInstallable}
+        isInstalled={isInstalled}
+        isIOS={isIOS}
+        onInstallNative={install}
+      />
+    </div>
+  );
+}

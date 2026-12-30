@@ -1,0 +1,443 @@
+import React, { useEffect, useState } from 'react';
+import {
+  AlarmClock,
+  CloudRain,
+  Moon,
+  Pause,
+  Play,
+  Radio,
+  Sparkles,
+  Volume2,
+  Waves,
+  Wind,
+} from 'lucide-react';
+import { CoreData, DailyMetrics, UserSettings } from '../types/core';
+import {
+  AmbientSoundId,
+  setAmbientVolume,
+  startAmbientSound,
+  stopAmbientSound,
+} from '../utils/audio';
+import {
+  emptyDailyMetrics,
+  formatDurationHm,
+  formatHHMM12h,
+  formatTime12h,
+  getOptimalBedtimes,
+  isWithinSleepWindow,
+  minutesUntilHHMM,
+  toDateKey,
+} from '../utils/date';
+
+interface SleepPageProps {
+  data: CoreData;
+  onUpdateSettings: (patch: Partial<UserSettings>) => void;
+  onUpdateDaily: (dateKey: string, patch: Partial<DailyMetrics>) => void;
+  onTestAlarm: () => void;
+  onOpenBreathing: () => void;
+}
+
+const SOUNDS: Array<{ id: AmbientSoundId; label: string; desc: string; icon: typeof CloudRain }> = [
+  { id: 'rain', label: 'Soft Rain', desc: 'Gentle steady rainfall', icon: CloudRain },
+  { id: 'ocean', label: 'Ocean Waves', desc: 'Slow tidal swell', icon: Waves },
+  { id: 'brown', label: 'Brown Noise', desc: 'Deep warm focus blanket', icon: Wind },
+  { id: 'drone', label: 'Night Drone', desc: '108 Hz calm meditation tone', icon: Radio },
+];
+
+export const SleepPage: React.FC<SleepPageProps> = ({
+  data,
+  onUpdateSettings,
+  onUpdateDaily,
+  onTestAlarm,
+  onOpenBreathing,
+}) => {
+  const [now, setNow] = useState(() => new Date());
+  const [sound, setSound] = useState<AmbientSoundId>('none');
+  const [volume, setVolume] = useState(0.55);
+  const [sleepTimerMin, setSleepTimerMin] = useState<number>(0);
+  const [timerSecLeft, setTimerSecLeft] = useState<number>(0);
+
+  const todayKey = toDateKey();
+  const metrics = data.dailyLogs[todayKey] || emptyDailyMetrics();
+  const inSleepWindow = isWithinSleepWindow(now, data.settings.bedTime, data.settings.wakeTime);
+  const minsToBed = minutesUntilHHMM(now, data.settings.bedTime);
+  const minsToWake = minutesUntilHHMM(now, data.settings.wakeTime);
+  const optimalBeds = getOptimalBedtimes(data.settings.wakeTime);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Auto-stop ambient sound when leaving Sleep Zone? Actually keep playing while sleeping timer runs, clean up on unmount
+  useEffect(() => {
+    return () => {
+      stopAmbientSound();
+    };
+  }, []);
+
+  // Sleep timer countdown
+  useEffect(() => {
+    if (timerSecLeft <= 0) return;
+    const id = window.setInterval(() => {
+      setTimerSecLeft((prev) => {
+        if (prev <= 1) {
+          stopAmbientSound();
+          setSound('none');
+          setSleepTimerMin(0);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [timerSecLeft]);
+
+  const toggleSound = (id: AmbientSoundId) => {
+    if (sound === id) {
+      stopAmbientSound();
+      setSound('none');
+      setTimerSecLeft(0);
+      setSleepTimerMin(0);
+    } else {
+      setSound(id);
+      startAmbientSound(id, volume);
+    }
+  };
+
+  const handleVolume = (val: number) => {
+    setVolume(val);
+    setAmbientVolume(val);
+  };
+
+  const pickTimer = (mins: number) => {
+    setSleepTimerMin(mins);
+    setTimerSecLeft(mins * 60);
+  };
+
+  return (
+    <div className="space-y-8">
+      {/* Night Sanctuary Hero */}
+      <section className="relative overflow-hidden rounded-[2rem] bg-gradient-to-br from-[#0E1528] via-[#131C35] to-[#0B101D] border border-indigo-500/25 p-6 sm:p-9 text-white shadow-xl">
+        <div
+          className="pointer-events-none absolute -top-24 -right-24 h-72 w-72 rounded-full bg-indigo-500/25 blur-3xl animate-aurora"
+          aria-hidden="true"
+        />
+        <div
+          className="pointer-events-none absolute -bottom-24 -left-16 h-64 w-64 rounded-full bg-teal-500/15 blur-3xl animate-aurora"
+          aria-hidden="true"
+        />
+
+        <div className="relative flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+          <div className="space-y-3">
+            <p className="inline-flex items-center gap-2 text-xs font-mono text-indigo-300">
+              <Moon className="w-4 h-4" />
+              Sleep & Meditation Sanctuary
+            </p>
+            <h1 className="text-4xl sm:text-5xl font-bold font-mono tabular-nums tracking-tight">
+              {formatTime12h(now, true)}
+            </h1>
+            <p className="text-sm text-slate-300 max-w-md leading-relaxed">
+              {inSleepWindow
+                ? `You are inside your sleep window (${formatHHMM12h(data.settings.bedTime)} – ${formatHHMM12h(data.settings.wakeTime)}). Step away from screens and rest deeply.`
+                : `Bedtime in ${formatDurationHm(minsToBed)} (${formatHHMM12h(data.settings.bedTime)}) · Wake-up in ${formatDurationHm(minsToWake)} (${formatHHMM12h(data.settings.wakeTime)}).`}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={onTestAlarm}
+              className="h-12 px-5 rounded-2xl bg-amber-400 text-slate-950 font-semibold text-sm inline-flex items-center gap-2 hover:bg-amber-300 active:scale-95 transition"
+            >
+              <AlarmClock className="w-4 h-4" />
+              Test Morning Alarm
+            </button>
+            <button
+              type="button"
+              onClick={onOpenBreathing}
+              className="h-12 px-5 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/15 text-white font-medium text-sm inline-flex items-center gap-2"
+            >
+              <Sparkles className="w-4 h-4 text-teal-300" />
+              4-7-8 Breathing
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Morning Alarm & Sleep Schedule */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <section className="lg:col-span-6 bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 space-y-5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <AlarmClock className="w-5 h-5 text-amber-500" />
+              <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
+                Morning Alarm
+              </h2>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={data.settings.alarmEnabled}
+              onClick={() => onUpdateSettings({ alarmEnabled: !data.settings.alarmEnabled })}
+              className={`w-12 h-7 rounded-full transition-colors p-0.5 ${
+                data.settings.alarmEnabled ? 'bg-amber-500' : 'bg-slate-300 dark:bg-slate-700'
+              }`}
+            >
+              <span
+                className={`block h-6 w-6 rounded-full bg-white shadow transition-transform ${
+                  data.settings.alarmEnabled ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <label className="block">
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                Wake-up time ({formatHHMM12h(data.settings.wakeTime)})
+              </span>
+              <input
+                type="time"
+                value={data.settings.wakeTime}
+                onChange={(e) => onUpdateSettings({ wakeTime: e.target.value })}
+                className="mt-1.5 w-full h-12 px-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D131B] font-mono text-sm"
+              />
+            </label>
+            <label className="block">
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                Bedtime ({formatHHMM12h(data.settings.bedTime)})
+              </span>
+              <input
+                type="time"
+                value={data.settings.bedTime}
+                onChange={(e) => onUpdateSettings({ bedTime: e.target.value })}
+                className="mt-1.5 w-full h-12 px-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D131B] font-mono text-sm"
+              />
+            </label>
+          </div>
+
+          <label className="block">
+            <span className="text-xs text-slate-500 dark:text-slate-400">Alarm wake message</span>
+            <input
+              type="text"
+              value={data.settings.alarmLabel}
+              onChange={(e) => onUpdateSettings({ alarmLabel: e.target.value })}
+              placeholder="Rise & win the morning"
+              className="mt-1.5 w-full h-11 px-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D131B] text-sm"
+            />
+          </label>
+
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Ideal bedtimes for {formatHHMM12h(data.settings.wakeTime)} wake-up (90-min cycles)
+            </p>
+            <div className="grid grid-cols-3 gap-2">
+              {optimalBeds.map((opt) => (
+                <div
+                  key={opt.cycles}
+                  className="rounded-2xl bg-slate-50 dark:bg-[#0D131B] border border-slate-200 dark:border-slate-800 p-3 text-center"
+                >
+                  <p className="text-sm font-bold font-mono tabular-nums text-indigo-600 dark:text-indigo-300">
+                    {opt.label}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    {opt.hours}h · {opt.cycles} cycles
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* Ambient Sound & Sleep Meditation Mixer */}
+        <section className="lg:col-span-6 bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 space-y-5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <Volume2 className="w-5 h-5 text-indigo-500" />
+              <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
+                Sleep Soundscapes
+              </h2>
+            </div>
+            {timerSecLeft > 0 && (
+              <span className="text-xs font-mono text-indigo-600 dark:text-indigo-300">
+                Off in {Math.floor(timerSecLeft / 60)}:{String(timerSecLeft % 60).padStart(2, '0')}
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            {SOUNDS.map((item) => {
+              const Icon = item.icon;
+              const active = sound === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => toggleSound(item.id)}
+                  className={`text-left p-4 rounded-2xl border transition-all flex items-start justify-between gap-2 ${
+                    active
+                      ? 'bg-indigo-600 border-indigo-600 text-white shadow-md'
+                      : 'bg-slate-50 dark:bg-[#0D131B] border-slate-200 dark:border-slate-800 hover:border-indigo-500/50'
+                  }`}
+                >
+                  <div>
+                    <Icon className={`w-5 h-5 mb-2 ${active ? 'text-white' : 'text-indigo-500'}`} />
+                    <p className="text-sm font-semibold">{item.label}</p>
+                    <p className={`text-[11px] mt-0.5 ${active ? 'text-indigo-100' : 'text-slate-500 dark:text-slate-400'}`}>
+                      {item.desc}
+                    </p>
+                  </div>
+                  {active ? <Pause className="w-4 h-4 shrink-0" /> : <Play className="w-4 h-4 opacity-40 shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="space-y-3 pt-1">
+            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+              <span>Volume</span>
+              <span className="font-mono">{Math.round(volume * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0.05}
+              max={1}
+              step={0.05}
+              value={volume}
+              onChange={(e) => handleVolume(Number(e.target.value))}
+              className="w-full accent-indigo-600"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <span className="text-xs text-slate-500 dark:text-slate-400 mr-1">Auto-stop:</span>
+            {[10, 20, 30, 45].map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => pickTimer(m)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-mono font-medium ${
+                  sleepTimerMin === m && timerSecLeft > 0
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {m}m
+              </button>
+            ))}
+          </div>
+        </section>
+      </div>
+
+      {/* Discipline Night Guard & Sleep Logger */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 space-y-4">
+          <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
+            Log Last Night&apos;s Sleep
+          </h2>
+          <div className="flex items-center justify-between">
+            <span className="text-4xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+              {metrics.sleepHours.toFixed(1)}h
+            </span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateDaily(todayKey, { sleepHours: Math.max(0, metrics.sleepHours - 0.5) })
+                }
+                className="h-11 px-4 rounded-xl border border-slate-200 dark:border-slate-700 font-mono text-sm font-semibold"
+              >
+                -0.5h
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateDaily(todayKey, { sleepHours: Math.min(14, metrics.sleepHours + 0.5) })
+                }
+                className="h-11 px-4 rounded-xl bg-slate-900 dark:bg-teal-500 text-white dark:text-slate-950 font-mono text-sm font-semibold"
+              >
+                +0.5h
+              </button>
+            </div>
+          </div>
+          <div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">Sleep Quality (1–5)</p>
+            <div className="grid grid-cols-5 gap-2">
+              {[1, 2, 3, 4, 5].map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  onClick={() => onUpdateDaily(todayKey, { sleepQuality: q })}
+                  className={`h-11 rounded-xl font-mono text-sm font-semibold ${
+                    metrics.sleepQuality === q
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 space-y-4">
+          <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
+            Sleep & Phone Guardrails
+          </h2>
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {[
+              {
+                key: 'nightGuard' as const,
+                label: 'Late-Night Phone Warning',
+                desc: 'Alerts you if you open Core after bedtime',
+                val: data.settings.nightGuard,
+              },
+              {
+                key: 'strictCheckIn' as const,
+                label: 'Strict Check-In Mode',
+                desc: 'Lock screen modal for Water, Gym & Sleep reminders',
+                val: data.settings.strictCheckIn,
+              },
+              {
+                key: 'stoicAutoVoice' as const,
+                label: 'Auto AI Stoic Voice',
+                desc: 'Speaks discipline & Stoic quotes via Gemini TTS',
+                val: data.settings.stoicAutoVoice,
+              },
+              {
+                key: 'batteryAlerts' as const,
+                label: 'Low Battery Voice Alert',
+                desc: 'Warns you when phone drops to 20% or below',
+                val: data.settings.batteryAlerts,
+              },
+            ].map((row) => (
+              <div key={row.key} className="py-3 flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-medium text-slate-900 dark:text-slate-100">{row.label}</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">{row.desc}</p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={row.val}
+                  onClick={() => onUpdateSettings({ [row.key]: !row.val })}
+                  className={`w-11 h-6 rounded-full transition-colors p-0.5 shrink-0 ${
+                    row.val ? 'bg-teal-600 dark:bg-teal-500' : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                      row.val ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+};

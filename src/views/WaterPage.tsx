@@ -1,0 +1,232 @@
+import React, { useMemo, useState } from 'react';
+import { Bell, Droplets, Minus, RotateCcw, Sparkles } from 'lucide-react';
+import { BarChart } from '../components/Charts';
+import { CoreData, Reminder } from '../types/core';
+import { playTone } from '../utils/audio';
+import { emptyDailyMetrics, formatHHMM12h, formatWeekdayShort, getLastNDays, toDateKey } from '../utils/date';
+
+interface WaterPageProps {
+  data: CoreData;
+  onAddWater: (dateKey: string, amountMl: number) => void;
+  onResetWater: (dateKey: string) => void;
+  onToggleReminder: (id: string) => void;
+  onAddWaterReminder: () => void;
+}
+
+export const WaterPage: React.FC<WaterPageProps> = ({
+  data,
+  onAddWater,
+  onResetWater,
+  onToggleReminder,
+  onAddWaterReminder,
+}) => {
+  const [pourKey, setPourKey] = useState(0);
+  const todayKey = toDateKey();
+  const metrics = data.dailyLogs[todayKey] || emptyDailyMetrics();
+  const goal = Math.max(500, data.settings.waterGoalMl);
+  const pct = Math.min(100, Math.round((metrics.waterMl / goal) * 100));
+  const waveTopPx = 228 - Math.round((pct / 100) * 208);
+
+  const waterReminder: Reminder | undefined = data.reminders.find((r) => r.category === 'Water');
+
+  const weekPoints = useMemo(() => {
+    return getLastNDays(todayKey, 7).map((k) => ({
+      label: formatWeekdayShort(k),
+      value: Math.round(((data.dailyLogs[k]?.waterMl || 0) / 1000) * 10) / 10,
+    }));
+  }, [data.dailyLogs, todayKey]);
+
+  const glassCount = Math.max(8, Math.ceil(goal / 250));
+  const remaining = Math.max(0, goal - metrics.waterMl);
+
+  const log = (amt: number) => {
+    onAddWater(todayKey, amt);
+    if (amt > 0) {
+      setPourKey((k) => k + 1);
+      if (data.settings.soundAlerts) playTone(587, 0.14, 0.04);
+      if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(12);
+    }
+  };
+
+  return (
+    <div className="space-y-8">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <p className="text-xs font-mono text-sky-600 dark:text-sky-400">Hydration Studio</p>
+          <h1 className="mt-1 text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white">
+            Water Intake
+          </h1>
+          <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400 max-w-xl">
+            Stay steady through the day. Tap any quick amount or glass to pour into your vessel.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => (waterReminder ? onToggleReminder(waterReminder.id) : onAddWaterReminder())}
+          className={`inline-flex items-center gap-2 px-4 h-11 rounded-2xl text-xs font-medium border transition-colors self-start ${
+            waterReminder?.enabled
+              ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-400/60 text-sky-800 dark:text-sky-300'
+              : 'bg-white dark:bg-[#121820] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+          }`}
+        >
+          <Bell className="w-4 h-4" />
+          {waterReminder?.enabled
+            ? `Reminder ON (${formatHHMM12h(waterReminder.time)})`
+            : 'Turn on water reminder'}
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+        {/* Centerpiece Animated Wave Vessel */}
+        <section className="lg:col-span-5 bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-8 flex flex-col items-center justify-between gap-7">
+          <div
+            className={`relative w-60 h-60 rounded-full border-4 overflow-hidden bg-slate-50 dark:bg-[#0A131F] shadow-inner flex items-center justify-center transition-all ${
+              pct >= 100
+                ? 'border-cyan-400 animate-goal-glow'
+                : 'border-sky-200/90 dark:border-sky-900/80'
+            }`}
+          >
+            {/* Animated Falling Pour Droplets */}
+            {pourKey > 0 && (
+              <div key={`pour-${pourKey}`} className="pointer-events-none absolute inset-x-0 top-0 z-20 flex justify-center gap-5">
+                <span className="h-3.5 w-2.5 rounded-full bg-gradient-to-b from-cyan-200 to-sky-500 animate-droplet-1" />
+                <span className="h-4 w-3 rounded-full bg-gradient-to-b from-white to-sky-400 animate-droplet-2" />
+                <span className="h-3 w-2.5 rounded-full bg-gradient-to-b from-cyan-100 to-sky-500 animate-droplet-3" />
+              </div>
+            )}
+
+            {/* Rising Wave Liquid */}
+            <div
+              className="absolute left-0 right-0 bottom-0 transition-all duration-700 ease-out"
+              style={{ top: `${waveTopPx}px` }}
+            >
+              {/* Glowing Meniscus Line */}
+              <div className="absolute -top-0.5 inset-x-0 h-1 bg-cyan-200/70 blur-[2px] z-10" />
+              <svg
+                className="absolute -top-5 left-0 w-[200%] h-7 text-cyan-300/70 dark:text-sky-400/50 animate-wave-slow"
+                viewBox="0 0 1200 120"
+                preserveAspectRatio="none"
+              >
+                <path fill="currentColor" d="M0,60 C150,120 350,0 600,60 C850,120 1050,0 1200,60 L1200,120 L0,120 Z" />
+              </svg>
+              <svg
+                className="absolute -top-3.5 left-0 w-[200%] h-7 text-sky-500 dark:text-sky-400 animate-wave-fast"
+                viewBox="0 0 1200 120"
+                preserveAspectRatio="none"
+              >
+                <path fill="currentColor" d="M0,60 C200,0 400,120 600,60 C800,0 1000,120 1200,60 L1200,120 L0,120 Z" />
+              </svg>
+              <div className="relative w-full h-full bg-gradient-to-b from-sky-500 via-cyan-600 to-blue-700 dark:from-sky-400 dark:via-cyan-500 dark:to-blue-800 overflow-hidden">
+                {/* Rising Micro-Bubbles */}
+                <span className="absolute bottom-2 left-[22%] h-2.5 w-2.5 rounded-full bg-white/40 animate-bubble-1" />
+                <span className="absolute bottom-1 left-[58%] h-3.5 w-3.5 rounded-full bg-cyan-100/35 animate-bubble-2" />
+                <span className="absolute bottom-3 left-[78%] h-2 w-2 rounded-full bg-white/45 animate-bubble-3" />
+              </div>
+            </div>
+
+            <div className="relative z-10 text-center">
+              {pct >= 100 && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 mb-1 rounded-full bg-white/25 backdrop-blur-sm text-[10px] font-mono font-bold text-white">
+                  <Sparkles className="w-3 h-3" /> Goal Hit
+                </span>
+              )}
+              <p className="text-5xl font-bold font-mono tabular-nums text-slate-900 dark:text-white drop-shadow-sm">
+                {pct}%
+              </p>
+              <p className="mt-1 text-xs font-mono font-semibold text-slate-800 dark:text-slate-100">
+                {(metrics.waterMl / 1000).toFixed(2)} / {(goal / 1000).toFixed(1)} L
+              </p>
+            </div>
+          </div>
+
+          <div className="w-full grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-2.5">
+            {[150, 250, 500, 750].map((amt) => (
+              <button
+                key={amt}
+                type="button"
+                onClick={() => log(amt)}
+                className="h-12 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-mono font-semibold active:scale-95 transition inline-flex items-center justify-center gap-1"
+              >
+                <Droplets className="w-3.5 h-3.5 opacity-85" /> +{amt} ml
+              </button>
+            ))}
+          </div>
+
+          <div className="w-full flex items-center justify-between pt-3 border-t border-slate-100 dark:border-slate-800/80">
+            <button
+              type="button"
+              onClick={() => log(-250)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300"
+            >
+              <Minus className="w-3.5 h-3.5" /> 250 ml
+            </button>
+            <button
+              type="button"
+              onClick={() => onResetWater(todayKey)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300"
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Reset
+            </button>
+          </div>
+        </section>
+
+        {/* Right: Glasses & 7-Day Chart */}
+        <div className="lg:col-span-7 flex flex-col gap-6">
+          <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-7 space-y-5">
+            <div className="flex items-baseline justify-between gap-4">
+              <div>
+                <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
+                  Daily Glasses
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Each glass represents 250 ml · {remaining === 0 ? 'Goal reached!' : `${remaining} ml remaining`}
+                </p>
+              </div>
+              <span className="font-mono text-sm font-semibold text-sky-600 dark:text-sky-400 tabular-nums">
+                {Math.floor(metrics.waterMl / 250)} / {glassCount}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-4 sm:grid-cols-5 gap-3">
+              {Array.from({ length: glassCount }).map((_, i) => {
+                const filled = metrics.waterMl >= (i + 1) * 250;
+                return (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={() => log(filled ? -250 : 250)}
+                    className={`h-16 rounded-2xl border flex flex-col items-center justify-center gap-1 transition-all active:scale-95 ${
+                      filled
+                        ? 'bg-sky-500/15 border-sky-500 text-sky-700 dark:text-sky-300'
+                        : 'bg-slate-50 dark:bg-[#0D131B] border-slate-200 dark:border-slate-800 text-slate-400 hover:border-sky-400/50'
+                    }`}
+                  >
+                    <Droplets className={`w-5 h-5 ${filled ? 'fill-sky-500 text-sky-500' : ''}`} />
+                    <span className="text-[11px] font-mono">Cup {i + 1}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="flex-1 bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-7">
+            <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
+              7-Day Hydration
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+              Daily liters vs. your {(goal / 1000).toFixed(1)} L target
+            </p>
+            <BarChart
+              points={weekPoints}
+              goal={goal / 1000}
+              unit="L"
+              colorClass="fill-sky-500 dark:fill-sky-400"
+              height={165}
+            />
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+};
