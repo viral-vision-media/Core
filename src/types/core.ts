@@ -6,8 +6,12 @@ export type GoalCategory = 'Health' | 'Career' | 'Learning' | 'Finance' | 'Perso
 
 export type ThemeMode = 'light' | 'dark';
 
+export const MAX_WATER_ML = 6000;
+
 export type NavTab =
   | 'today'
+  | 'discipline'
+  | 'quit'
   | 'habits'
   | 'counters'
   | 'tasks'
@@ -145,6 +149,9 @@ export interface DailyChecklist {
   makeBed?: boolean;
   openWindows?: boolean;
   cleanRoom?: boolean;
+  sunlight?: boolean;
+  coldShower?: boolean;
+  stepsDone?: boolean;
 }
 
 export interface DailyMetrics {
@@ -158,7 +165,117 @@ export interface DailyMetrics {
   focusMinutes: number;
   screenTimeHours: number;
   gratitude: string;
+  steps?: number;
+  pagesRead?: number;
+  skillMinutes?: number;
+  spentAmount?: number;
+  noSpend?: boolean;
   dailyChecklist?: DailyChecklist;
+}
+
+export interface MorningContract {
+  date: string; // YYYY-MM-DD
+  wins: string[];
+  locked: boolean;
+  signedAt: string; // ISO
+}
+
+export interface NightAudit {
+  date: string; // YYYY-MM-DD
+  keptWord: boolean;
+  distraction: string;
+  tomorrowWin: string;
+  score: number;
+  createdAt: string; // ISO
+}
+
+export type TriggerReason = 'Bored' | 'Tired' | 'Stressed' | 'Late Night' | 'Social';
+
+export interface TriggerLog {
+  id: string;
+  timestamp: string; // ISO
+  hour: number; // 0-23
+  reason: TriggerReason;
+  note: string;
+  kind: 'urge' | 'defeated' | 'relapse';
+}
+
+export type ProofCategory = 'Make Bed' | 'Clean Room' | 'Workout';
+
+export interface ProofPhoto {
+  id: string;
+  date: string; // YYYY-MM-DD
+  category: ProofCategory;
+  dataUrl: string; // compressed JPEG data URL
+  note: string;
+  createdAt: string; // ISO
+}
+
+export interface ExpenseEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  amount: number;
+  label: string;
+  category: 'Food' | 'Needs' | 'Impulse' | 'Bills' | 'Other';
+  createdAt: string; // ISO
+}
+
+export interface BodyMeasurement {
+  id: string;
+  date: string; // YYYY-MM-DD
+  weightKg: number;
+  waistCm?: number;
+  chestCm?: number;
+  armsCm?: number;
+}
+
+export interface ChallengeState {
+  id: string;
+  title: string;
+  targetDays: 7 | 30 | 75;
+  startDate: string; // YYYY-MM-DD
+  rules: string[];
+  checkIns: Record<string, boolean>; // dateKey -> completed
+  resets: number;
+}
+
+export interface ExerciseOverloadEntry {
+  bonusReps: number;
+  cleanSets: number;
+  lastUpdated: string;
+}
+
+export interface QuitHabit {
+  id: string;
+  title: string;
+  category: 'Smoking' | 'Nail Biting' | 'TV' | 'Bad Scroll' | 'Substance' | 'Other';
+  startedAt: string; // ISO timestamp for live clean clock
+  dailyCost: number; // $ saved per clean day
+  dailyMinutesWasted: number; // minutes reclaimed per clean day
+  cravingsDefeated: number;
+  resets: number;
+  why: string; // personal oath read aloud during cravings
+  replacement: string; // immediate replacement behavior
+}
+
+export interface HealthBooster {
+  id: string;
+  title: string;
+  dose: string;
+  timing: 'Morning' | 'Afternoon' | 'Evening' | 'Anytime';
+  benefit: string;
+}
+
+export interface BedEscapeState {
+  inBedNow: boolean;
+  lastStatusAt: string; // ISO
+  escapesToday: Record<string, number>; // dateKey -> times got out of bed
+  minutesOutToday: Record<string, number>; // dateKey -> active minutes out of bed
+  phoneOutOfBedRule: boolean;
+  noTvInBedRule: boolean;
+  bedEscapeStreak: number;
+  lastEscapeDate: string;
+  bedAlertIntervalMin: number;
 }
 
 export interface FocusSession {
@@ -237,6 +354,13 @@ export interface UserSettings {
   nightGuard: boolean;
   stoicAutoVoice: boolean;
   hourlyChime: boolean;
+  liteMode?: boolean;
+  dailyBudget?: number;
+  savingsGoal?: number;
+  savingsCurrent?: number;
+  readingGoalPages?: number;
+  skillGoalMinutes?: number;
+  frictionDelaySeconds?: number;
   trainingSchedule?: TrainingSlot[];
   modules: ModuleToggles;
 }
@@ -256,4 +380,16 @@ export interface CoreData {
   focusSessions: FocusSession[];
   journal: JournalEntry[];
   meals: MealEntry[];
+  contracts?: Record<string, MorningContract>;
+  nightAudits?: NightAudit[];
+  triggers?: TriggerLog[];
+  proofs?: ProofPhoto[];
+  expenses?: ExpenseEntry[];
+  measurements?: BodyMeasurement[];
+  challenge?: ChallengeState | null;
+  exerciseOverload?: Record<string, ExerciseOverloadEntry>;
+  quitHabits?: QuitHabit[];
+  healthBoosters?: HealthBooster[];
+  boosterLogs?: Record<string, Record<string, boolean>>;
+  bedEscape?: BedEscapeState;
 }

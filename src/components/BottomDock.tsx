@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import {
+  Ban,
   BarChart3,
   Bell,
   BookOpen,
@@ -15,6 +16,8 @@ import {
   Moon,
   Repeat,
   Settings,
+  Shield,
+  ShieldAlert,
   Timer,
   Utensils,
   Wind,
@@ -26,6 +29,7 @@ interface BottomDockProps {
   activeTab: NavTab;
   onSelect: (tab: NavTab) => void;
   onOpenAllPages: () => void;
+  onOpenPanic?: () => void;
 }
 
 const ONE_CLICK_MODULES: Array<{
@@ -35,6 +39,8 @@ const ONE_CLICK_MODULES: Array<{
   activeClass: string;
   barClass: string;
 }> = [
+  { id: 'discipline', label: 'Discipline', icon: Shield, activeClass: 'text-rose-600 dark:text-rose-400', barClass: 'bg-rose-500' },
+  { id: 'quit', label: 'Quit', icon: Ban, activeClass: 'text-rose-600 dark:text-rose-400', barClass: 'bg-rose-500' },
   { id: 'gym', label: 'Train', icon: Dumbbell, activeClass: 'text-emerald-600 dark:text-emerald-400', barClass: 'bg-emerald-500' },
   { id: 'water', label: 'Water', icon: Droplets, activeClass: 'text-sky-600 dark:text-sky-400', barClass: 'bg-sky-500' },
   { id: 'breathing', label: 'Breathe', icon: Wind, activeClass: 'text-teal-600 dark:text-teal-400', barClass: 'bg-teal-500' },
@@ -57,6 +63,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
   activeTab,
   onSelect,
   onOpenAllPages,
+  onOpenPanic,
 }) => {
   const activeBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -94,8 +101,18 @@ export const BottomDock: React.FC<BottomDockProps> = ({
         {/* Divider */}
         <div className="w-px h-8 bg-slate-200/80 dark:bg-slate-800 shrink-0" aria-hidden="true" />
 
-        {/* Scrollable 1-Click Direct Module Rail (16 Quick-Tap Destinations) */}
+        {/* Scrollable 1-Click Direct Module Rail */}
         <div className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar px-0.5 snap-x">
+          {onOpenPanic && (
+            <button
+              type="button"
+              onClick={onOpenPanic}
+              className="relative shrink-0 snap-start min-w-[50px] h-[52px] px-1.5 flex flex-col items-center justify-center gap-0.5 rounded-2xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 active:scale-95 transition-all"
+            >
+              <ShieldAlert className="w-[18px] h-[18px]" />
+              <span className="text-[10px] font-bold tracking-tight whitespace-nowrap">Panic</span>
+            </button>
+          )}
           {ONE_CLICK_MODULES.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;

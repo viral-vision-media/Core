@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Ban,
   BarChart3,
   BatteryCharging,
   BatteryLow,
@@ -17,16 +18,19 @@ import {
   Moon,
   Repeat,
   Settings,
+  Shield,
   Sun,
   Timer,
   Utensils,
   Wind,
   X,
 } from 'lucide-react';
+import { BedEscapeModal } from './components/BedEscapeModal';
 import { BottomDock } from './components/BottomDock';
 import { ActiveLockAlert, DisciplineLockModal } from './components/DisciplineLockModal';
 import { InstallModal } from './components/InstallModal';
 import { PagesHubModal } from './components/PagesHubModal';
+import { PanicResetModal } from './components/PanicResetModal';
 import { getRandomStoicQuote } from './data/stoic';
 import { useBattery } from './hooks/useBattery';
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
@@ -57,9 +61,12 @@ import {
   isWithinSleepWindow,
   toDateKey,
 } from './utils/date';
+import { buildVoiceBriefingText } from './utils/discipline';
+import { AddictionPage } from './views/AddictionPage';
 import { AgentAction, AgentView } from './views/AgentView';
 import { BreathingPage } from './views/BreathingPage';
 import { ChartsView } from './views/ChartsView';
+import { DisciplinePage } from './views/DisciplinePage';
 import { GymPage } from './views/GymPage';
 import { MealsPage } from './views/MealsPage';
 import { MoreView } from './views/MoreView';
@@ -79,6 +86,8 @@ const SIDEBAR_GROUPS: Array<{
     title: 'Overview',
     items: [
       { id: 'today', label: 'Home', icon: Home },
+      { id: 'discipline', label: 'Discipline HQ', icon: Shield },
+      { id: 'quit', label: 'Quit & Bed Escape', icon: Ban },
       { id: 'ai', label: 'AI Voice Coach', icon: Mic },
     ],
   },
@@ -117,6 +126,8 @@ const SIDEBAR_GROUPS: Array<{
 
 const VALID_TABS = new Set<NavTab>([
   'today',
+  'discipline',
+  'quit',
   'habits',
   'counters',
   'tasks',
@@ -143,6 +154,8 @@ export default function App() {
   const [selectedDate, setSelectedDate] = useState<string>(toDateKey());
   const [showInstallModal, setShowInstallModal] = useState(false);
   const [showPagesHub, setShowPagesHub] = useState(false);
+  const [showPanicModal, setShowPanicModal] = useState(false);
+  const [showBedEscapeModal, setShowBedEscapeModal] = useState(false);
   const [activeAlert, setActiveAlert] = useState<Reminder | null>(null);
   const [lockAlert, setLockAlert] = useState<ActiveLockAlert | null>(null);
   const [now, setNow] = useState(() => new Date());
@@ -159,6 +172,7 @@ export default function App() {
   const batteryLastAlertMsRef = useRef(0);
   const batterySilencedRef = useRef(false);
   const screenTimeLastWarnMsRef = useRef(0);
+  const bedLastAlertMsRef = useRef(0);
   const nightWarnedRef = useRef(false);
 
   const navigate = useCallback((tab: NavTab) => {
@@ -380,6 +394,24 @@ export default function App() {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       const todayKey = toDateKey();
       store.addScreenTimeMinutes(todayKey, 1);
+      store.addOutOfBedMinutes(todayKey, 1);
+
+      const bed = store.data.bedEscape;
+      const curHour = new Date().getHours();
+      if (
+        bed?.inBedNow &&
+        curHour >= 7 &&
+        curHour < 22 &&
+        Date.now() - bedLastAlertMsRef.current > (bed.bedAlertIntervalMin || 45) * 60 * 1000
+      ) {
+        bedLastAlertMsRef.current = Date.now();
+        if (data.settings.soundAlerts) playReminderChime();
+        if (data.settings.stoicAutoVoice) {
+          speakText(
+            `${data.settings.name}, you marked yourself in bed during the day. Put the phone away, drop your feet on the floor, and start your 60 second bed escape.`
+          );
+        }
+      }
 
       const usedHours = (store.data.dailyLogs[todayKey]?.screenTimeHours || 0) + 1 / 60;
       if (
@@ -498,9 +530,35 @@ export default function App() {
           break;
         }
       }
+      // Proactive Time-of-Day Male Voice Briefings (once per slot per day)
+      const h = d.getHours();
+      const slot: 'morning' | 'midday' | 'night' | null =
+        h >= 6 && h < 10 ? 'morning' : h >= 13 && h < 15 ? 'midday' : h === 21 && d.getMinutes() >= 30 ? 'night' : null;
+      if (slot && data.settings.stoicAutoVoice) {
+        const key = `core_briefing_${todayKey}_${slot}`;
+        if (!localStorage.getItem(key)) {
+          localStorage.setItem(key, '1');
+          speakText(buildVoiceBriefingText(data, slot));
+        }
+      }
+
+      // 9:30 PM Night Audit gentle prompt (if not completed today)
+      if (h === 21 && d.getMinutes() === 30) {
+        const auditDone = (data.nightAudits || []).some((a) => a.date === todayKey);
+        const promptKey = `core_night_audit_prompt_${todayKey}`;
+        if (!auditDone && !localStorage.getItem(promptKey)) {
+          localStorage.setItem(promptKey, '1');
+          setLockAlert({
+            kind: 'reminder',
+            title: '9:30 PM Night Audit — 60 Seconds',
+            message: 'Close the day honestly: Did you keep your word, what broke your focus, and what is your #1 win tomorrow?',
+            quote: 'We suffer more in imagination than in reality — review the day clearly and sleep in peace.',
+          });
+        }
+      }
     }, 15000);
     return () => window.clearInterval(id);
-  }, [data.reminders, data.settings.alarmEnabled, data.settings.hourlyChime, data.settings.soundAlerts, data.settings.stoicAutoVoice, data.settings.trainingSchedule, data.settings.wakeTime, fireReminder, speakText, store, triggerAlarm]);
+  }, [data, data.reminders, data.settings.alarmEnabled, data.settings.hourlyChime, data.settings.soundAlerts, data.settings.stoicAutoVoice, data.settings.trainingSchedule, data.settings.wakeTime, fireReminder, speakText, store, triggerAlarm]);
 
   // Execute real Gemini agent tool calls directly on the Core store
   const executeAgentActions = useCallback(
@@ -750,13 +808,85 @@ export default function App() {
             labels.push(`Opened ${target}`);
             break;
           }
+          case 'log_quit_craving': {
+            const q = String(a.habitMatch || '').toLowerCase();
+            const match = (data.quitHabits || []).find(
+              (h) => h.title.toLowerCase().includes(q) || h.category.toLowerCase().includes(q)
+            );
+            if (match) {
+              if (a.outcome === 'reset') {
+                store.resetQuitHabit(match.id);
+                labels.push(`Reset ${match.title}`);
+              } else {
+                store.recordCravingDefeated(match.id);
+                labels.push(`Craving beaten: ${match.title} (+1)`);
+              }
+            }
+            break;
+          }
+          case 'log_booster': {
+            const q = String(a.titleMatch || '').toLowerCase();
+            const match = (data.healthBoosters || []).find((b) =>
+              b.title.toLowerCase().includes(q)
+            );
+            if (match) {
+              const done = a.done === undefined ? true : Boolean(a.done);
+              store.toggleBooster(today, match.id, done);
+              labels.push(`${match.title}: ${done ? 'done' : 'pending'}`);
+            }
+            break;
+          }
+          case 'log_bed_escape': {
+            const action = String(a.action || 'open_mission');
+            if (action === 'open_mission') {
+              setShowBedEscapeModal(true);
+              labels.push('Launched 60s Bed Escape');
+            } else if (action === 'out_of_bed') {
+              store.recordBedEscape(today);
+              labels.push('Marked OUT of bed (+1 win)');
+            } else if (action === 'in_bed') {
+              store.setBedStatus(true);
+              labels.push('Marked IN bed');
+            }
+            break;
+          }
+          case 'log_expense': {
+            const amount = Math.max(0.01, Number(a.amount) || 0);
+            const label = String(a.label || 'Expense').trim();
+            const cat = (['Food', 'Needs', 'Impulse', 'Bills', 'Other'].includes(String(a.category))
+              ? String(a.category)
+              : 'Other') as 'Food' | 'Needs' | 'Impulse' | 'Bills' | 'Other';
+            if (amount > 0 && label) {
+              store.addExpense({ date: today, amount, label, category: cat });
+              labels.push(`Logged $${amount.toFixed(2)}: ${label}`);
+            }
+            break;
+          }
+          case 'toggle_no_spend': {
+            store.toggleNoSpendDay(today);
+            labels.push('Toggled No-Spend day');
+            break;
+          }
+          case 'lock_morning_contract': {
+            const rawWins = Array.isArray(a.wins) ? a.wins.map((w) => String(w || '').trim()).filter(Boolean) : [];
+            if (rawWins.length > 0) {
+              store.saveMorningContract(today, rawWins.slice(0, 3), true);
+              labels.push(`Locked ${Math.min(3, rawWins.length)} Must-Wins`);
+            }
+            break;
+          }
+          case 'open_panic_reset': {
+            setShowPanicModal(true);
+            labels.push('Opened 90s Panic Reset');
+            break;
+          }
           default:
             break;
         }
       }
       return labels;
     },
-    [data.counters, data.habits, data.reminders, data.routines, data.tasks, navigate, store]
+    [data.counters, data.habits, data.healthBoosters, data.quitHabits, data.reminders, data.routines, data.tasks, navigate, store]
   );
 
   const handleInstallButton = async () => {
@@ -981,6 +1111,10 @@ export default function App() {
                   });
                 }
               }}
+              onOpenPanic={() => setShowPanicModal(true)}
+              onToggleBooster={store.toggleBooster}
+              onSetBedStatus={store.setBedStatus}
+              onOpenBedEscape={() => setShowBedEscapeModal(true)}
             />
           )}
 
@@ -1103,12 +1237,56 @@ export default function App() {
             <BreathingPage data={data} onOpenReminders={() => navigate('reminders')} />
           )}
 
+          {activeTab === 'discipline' && (
+            <DisciplinePage
+              data={data}
+              onOpenPanic={() => setShowPanicModal(true)}
+              onSaveContract={store.saveMorningContract}
+              onSaveNightAudit={store.saveNightAudit}
+              onAddTrigger={store.addTriggerLog}
+              onDeleteTrigger={store.deleteTriggerLog}
+              onAddProof={store.addProofPhoto}
+              onDeleteProof={store.deleteProofPhoto}
+              onAddExpense={store.addExpense}
+              onDeleteExpense={store.deleteExpense}
+              onToggleNoSpend={store.toggleNoSpendDay}
+              onUpdateDailyMetrics={store.updateDailyMetrics}
+              onToggleCareCheck={store.toggleCareCheck}
+              onUpdateSettings={store.updateSettings}
+              onAddMeasurement={store.addMeasurement}
+              onDeleteMeasurement={store.deleteMeasurement}
+              onStartChallenge={store.startChallenge}
+              onCheckInChallenge={store.checkInChallengeDay}
+              onResetChallenge={store.resetChallenge}
+            />
+          )}
+
+          {activeTab === 'quit' && (
+            <AddictionPage
+              data={data}
+              onAddQuitHabit={store.addQuitHabit}
+              onDeleteQuitHabit={store.deleteQuitHabit}
+              onRecordCravingDefeated={store.recordCravingDefeated}
+              onResetQuitHabit={store.resetQuitHabit}
+              onToggleBooster={store.toggleBooster}
+              onAddHealthBooster={store.addHealthBooster}
+              onDeleteHealthBooster={store.deleteHealthBooster}
+              onSetBedStatus={store.setBedStatus}
+              onUpdateBedEscapeSettings={store.updateBedEscapeSettings}
+              onOpenBedEscape={() => setShowBedEscapeModal(true)}
+              onOpenPanicReset={() => setShowPanicModal(true)}
+              onNavigate={navigate}
+            />
+          )}
+
           {activeTab === 'gym' && (
             <GymPage
               data={data}
               onAddWorkoutMinutes={store.addWorkoutMinutes}
               onUpdateSettings={store.updateSettings}
               onOpenTimers={() => navigate('timers')}
+              onRecordOverload={store.recordExerciseOverload}
+              onAddProof={store.addProofPhoto}
             />
           )}
 
@@ -1245,6 +1423,7 @@ export default function App() {
           navigate(tab);
         }}
         onOpenAllPages={() => setShowPagesHub(true)}
+        onOpenPanic={() => setShowPanicModal(true)}
       />
 
       {/* Non-strict Toast Banner */}
@@ -1303,6 +1482,7 @@ export default function App() {
         alert={lockAlert}
         now={now}
         speaking={speakingStoic}
+        frictionDelaySeconds={data.settings.frictionDelaySeconds ?? 30}
         onSpeakText={speakText}
         onComplete={() => {
           stopAlarmSound();
@@ -1324,7 +1504,26 @@ export default function App() {
           else if (act === 'gym') navigate('gym');
           else if (act === 'sleep') navigate('sleep');
           else if (act === 'meals') navigate('meals');
+          else if (act === 'discipline') navigate('discipline');
         }}
+      />
+
+      {/* 90-Second Urge / Craving Panic Reset Modal */}
+      <PanicResetModal
+        open={showPanicModal}
+        settings={data.settings}
+        onClose={() => setShowPanicModal(false)}
+        onLogTrigger={(reason, kind, note) =>
+          store.addTriggerLog({ reason, kind, note })
+        }
+      />
+
+      {/* 60-Second Emergency Bed Escape Mission Modal */}
+      <BedEscapeModal
+        open={showBedEscapeModal}
+        settings={data.settings}
+        onClose={() => setShowBedEscapeModal(false)}
+        onComplete={() => store.recordBedEscape(toDateKey())}
       />
 
       {/* Subtle Offline Notice */}
@@ -1341,6 +1540,7 @@ export default function App() {
         data={data}
         onSelect={navigate}
         onClose={() => setShowPagesHub(false)}
+        onOpenPanic={() => setShowPanicModal(true)}
       />
 
       {/* Always-Accessible Install / APK Modal */}

@@ -23,6 +23,8 @@ import {
   Plus,
   RefreshCw,
   Repeat,
+  Shield,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Square,
@@ -31,7 +33,9 @@ import {
   Volume2,
   Wind,
 } from 'lucide-react';
+import { calculateDisciplineScore } from '../utils/discipline';
 import { BarChart, MiniRing } from '../components/Charts';
+import { LifeWidgets } from '../components/LifeWidgets';
 import { getDailyStoicQuote, getRandomStoicQuote } from '../data/stoic';
 import { BatteryState } from '../hooks/useBattery';
 import { WeatherState } from '../hooks/useWeather';
@@ -82,6 +86,10 @@ interface TodayViewProps {
   onStopSpeaking: () => void;
   onRequestStoicAI: () => Promise<string | null>;
   onTestCheckIn: () => void;
+  onOpenPanic?: () => void;
+  onToggleBooster?: (dateKey: string, boosterId: string) => void;
+  onSetBedStatus?: (inBedNow: boolean) => void;
+  onOpenBedEscape?: () => void;
 }
 
 export const TodayView: React.FC<TodayViewProps> = ({
@@ -104,6 +112,10 @@ export const TodayView: React.FC<TodayViewProps> = ({
   onStopSpeaking,
   onRequestStoicAI,
   onTestCheckIn,
+  onOpenPanic,
+  onToggleBooster,
+  onSetBedStatus,
+  onOpenBedEscape,
 }) => {
   const [quickTask, setQuickTask] = useState('');
   const [quickIdea, setQuickIdea] = useState('');
@@ -193,36 +205,11 @@ export const TodayView: React.FC<TodayViewProps> = ({
   );
   const tasksCompleted = tasksForToday.filter((t) => t.completed).length;
 
-  const disciplineScore = useMemo(() => {
-    const habitRatio = data.habits.length > 0 ? habitsCompleted / data.habits.length : 0.5;
-    const waterRatio = Math.min(1, metrics.waterMl / Math.max(1, data.settings.waterGoalMl));
-    const focusRatio = Math.min(1, metrics.focusMinutes / Math.max(1, data.settings.focusGoalMinutes));
-    const workoutRatio = Math.min(1, metrics.workoutMinutes / Math.max(1, data.settings.workoutGoalMinutes));
-    const taskRatio = tasksForToday.length > 0 ? tasksCompleted / tasksForToday.length : 0.5;
-    const sleepRatio = Math.min(1, metrics.sleepHours / Math.max(1, data.settings.sleepGoalHours));
-    return Math.round(
-      (habitRatio * 0.28 +
-        waterRatio * 0.16 +
-        workoutRatio * 0.16 +
-        focusRatio * 0.16 +
-        taskRatio * 0.14 +
-        sleepRatio * 0.1) *
-        100
-    );
-  }, [
-    data.habits.length,
-    data.settings.focusGoalMinutes,
-    data.settings.sleepGoalHours,
-    data.settings.waterGoalMl,
-    data.settings.workoutGoalMinutes,
-    habitsCompleted,
-    metrics.focusMinutes,
-    metrics.sleepHours,
-    metrics.waterMl,
-    metrics.workoutMinutes,
-    tasksCompleted,
-    tasksForToday.length,
-  ]);
+  const disciplineResult = useMemo(
+    () => calculateDisciplineScore(data, selectedDate),
+    [data, selectedDate]
+  );
+  const disciplineScore = disciplineResult.score;
 
   const momentumPoints = useMemo(() => {
     return weekDays.map((key) => {
@@ -285,6 +272,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
     icon: typeof Droplets;
     accent: string;
   }> = [
+    { id: 'discipline', label: 'Discipline HQ', stat: `${disciplineScore} · Rank ${disciplineResult.rank}`, icon: Shield, accent: 'text-rose-500' },
     { id: 'habits', label: 'Habits', stat: `${habitsCompleted}/${data.habits.length} done`, icon: Flame, accent: 'text-orange-500' },
     { id: 'tasks', label: 'To-Do Tasks', stat: `${Math.max(0, tasksForToday.length - tasksCompleted)} open`, icon: CheckSquare, accent: 'text-slate-700 dark:text-slate-200' },
     { id: 'routines', label: 'Routines', stat: `${routineStepsDone}/${routineStepsTotal} steps`, icon: Repeat, accent: 'text-emerald-500' },
@@ -444,6 +432,16 @@ export const TodayView: React.FC<TodayViewProps> = ({
                   <ShieldCheck className="w-4 h-4 text-amber-300" />
                   Check-In
                 </button>
+                {onOpenPanic && (
+                  <button
+                    type="button"
+                    onClick={onOpenPanic}
+                    className="h-12 px-4 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs inline-flex items-center gap-1.5 active:scale-95 transition whitespace-nowrap shrink-0"
+                  >
+                    <ShieldAlert className="w-4 h-4" />
+                    Panic Reset
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -506,17 +504,19 @@ export const TodayView: React.FC<TodayViewProps> = ({
             </div>
 
             <div className="min-w-0">
-              <p className="text-xs font-mono text-teal-600 dark:text-teal-400">Daily Discipline</p>
-              <h2 className="mt-0.5 text-xl font-bold text-slate-900 dark:text-white truncate">
-                {disciplineScore >= 80
-                  ? 'Locked In'
-                  : disciplineScore >= 55
-                  ? 'Building Pace'
-                  : 'Reset & Execute'}
-              </h2>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-snug">
-                Weighted score across all 6 core pillars.
+              <p className="text-xs font-mono text-teal-600 dark:text-teal-400">
+                Daily Discipline · Rank {disciplineResult.rank}
               </p>
+              <h2 className="mt-0.5 text-xl font-bold text-slate-900 dark:text-white truncate">
+                {disciplineResult.label}
+              </h2>
+              <button
+                type="button"
+                onClick={() => onNavigate('discipline')}
+                className="mt-1 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline inline-flex items-center gap-1"
+              >
+                Open Discipline HQ →
+              </button>
             </div>
           </div>
 
@@ -554,6 +554,16 @@ export const TodayView: React.FC<TodayViewProps> = ({
           </dl>
         </section>
       </div>
+
+      {/* Creative Life-Change Widgets: Bed-Loop Breaker, Quit Clocks, Garlic/Ginger Boosters, 6L Cap */}
+      <LifeWidgets
+        data={data}
+        onNavigate={onNavigate}
+        onToggleBooster={onToggleBooster}
+        onSetBedStatus={onSetBedStatus}
+        onOpenBedEscape={onOpenBedEscape}
+        onOpenPanic={onOpenPanic}
+      />
 
       {/* 2. THE THREE DAILY CORE PILLARS — Training, Hydration, Breathing */}
       <section className="grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">

@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Bell, Droplets, Minus, RotateCcw, Sparkles } from 'lucide-react';
+import { Bell, Droplets, Minus, RotateCcw, ShieldCheck, Sparkles } from 'lucide-react';
 import { BarChart } from '../components/Charts';
-import { CoreData, Reminder } from '../types/core';
+import { CoreData, MAX_WATER_ML, Reminder } from '../types/core';
 import { playWaterPourSfx, unlockAudio } from '../utils/audio';
 import { emptyDailyMetrics, formatHHMM12h, formatWeekdayShort, getLastNDays, toDateKey } from '../utils/date';
 
@@ -21,10 +21,14 @@ export const WaterPage: React.FC<WaterPageProps> = ({
   onAddWaterReminder,
 }) => {
   const [pourKey, setPourKey] = useState(0);
+  const [lockNotice, setLockNotice] = useState('');
   const todayKey = toDateKey();
   const metrics = data.dailyLogs[todayKey] || emptyDailyMetrics();
-  const goal = Math.max(500, data.settings.waterGoalMl);
-  const pct = Math.min(100, Math.round((metrics.waterMl / goal) * 100));
+  const goal = Math.min(MAX_WATER_ML, Math.max(500, data.settings.waterGoalMl));
+  const currentMl = Math.min(MAX_WATER_ML, metrics.waterMl);
+  const atSafetyCap = currentMl >= MAX_WATER_ML;
+  const pct = Math.min(100, Math.round((currentMl / goal) * 100));
+  const capPct = Math.min(100, Math.round((currentMl / MAX_WATER_ML) * 100));
   const waveTopPx = 228 - Math.round((pct / 100) * 212);
 
   const waterReminder: Reminder | undefined = data.reminders.find((r) => r.category === 'Water');
@@ -32,19 +36,29 @@ export const WaterPage: React.FC<WaterPageProps> = ({
   const weekPoints = useMemo(() => {
     return getLastNDays(todayKey, 7).map((k) => ({
       label: formatWeekdayShort(k),
-      value: Math.round(((data.dailyLogs[k]?.waterMl || 0) / 1000) * 10) / 10,
+      value: Math.round((Math.min(MAX_WATER_ML, data.dailyLogs[k]?.waterMl || 0) / 1000) * 10) / 10,
     }));
   }, [data.dailyLogs, todayKey]);
 
-  const glassCount = Math.max(8, Math.ceil(goal / 250));
-  const remaining = Math.max(0, goal - metrics.waterMl);
+  const glassCount = Math.min(24, Math.max(8, Math.ceil(goal / 250)));
+  const remaining = Math.max(0, goal - currentMl);
 
   const log = (amt: number) => {
     unlockAudio();
-    onAddWater(todayKey, amt);
-    if (amt > 0) {
+    if (amt > 0 && currentMl >= MAX_WATER_ML) {
+      setLockNotice('Locked at 6.0 L daily max for safety. Over-hydration can be harmful.');
+      return;
+    }
+    const clampedAmt = amt > 0 ? Math.min(amt, MAX_WATER_ML - currentMl) : amt;
+    if (amt > 0 && currentMl + amt >= MAX_WATER_ML) {
+      setLockNotice('Reached the 6.0 L safety lock for today.');
+    } else {
+      setLockNotice('');
+    }
+    onAddWater(todayKey, clampedAmt);
+    if (clampedAmt > 0) {
       setPourKey((k) => k + 1);
-      if (data.settings.soundAlerts) playWaterPourSfx(amt);
+      if (data.settings.soundAlerts) playWaterPourSfx(clampedAmt);
       if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate([12, 24, 16]);
     }
   };
@@ -53,19 +67,19 @@ export const WaterPage: React.FC<WaterPageProps> = ({
     <div className="space-y-8">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <p className="text-xs font-mono text-sky-600 dark:text-sky-400">Hydration Studio</p>
+          <p className="text-xs font-mono text-sky-600 dark:text-sky-400">Hydration Studio · 6.0 L Safety Lock</p>
           <h1 className="mt-1 text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white">
             Water Intake
           </h1>
           <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400 max-w-xl">
-            Stay steady through the day. Tap any quick amount or cup to pour with water sound effects.
+            Stay steady through the day. Daily intake and goals are hard-locked at 6.0 L (6,000 ml) max for your safety.
           </p>
         </div>
 
         <button
           type="button"
           onClick={() => (waterReminder ? onToggleReminder(waterReminder.id) : onAddWaterReminder())}
-          className={`inline-flex items-center gap-2 px-4 h-11 rounded-2xl text-xs font-medium border transition-colors self-start ${
+          className={`inline-flex items-center gap-2 px-4 h-11 rounded-2xl text-xs font-medium border transition-colors self-start whitespace-nowrap shrink-0 ${
             waterReminder?.enabled
               ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-400/60 text-sky-800 dark:text-sky-300'
               : 'bg-white dark:bg-[#121820] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
@@ -83,7 +97,9 @@ export const WaterPage: React.FC<WaterPageProps> = ({
         <section className="lg:col-span-5 bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-8 flex flex-col items-center justify-between gap-7">
           <div
             className={`relative w-60 h-60 rounded-full border-4 overflow-hidden bg-gradient-to-b from-slate-50 to-sky-50/70 dark:from-[#0A131F] dark:to-[#07101A] shadow-inner flex items-center justify-center transition-all ${
-              pct >= 100
+              atSafetyCap
+                ? 'border-amber-400'
+                : pct >= 100
                 ? 'border-cyan-400 animate-goal-glow'
                 : 'border-sky-200/90 dark:border-sky-900/80'
             }`}
@@ -144,18 +160,50 @@ export const WaterPage: React.FC<WaterPageProps> = ({
             </div>
 
             <div className="relative z-10 text-center">
-              {pct >= 100 && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 mb-1 rounded-full bg-white/25 backdrop-blur-sm text-[10px] font-mono font-bold text-white">
+              {atSafetyCap ? (
+                <p className="text-[11px] font-mono font-bold text-amber-700 dark:text-amber-300 mb-1 inline-flex items-center gap-1">
+                  <ShieldCheck className="w-3.5 h-3.5" /> 6.0 L Lock Hit
+                </p>
+              ) : pct >= 100 ? (
+                <p className="text-[11px] font-mono font-bold text-white mb-1 inline-flex items-center gap-1">
                   <Sparkles className="w-3 h-3" /> Goal Hit
-                </span>
-              )}
+                </p>
+              ) : null}
               <p className="text-5xl font-bold font-mono tabular-nums text-slate-900 dark:text-white drop-shadow-sm">
                 {pct}%
               </p>
-              <p className="mt-1 text-xs font-mono font-semibold text-slate-800 dark:text-slate-100">
-                {(metrics.waterMl / 1000).toFixed(2)} / {(goal / 1000).toFixed(1)} L
+              <p className="mt-1 text-xs font-mono font-semibold text-slate-800 dark:text-slate-100 tabular-nums">
+                {(currentMl / 1000).toFixed(2)} / {(goal / 1000).toFixed(1)} L
               </p>
             </div>
+          </div>
+
+          {/* Hard 6L Safety Meter */}
+          <div className="w-full space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+              <span className="inline-flex items-center gap-1">
+                <ShieldCheck className={`w-3.5 h-3.5 ${atSafetyCap ? 'text-amber-500' : 'text-emerald-500'}`} />
+                Safety cap: {(currentMl / 1000).toFixed(2)} / 6.00 L
+              </span>
+              <span>{capPct}%</span>
+            </div>
+            <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-500 ${
+                  atSafetyCap
+                    ? 'bg-amber-500'
+                    : capPct >= 80
+                    ? 'bg-sky-500'
+                    : 'bg-cyan-500'
+                }`}
+                style={{ width: `${capPct}%` }}
+              />
+            </div>
+            {(lockNotice || atSafetyCap) && (
+              <p className="text-[11px] text-amber-700 dark:text-amber-400 font-medium">
+                {lockNotice || 'Locked at 6.0 L daily max for safety. Over-hydration can be harmful.'}
+              </p>
+            )}
           </div>
 
           <div className="w-full grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-2.5">
@@ -163,8 +211,13 @@ export const WaterPage: React.FC<WaterPageProps> = ({
               <button
                 key={amt}
                 type="button"
+                disabled={atSafetyCap}
                 onClick={() => log(amt)}
-                className="h-12 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-mono font-semibold active:scale-95 transition inline-flex items-center justify-center gap-1 shadow-sm shadow-sky-600/20"
+                className={`h-12 rounded-2xl text-sm font-mono font-semibold active:scale-95 transition inline-flex items-center justify-center gap-1 ${
+                  atSafetyCap
+                    ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                    : 'bg-sky-600 hover:bg-sky-700 text-white shadow-sm shadow-sky-600/20'
+                }`}
               >
                 <Droplets className="w-3.5 h-3.5 opacity-85" /> +{amt} ml
               </button>
@@ -181,7 +234,10 @@ export const WaterPage: React.FC<WaterPageProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => onResetWater(todayKey)}
+              onClick={() => {
+                setLockNotice('');
+                onResetWater(todayKey);
+              }}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300"
             >
               <RotateCcw className="w-3.5 h-3.5" /> Reset
@@ -198,30 +254,34 @@ export const WaterPage: React.FC<WaterPageProps> = ({
                   Daily Glasses
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Each glass represents 250 ml · {remaining === 0 ? 'Goal reached!' : `${remaining} ml remaining`}
+                  250 ml each · {remaining === 0 ? (atSafetyCap ? '6.0 L safety limit reached' : 'Goal reached!') : `${remaining} ml remaining`}
                 </p>
               </div>
               <span className="font-mono text-sm font-semibold text-sky-600 dark:text-sky-400 tabular-nums">
-                {Math.floor(metrics.waterMl / 250)} / {glassCount}
+                {Math.floor(currentMl / 250)} / {glassCount}
               </span>
             </div>
 
             <div className="grid grid-cols-4 sm:grid-cols-5 gap-3">
               {Array.from({ length: glassCount }).map((_, i) => {
-                const filled = metrics.waterMl >= (i + 1) * 250;
+                const filled = currentMl >= (i + 1) * 250;
+                const disabled = !filled && atSafetyCap;
                 return (
                   <button
                     key={i}
                     type="button"
+                    disabled={disabled}
                     onClick={() => log(filled ? -250 : 250)}
                     className={`h-16 rounded-2xl border flex flex-col items-center justify-center gap-1 transition-all active:scale-95 ${
                       filled
                         ? 'bg-sky-500/15 border-sky-500 text-sky-700 dark:text-sky-300'
+                        : disabled
+                        ? 'bg-slate-50/50 dark:bg-[#0D131B]/50 border-slate-200/50 dark:border-slate-800/50 text-slate-300 dark:text-slate-600 cursor-not-allowed'
                         : 'bg-slate-50 dark:bg-[#0D131B] border-slate-200 dark:border-slate-800 text-slate-400 hover:border-sky-400/50'
                     }`}
                   >
                     <Droplets className={`w-5 h-5 ${filled ? 'fill-sky-500 text-sky-500' : ''}`} />
-                    <span className="text-[11px] font-mono">Cup {i + 1}</span>
+                    <span className="text-[11px] font-mono tabular-nums">Cup {i + 1}</span>
                   </button>
                 );
               })}
@@ -233,7 +293,7 @@ export const WaterPage: React.FC<WaterPageProps> = ({
               7-Day Hydration
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
-              Daily liters vs. your {(goal / 1000).toFixed(1)} L target
+              Daily liters vs. your {(goal / 1000).toFixed(1)} L target (capped at 6.0 L)
             </p>
             <BarChart
               points={weekPoints}

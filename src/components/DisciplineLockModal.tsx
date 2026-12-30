@@ -33,10 +33,11 @@ interface DisciplineLockModalProps {
   alert: ActiveLockAlert | null;
   now: Date;
   speaking: boolean;
+  frictionDelaySeconds?: number;
   onSpeakText: (text: string) => void;
   onComplete: () => void;
   onSnooze: (minutes: number) => void;
-  onQuickAction: (action: 'water' | 'breathing' | 'gym' | 'sleep' | 'meals') => void;
+  onQuickAction: (action: 'water' | 'breathing' | 'gym' | 'sleep' | 'meals' | 'discipline') => void;
 }
 
 interface MathChallenge {
@@ -67,6 +68,7 @@ export const DisciplineLockModal: React.FC<DisciplineLockModalProps> = ({
   alert,
   now,
   speaking,
+  frictionDelaySeconds = 30,
   onSpeakText,
   onComplete,
   onSnooze,
@@ -78,9 +80,11 @@ export const DisciplineLockModal: React.FC<DisciplineLockModalProps> = ({
   const [phraseInput, setPhraseInput] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [mode, setMode] = useState<'math' | 'phrase'>('math');
+  const [snoozeUnlockIn, setSnoozeUnlockIn] = useState(0);
 
   useEffect(() => {
-    if (alert?.kind === 'alarm') {
+    if (!alert) return;
+    if (alert.kind === 'alarm') {
       setSolvedCount(0);
       setChallenge(makeMathChallenge());
       setMathInput('');
@@ -88,7 +92,17 @@ export const DisciplineLockModal: React.FC<DisciplineLockModalProps> = ({
       setFeedback(null);
       setMode('math');
     }
-  }, [alert?.kind, alert?.title, alert?.alarmEndsAt]);
+    const isStrict = Boolean(alert.reminder?.strict) || alert.kind === 'night' || alert.kind === 'screentime';
+    setSnoozeUnlockIn(isStrict ? Math.max(0, Math.min(60, frictionDelaySeconds)) : 0);
+  }, [alert?.kind, alert?.title, alert?.alarmEndsAt, alert?.reminder?.strict, frictionDelaySeconds]);
+
+  useEffect(() => {
+    if (!alert || snoozeUnlockIn <= 0) return;
+    const id = window.setInterval(() => {
+      setSnoozeUnlockIn((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [alert, snoozeUnlockIn]);
 
   if (!alert) return null;
 
@@ -428,23 +442,36 @@ export const DisciplineLockModal: React.FC<DisciplineLockModalProps> = ({
                 </button>
               )}
 
-              <div className="flex items-center justify-center gap-2">
+              <div className="flex items-center justify-center gap-2 flex-wrap">
                 <button
                   type="button"
                   onClick={onComplete}
-                  className="px-4 h-10 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="px-4 h-10 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
                 >
                   Mark Checked In
                 </button>
                 <button
                   type="button"
+                  disabled={snoozeUnlockIn > 0}
                   onClick={() => onSnooze(10)}
-                  className="px-4 h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
+                  className="px-4 h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 disabled:opacity-60 whitespace-nowrap shrink-0"
                 >
                   <ShieldAlert className="w-3.5 h-3.5 text-amber-500" />
-                  Snooze 10m
+                  {snoozeUnlockIn > 0 ? `Snooze locked (${snoozeUnlockIn}s)` : 'Snooze 10m'}
                 </button>
               </div>
+              {category === 'Wake' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onQuickAction('discipline');
+                    onComplete();
+                  }}
+                  className="w-full h-10 rounded-xl text-xs font-semibold text-teal-600 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/30"
+                >
+                  Lock Morning Contract (3 Must-Wins) →
+                </button>
+              )}
             </div>
           )}
         </div>

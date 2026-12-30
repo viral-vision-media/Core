@@ -64,6 +64,17 @@ export const TrackersView: React.FC<TrackersViewProps> = ({
   const [cStep, setCStep] = useState(1);
   const [cGoal, setCGoal] = useState('');
   const [cKind, setCKind] = useState<'count' | 'streak'>('count');
+  const [pendingResetId, setPendingResetId] = useState<string | null>(null);
+  const [resetCountdown, setResetCountdown] = useState(0);
+  const delaySec = Math.max(5, Math.min(60, data.settings.frictionDelaySeconds ?? 30));
+
+  React.useEffect(() => {
+    if (!pendingResetId || resetCountdown <= 0) return;
+    const id = window.setInterval(() => {
+      setResetCountdown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [pendingResetId, resetCountdown]);
 
   const todayKey = toDateKey();
   const last14 = useMemo(() => getLastNDays(todayKey, 14), [todayKey]);
@@ -535,14 +546,52 @@ export const TrackersView: React.FC<TrackersViewProps> = ({
                           Auto-counted since {new Date(cnt.startedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
                         </p>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => onResetCounter(cnt.id)}
-                        aria-label="Reset counter"
-                        className="h-11 w-11 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 hover:text-slate-900 dark:hover:text-white active:scale-95 transition"
-                      >
-                        <RotateCcw className="w-4 h-4" />
-                      </button>
+                      {cnt.kind === 'streak' && pendingResetId === cnt.id ? (
+                        <div className="flex items-center gap-1.5">
+                          {resetCountdown > 0 ? (
+                            <span className="text-[11px] font-mono font-bold text-amber-600 dark:text-amber-400 whitespace-nowrap">
+                              Wait {resetCountdown}s
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onResetCounter(cnt.id);
+                                setPendingResetId(null);
+                              }}
+                              className="h-9 px-2.5 rounded-lg bg-rose-600 text-white text-[11px] font-bold whitespace-nowrap"
+                            >
+                              Reset Now
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPendingResetId(null);
+                              setResetCountdown(0);
+                            }}
+                            className="h-9 px-2 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px]"
+                          >
+                            Keep
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (cnt.kind === 'streak') {
+                              setPendingResetId(cnt.id);
+                              setResetCountdown(delaySec);
+                            } else {
+                              onResetCounter(cnt.id);
+                            }
+                          }}
+                          aria-label="Reset counter"
+                          className="h-11 w-11 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 hover:text-slate-900 dark:hover:text-white active:scale-95 transition shrink-0"
+                        >
+                          <RotateCcw className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 );

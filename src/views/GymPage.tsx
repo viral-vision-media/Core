@@ -17,8 +17,10 @@ import {
   Sparkles,
   Square,
   Timer,
+  Trophy,
   Volume2,
   VolumeX,
+  Zap,
 } from 'lucide-react';
 import {
   ExerciseAnimation,
@@ -38,11 +40,16 @@ import {
 import { formatHHMM12h, formatTime12h, toDateKey } from '../utils/date';
 import { parseQuickLocalCommand, parseWorkoutVoiceCommand } from '../utils/quickCommand';
 
+import { Camera } from 'lucide-react';
+import { compressProofImage } from '../utils/discipline';
+
 interface GymPageProps {
   data: CoreData;
   onAddWorkoutMinutes: (dateKey: string, minutes: number, workoutType?: string) => void;
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
   onOpenTimers: () => void;
+  onRecordOverload?: (exerciseId: string, stepBonus?: number, reset?: boolean) => void;
+  onAddProof?: (dateKey: string, category: 'Make Bed' | 'Clean Room' | 'Workout', dataUrl: string, note: string) => void;
 }
 
 const DISCIPLINES: Array<{
@@ -113,15 +120,21 @@ export const GymPage: React.FC<GymPageProps> = ({
   onAddWorkoutMinutes,
   onUpdateSettings,
   onOpenTimers,
+  onRecordOverload,
+  onAddProof,
 }) => {
   const [discipline, setDiscipline] = useState<TrainingDiscipline>('Calisthenics');
   const [selected, setSelected] = useState<ExerciseSpec>(EXERCISES[0]);
   const [flowQueue, setFlowQueue] = useState<ExerciseSpec['id'][]>([]);
   const [flowLabel, setFlowLabel] = useState<string | null>(null);
+  const proofInputRef = useRef<HTMLInputElement | null>(null);
+  const [proofSaved, setProofSaved] = useState(false);
 
   // Challenge & rep state
   const [targetSets, setTargetSets] = useState(EXERCISES[0].defaultSets);
-  const [targetReps, setTargetReps] = useState(EXERCISES[0].defaultReps);
+  const [targetReps, setTargetReps] = useState(
+    EXERCISES[0].defaultReps + (data.exerciseOverload?.[EXERCISES[0].id]?.bonusReps || 0)
+  );
   const [currentSet, setCurrentSet] = useState(1);
   const [speed, setSpeed] = useState<'slow' | 'normal' | 'fast'>('normal');
   const [voiceEnabled, setVoiceEnabled] = useState(true);
@@ -167,6 +180,50 @@ export const GymPage: React.FC<GymPageProps> = ({
       // Ignore
     }
   }, [log, todayKey]);
+
+  const [prs, setPrs] = useState<Record<string, number>>(() => {
+    try {
+      const raw = localStorage.getItem('core_gym_prs_v1');
+      if (raw) return JSON.parse(raw) as Record<string, number>;
+    } catch {
+      // Ignore
+    }
+    return {};
+  });
+  const [newPrFlash, setNewPrFlash] = useState(false);
+  const tapTimesRef = useRef<number[]>([]);
+  const [repsPerMin, setRepsPerMin] = useState(0);
+  const [combo, setCombo] = useState(0);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('core_gym_prs_v1', JSON.stringify(prs));
+    } catch {
+      // Ignore
+    }
+  }, [prs]);
+
+  const recordTapTempo = useCallback((delta = 1) => {
+    const now = Date.now();
+    const recent = [...tapTimesRef.current.filter((t) => now - t < 15000), now];
+    tapTimesRef.current = recent;
+    if (recent.length >= 2) {
+      const spanMin = Math.max(0.05, (now - recent[0]) / 60000);
+      setRepsPerMin(Math.min(180, Math.round((recent.length - 1) / spanMin)));
+    }
+    setCombo((c) => c + delta);
+  }, []);
+
+  const sessionVolume = useMemo(() => {
+    return log.reduce(
+      (acc, item) => {
+        if (item.unit === 'reps') acc.reps += item.amount;
+        else acc.sec += item.amount;
+        return acc;
+      },
+      { reps: 0, sec: 0 }
+    );
+  }, [log]);
 
   const coachTickRef = useRef<number | null>(null);
   const repsRef = useRef(0);
@@ -286,8 +343,9 @@ export const GymPage: React.FC<GymPageProps> = ({
       stopActiveSpeech();
       setSelected(ex);
       setDiscipline(ex.category);
+      const bonus = data.exerciseOverload?.[ex.id]?.bonusReps || 0;
       setTargetSets(ex.defaultSets);
-      setTargetReps(ex.defaultReps);
+      setTargetReps(ex.defaultReps + bonus);
       setCurrentSet(1);
       setReps(0);
       setHoldSec(0);
@@ -298,15 +356,17 @@ export const GymPage: React.FC<GymPageProps> = ({
         setFlowLabel(null);
       }
       setCoachBanner(
-        `Ready: ${ex.name} — ${ex.defaultSets} sets × ${ex.defaultReps} ${ex.unit}. Tap Start AI Coach or Live Mic.`
+        `Ready: ${ex.name} — ${ex.defaultSets} sets × ${ex.defaultReps + bonus} ${ex.unit}${
+          bonus > 0 ? ` (+${bonus} overload)` : ''
+        }. Tap Start AI Coach or Live Mic.`
       );
       if (liveTrainer.isLive) {
         liveTrainer.sendTextCue(
-          `User switched to ${ex.name} (${ex.category}). Target ${ex.defaultSets} sets of ${ex.defaultReps} ${ex.unit}. Give a brief 1-sentence cue.`
+          `User switched to ${ex.name} (${ex.category}). Target ${ex.defaultSets} sets of ${ex.defaultReps + bonus} ${ex.unit}. Give a brief 1-sentence cue.`
         );
       }
     },
-    [clearCoachLoop, liveTrainer]
+    [clearCoachLoop, data.exerciseOverload, liveTrainer]
   );
 
   const saveSet = useCallback(
@@ -331,6 +391,12 @@ export const GymPage: React.FC<GymPageProps> = ({
         ...prev,
       ]);
       onAddWorkoutMinutes(todayKey, estMin, selected.name);
+      if (loggedAmount > (prs[selected.id] || 0)) {
+        setPrs((prev) => ({ ...prev, [selected.id]: loggedAmount }));
+        setNewPrFlash(true);
+        window.setTimeout(() => setNewPrFlash(false), 3200);
+      }
+      setCombo(0);
       if (data.settings.soundAlerts) playTone(740, 0.24, 0.06);
 
       const queueIdx = flowQueue.indexOf(selected.id);
@@ -347,13 +413,16 @@ export const GymPage: React.FC<GymPageProps> = ({
       }
 
       if (allSetsDone) {
+        const stepBonus = selected.unit === 'sec' ? 5 : 1;
+        onRecordOverload?.(selected.id, stepBonus, false);
+        setTargetReps((prev) => prev + stepBonus);
         setReps(0);
         setHoldSec(0);
         setCurrentSet(1);
         setChallengeState('idle');
         setRestLeft(0);
-        speakRealAI('Set complete! Great discipline.');
-        speakDynamicMotivation('completed all sets cleanly', loggedAmount);
+        speakRealAI(`All sets complete! Progressive overload leveled up plus ${stepBonus} ${selected.unit} for next time.`);
+        speakDynamicMotivation('completed all sets cleanly and leveled up target', loggedAmount);
         return;
       }
 
@@ -369,6 +438,7 @@ export const GymPage: React.FC<GymPageProps> = ({
       data.settings.soundAlerts,
       flowQueue,
       onAddWorkoutMinutes,
+      onRecordOverload,
       pickExercise,
       selected,
       speakDynamicMotivation,
@@ -921,58 +991,225 @@ export const GymPage: React.FC<GymPageProps> = ({
             </div>
           </div>
 
-          {/* Center Tactile Counter / Rest Ring */}
-          <div className="relative flex items-center justify-center py-1">
-            {popKey > 0 && selected.unit === 'reps' && (
-              <span
-                key={`rp-${popKey}`}
-                className="pointer-events-none absolute h-44 w-44 rounded-full border-2 border-teal-500 animate-ripple"
-              />
+          {/* Progressive Overload & Proof Snap Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] px-1">
+            <div className="flex items-center gap-2 font-mono text-slate-500 dark:text-slate-400">
+              <span>
+                Overload:{' '}
+                <strong className="text-emerald-600 dark:text-emerald-400">
+                  +{data.exerciseOverload?.[selected.id]?.bonusReps || 0} {selected.unit}
+                </strong>
+              </span>
+              {(data.exerciseOverload?.[selected.id]?.bonusReps || 0) > 0 && onRecordOverload && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onRecordOverload(selected.id, 0, true);
+                    setTargetReps(selected.defaultReps);
+                  }}
+                  className="underline text-slate-400 hover:text-rose-500"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+            {onAddProof && (
+              <>
+                <input
+                  ref={proofInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    try {
+                      const url = await compressProofImage(file);
+                      onAddProof(todayKey, 'Workout', url, `${selected.name} · ${targetSets}×${targetReps}`);
+                      setProofSaved(true);
+                      window.setTimeout(() => setProofSaved(false), 2200);
+                    } catch {
+                      // Ignore invalid image
+                    }
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => proofInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 px-2.5 h-8 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                >
+                  <Camera className="w-3.5 h-3.5 text-teal-500" />
+                  {proofSaved ? 'Proof Saved ✓' : 'Snap Proof'}
+                </button>
+              </>
             )}
-            <button
-              key={`rb-${popKey}`}
-              type="button"
-              onClick={() => {
-                if (challengeState === 'resting') return;
-                if (selected.unit === 'reps') {
-                  setReps((r) => r + 1);
-                  setPopKey((k) => k + 1);
-                  if (data.settings.soundAlerts) playRepTick();
-                } else {
-                  if (challengeState === 'active') pauseChallenge(false);
-                  else startOrResumeChallenge();
-                }
-              }}
-              className={`relative h-44 w-44 rounded-full text-white shadow-xl flex flex-col items-center justify-center select-none active:scale-95 transition-all bg-gradient-to-br ${
-                challengeState === 'resting'
-                  ? 'from-amber-500 to-orange-600'
-                  : challengeState === 'active'
-                  ? 'from-emerald-500 to-teal-600 ring-4 ring-emerald-400/40'
-                  : 'from-slate-800 via-slate-900 to-teal-950'
-              }`}
-            >
-              <span className="text-[10px] font-mono uppercase tracking-wider opacity-85">
-                {challengeState === 'resting'
-                  ? 'Rest timer'
-                  : challengeState === 'active'
-                  ? 'AI Pace Active'
-                  : selected.unit === 'sec'
-                  ? 'Tap to hold'
-                  : 'Tap rep or Start'}
-              </span>
-              <span className="text-5xl font-bold font-mono tabular-nums my-1 leading-none">
-                {challengeState === 'resting'
-                  ? `${restLeft}s`
-                  : selected.unit === 'sec'
-                  ? `${holdSec}s`
-                  : reps}
-              </span>
-              <span className="text-xs font-mono opacity-85">
-                {challengeState === 'resting'
-                  ? 'Recover · breathe'
-                  : `${pct}% of ${targetReps} ${selected.unit}`}
-              </span>
-            </button>
+          </div>
+
+          {/* PR, Tempo & Today's Session Volume Bar */}
+          <div className="grid grid-cols-3 gap-2 text-center">
+            <div className={`rounded-xl border px-2 py-2 ${
+              newPrFlash
+                ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-400 text-amber-700 dark:text-amber-300'
+                : 'bg-slate-50 dark:bg-[#0D131B] border-slate-200/70 dark:border-slate-800'
+            }`}>
+              <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
+                <Trophy className="w-3 h-3 text-amber-500" /> Best PR
+              </p>
+              <p className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                {prs[selected.id] || 0} {selected.unit}
+              </p>
+            </div>
+            <div className="rounded-xl bg-slate-50 dark:bg-[#0D131B] border border-slate-200/70 dark:border-slate-800 px-2 py-2">
+              <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
+                <Zap className="w-3 h-3 text-teal-500" /> Tempo
+              </p>
+              <p className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                {selected.unit === 'reps' ? `${repsPerMin}/m` : `${holdSec}s`}
+              </p>
+            </div>
+            <div className="rounded-xl bg-slate-50 dark:bg-[#0D131B] border border-slate-200/70 dark:border-slate-800 px-2 py-2">
+              <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                Today Vol
+              </p>
+              <p className="text-sm font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                {sessionVolume.reps}r · {sessionVolume.sec}s
+              </p>
+            </div>
+          </div>
+
+          {/* Center Tactile Counter / Rest Ring */}
+          <div className="relative flex flex-col items-center justify-center gap-3 py-1">
+            <div className="relative flex items-center justify-center">
+              {popKey > 0 && selected.unit === 'reps' && (
+                <span
+                  key={`rp-${popKey}`}
+                  className="pointer-events-none absolute h-46 w-46 rounded-full border-2 border-teal-500 animate-ripple"
+                />
+              )}
+              <button
+                key={`rb-${popKey}`}
+                type="button"
+                onClick={() => {
+                  if (challengeState === 'resting') return;
+                  if (selected.unit === 'reps') {
+                    const nextVal = reps + 1;
+                    setReps(nextVal);
+                    setPopKey((k) => k + 1);
+                    recordTapTempo(1);
+                    if (data.settings.soundAlerts) playRepTick(nextVal % 5 === 0 || nextVal >= targetReps);
+                    if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(10);
+                  } else {
+                    if (challengeState === 'active') pauseChallenge(false);
+                    else startOrResumeChallenge();
+                  }
+                }}
+                className={`relative h-46 w-46 rounded-full text-white shadow-xl flex flex-col items-center justify-center select-none active:scale-95 transition-all bg-gradient-to-br ${
+                  challengeState === 'resting'
+                    ? 'from-amber-500 to-orange-600'
+                    : challengeState === 'active'
+                    ? 'from-emerald-500 to-teal-600 ring-4 ring-emerald-400/40'
+                    : newPrFlash
+                    ? 'from-amber-500 to-teal-600 ring-4 ring-amber-300/60'
+                    : 'from-slate-800 via-slate-900 to-teal-950'
+                }`}
+              >
+                <span className="text-[10px] font-mono uppercase tracking-wider opacity-85">
+                  {challengeState === 'resting'
+                    ? 'Rest timer'
+                    : newPrFlash
+                    ? 'NEW PR!'
+                    : challengeState === 'active'
+                    ? 'AI Pace Active'
+                    : selected.unit === 'sec'
+                    ? 'Tap to hold'
+                    : combo >= 5
+                    ? `${combo}x Combo`
+                    : 'Tap rep or Start'}
+                </span>
+                <span className="text-5xl font-bold font-mono tabular-nums my-1 leading-none">
+                  {challengeState === 'resting'
+                    ? `${restLeft}s`
+                    : selected.unit === 'sec'
+                    ? `${holdSec}s`
+                    : reps}
+                </span>
+                <span className="text-xs font-mono opacity-85 tabular-nums">
+                  {challengeState === 'resting'
+                    ? 'Recover · breathe'
+                    : `${pct}% of ${targetReps} ${selected.unit}`}
+                </span>
+              </button>
+            </div>
+
+            {/* Quick Burst Rep/Hold Buttons OR Rest +30s / Skip */}
+            {challengeState === 'resting' ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRestLeft((r) => r + 30)}
+                  className="h-9 px-3.5 rounded-xl border border-amber-400/70 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 text-xs font-mono font-semibold"
+                >
+                  +30s Rest
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRestLeft(0);
+                    setChallengeState('idle');
+                    speakRealAI('Rest skipped. Back in position!');
+                  }}
+                  className="h-9 px-3.5 rounded-xl bg-teal-600 text-white text-xs font-semibold inline-flex items-center gap-1"
+                >
+                  <SkipForward className="w-3.5 h-3.5" /> Skip Rest
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                {selected.unit === 'reps' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setReps((r) => Math.max(0, r - 1))}
+                      className="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-600 dark:text-slate-300"
+                    >
+                      −1
+                    </button>
+                    {[1, 5, 10].map((burst) => (
+                      <button
+                        key={burst}
+                        type="button"
+                        onClick={() => {
+                          setReps((r) => r + burst);
+                          setPopKey((k) => k + 1);
+                          recordTapTempo(burst);
+                          if (data.settings.soundAlerts) playRepTick(burst >= 5);
+                        }}
+                        className="h-9 px-3.5 rounded-xl bg-slate-900 dark:bg-teal-500/20 text-white dark:text-teal-300 border border-transparent dark:border-teal-500/40 text-xs font-mono font-bold active:scale-95 transition"
+                      >
+                        +{burst}
+                      </button>
+                    ))}
+                  </>
+                ) : (
+                  [10, 15, 30].map((secAdd) => (
+                    <button
+                      key={secAdd}
+                      type="button"
+                      onClick={() => {
+                        setHoldSec((s) => s + secAdd);
+                        setPopKey((k) => k + 1);
+                        if (data.settings.soundAlerts) playRepTick(true);
+                      }}
+                      className="h-9 px-3.5 rounded-xl bg-slate-900 dark:bg-teal-500/20 text-white dark:text-teal-300 border border-transparent dark:border-teal-500/40 text-xs font-mono font-bold active:scale-95 transition"
+                    >
+                      +{secAdd}s
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
           </div>
 
           {/* Primary Coach Controls + Mic */}

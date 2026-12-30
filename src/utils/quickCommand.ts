@@ -29,6 +29,25 @@ export type QuickCommandResult =
       tab: NavTab;
       reply: string;
     }
+  | {
+      kind: 'booster';
+      titleMatch: string;
+      reply: string;
+    }
+  | {
+      kind: 'bed_escape';
+      mode: 'escape' | 'in_bed' | 'out_bed';
+      reply: string;
+    }
+  | {
+      kind: 'quit_craving';
+      habitMatch: string;
+      reply: string;
+    }
+  | {
+      kind: 'panic';
+      reply: string;
+    }
   | null;
 
 const EXERCISE_ALIASES: Array<{ patterns: RegExp[]; id: ExerciseSpec['id'] }> = [
@@ -102,28 +121,82 @@ export function parseQuickLocalCommand(raw: string): QuickCommandResult {
     const mlMatch = text.match(/(\d{2,4})\s*ml\b/i);
     const glassMatch = text.match(/(\d+)\s*glass(?:es)?\b/i);
     if (literMatch) {
-      const amountMl = Math.min(3000, Math.max(100, Math.round(Number(literMatch[1]) * 1000)));
+      const amountMl = Math.min(6000, Math.max(100, Math.round(Number(literMatch[1]) * 1000)));
       return {
         kind: 'water',
         amountMl,
-        reply: `Logged +${amountMl}ml water. Stay hydrated.`,
+        reply: `Logged +${amountMl}ml water (daily total hard-locked at 6.0 L max for safety).`,
       };
     }
     if (mlMatch) {
-      const amountMl = Math.min(3000, Math.max(50, Number(mlMatch[1])));
+      const amountMl = Math.min(6000, Math.max(50, Number(mlMatch[1])));
       return {
         kind: 'water',
         amountMl,
-        reply: `Logged +${amountMl}ml water. Good discipline.`,
+        reply: `Logged +${amountMl}ml water (6.0 L daily safety cap active).`,
       };
     }
     if (glassMatch) {
-      const count = Math.min(12, Math.max(1, Number(glassMatch[1])));
+      const count = Math.min(24, Math.max(1, Number(glassMatch[1])));
       const amountMl = count * 250;
       return {
         kind: 'water',
         amountMl,
-        reply: `Logged ${count} glass${count > 1 ? 'es' : ''} (+${amountMl}ml water).`,
+        reply: `Logged ${count} glass${count > 1 ? 'es' : ''} (+${amountMl}ml water, capped at 6.0 L/day).`,
+      };
+    }
+  }
+
+  // 3b. Natural Health Boosters ("took garlic", "had ginger", "lemon water", "turmeric")
+  if (/\b(garlic|ginger|lemon\s+water|turmeric|almonds?|green\s+tea|honey\s+water)\b/i.test(text)) {
+    const m = text.match(/\b(garlic|ginger|lemon|turmeric|almonds?|green\s+tea|honey)\b/i);
+    if (m) {
+      const term = m[1].toLowerCase();
+      return {
+        kind: 'booster',
+        titleMatch: term,
+        reply: `Logged your natural booster (${term}). Fueling real energy and recovery.`,
+      };
+    }
+  }
+
+  // 3c. Bed-Loop Breaker ("get out of bed", "i am in bed", "out of bed", "stuck in bed")
+  if (/\b(stuck\s+in\s+bed|help\s+me\s+(?:get\s+)?out\s+of\s+bed|escape\s+bed|leave\s+bed)\b/i.test(text)) {
+    return {
+      kind: 'bed_escape',
+      mode: 'escape',
+      reply: 'Launching your 60-second Bed Escape Mission. Feet on the floor right now.',
+    };
+  }
+  if (/\b(i(?:'m|\s+am)\s+out\s+of\s+bed|got\s+out\s+of\s+bed|left\s+bed)\b/i.test(text)) {
+    return {
+      kind: 'bed_escape',
+      mode: 'out_bed',
+      reply: 'Marked OUT of bed. Momentum locked — keep your phone away from the pillow.',
+    };
+  }
+  if (/\b(i(?:'m|\s+am)\s+in\s+bed|going\s+(?:in)?to\s+bed|back\s+in\s+bed)\b/i.test(text)) {
+    return {
+      kind: 'bed_escape',
+      mode: 'in_bed',
+      reply: 'Marked IN bed. Bed is for sleep only — I will check in if you stay awake scrolling.',
+    };
+  }
+
+  // 3d. Panic / Urge Reset & Addiction Cravings
+  if (/\b(panic\s+reset|urge\s+hit|craving\s+hit|about\s+to\s+relapse)\b/i.test(text)) {
+    return {
+      kind: 'panic',
+      reply: 'Opening 90-second Panic Reset. Breathe slow and ride the wave.',
+    };
+  }
+  if (/\b(smoke|smoking|vape|cig|cigarette|nail\s+bit|biting\s+nails|doom\s*scroll|reels|bad\s+scroll|tv\s+urge)\b/i.test(text)) {
+    if (/\b(beat|defeat|resist|didn'?t|avoided|skipped)\b/i.test(text)) {
+      const m = text.match(/(smok|vape|cig|nail|scroll|reel|tv)/i);
+      return {
+        kind: 'quit_craving',
+        habitMatch: m ? m[1].toLowerCase() : 'smok',
+        reply: 'Huge discipline win! Craving defeated logged +1 on your clean tracker.',
       };
     }
   }
@@ -175,6 +248,8 @@ export function parseQuickLocalCommand(raw: string): QuickCommandResult {
       { re: /\b(charts?|stats?|graphs?)\b/, tab: 'charts', label: 'Charts' },
       { re: /\b(timers?|hiit|stopwatch)\b/, tab: 'timers', label: 'Timers' },
       { re: /\b(reminders?)\b/, tab: 'reminders', label: 'Reminders' },
+      { re: /\b(discipline|hq|contract|audit)\b/, tab: 'discipline', label: 'Discipline HQ' },
+      { re: /\b(quit|addiction|smoking|nails?|boosters?|garlic|ginger|bed\s*loop|escape)\b/, tab: 'quit', label: 'Quit & Bed Escape' },
       { re: /\b(settings?|install|apk)\b/, tab: 'settings', label: 'Settings' },
     ];
     const hit = map.find((m) => m.re.test(target));

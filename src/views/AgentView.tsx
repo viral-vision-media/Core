@@ -74,12 +74,12 @@ const VOICES: Array<{ id: VoiceName; label: string; style: string }> = [
 ];
 
 const QUICK_PROMPTS = [
-  'Check my calories & protein today',
-  'Check my room, bed & hygiene habits',
-  'Check screen time & motivate me',
-  'Check what I missed yesterday',
-  'Set morning alarm to 5:45 AM',
-  'Remind me to clean room at 7:30 PM',
+  'Help me get out of bed right now',
+  'I feel a smoking / scroll urge',
+  'Log raw garlic & fresh ginger',
+  'How much money & time have I saved?',
+  'Check my room, screen time & water',
+  'Lock my 3 Must-Wins for today',
 ];
 
 export const AgentView: React.FC<AgentViewProps> = ({
@@ -173,16 +173,32 @@ export const AgentView: React.FC<AgentViewProps> = ({
     const calGoal = data.settings.calorieGoal || 2200;
     const protGoal = data.settings.proteinGoalGrams || 140;
     const screenLimit = data.settings.screenTimeLimitHours || 3;
+    const quitList = (data.quitHabits || []).map((q) => {
+      const days = ((Date.now() - new Date(q.startedAt).getTime()) / 86400000).toFixed(1);
+      const saved = (Number(days) * (q.dailyCost || 0)).toFixed(2);
+      return `${q.title}: ${days}d clean, ${q.cravingsDefeated} urges beaten, $${saved} saved`;
+    });
+    const boosterLogs = data.boosterLogs?.[today] || {};
+    const boosterSummary = (data.healthBoosters || [])
+      .map((b) => `${b.title} (${boosterLogs[b.id] ? 'done' : 'pending'})`)
+      .join(', ');
+    const bed = data.bedEscape;
+    const bedLine = bed
+      ? `Bed-Loop Breaker: ${bed.inBedNow ? 'CURRENTLY IN BED' : 'OUT of bed'} | Escapes today: ${bed.escapesToday?.[today] || 0} | Out-of-bed mins: ${bed.minutesOutToday?.[today] || 0}m | Streak: ${bed.bedEscapeStreak}d`
+      : 'Bed-Loop Breaker: not initialized';
 
     return [
       `Time now: ${formatTime12h(new Date())} | Date: ${today} | User: ${data.settings.name}`,
       `Live weather: ${weatherLine}`,
       `Morning alarm: ${data.settings.alarmEnabled ? `ON at ${formatHHMM12h(data.settings.wakeTime)} (30m hard math alarm)` : 'OFF'} | Bedtime: ${formatHHMM12h(data.settings.bedTime)}`,
       `Today habits: ${doneHabits}/${data.habits.length} [${habitTitles.join(', ')}]`,
-      `Today body: Water ${metrics.waterMl}/${data.settings.waterGoalMl}ml, Sleep ${metrics.sleepHours}h, Mood ${metrics.mood}/5, Energy ${metrics.energy}/5, Workout ${metrics.workoutMinutes}m`,
+      `Today body: Water ${Math.min(6000, metrics.waterMl)}/${Math.min(6000, data.settings.waterGoalMl)}ml (HARD 6.0L SAFETY CAP), Sleep ${metrics.sleepHours}h, Mood ${metrics.mood}/5, Energy ${metrics.energy}/5, Workout ${metrics.workoutMinutes}m`,
       `Nutrition today: ${todayCalories}/${calGoal} kcal, Protein ${todayProtein}g/${protGoal}g | Meals: [${todayMeals.length > 0 ? todayMeals.join('; ') : 'none logged yet'}]`,
       `Screen time today: ${metrics.screenTimeHours || 0}h logged vs ${screenLimit}h limit (${metrics.screenTimeHours >= screenLimit ? 'OVER LIMIT' : 'within target'})`,
       `Room & Hygiene today: MakeBed=${care.makeBed ? 'done' : 'pending'}, OpenWindows=${care.openWindows ? 'done' : 'pending'}, CleanRoom=${care.cleanRoom ? 'done' : 'pending'}, Shower=${care.bath ? 'done' : 'pending'}, AM Skincare=${care.skincareAm ? 'done' : 'pending'}, PM Skincare=${care.skincarePm ? 'done' : 'pending'}`,
+      `Quit Addictions: [${quitList.length > 0 ? quitList.join(' | ') : 'none yet'}]`,
+      `Natural Boosters today: [${boosterSummary || 'none yet'}]`,
+      bedLine,
       `Yesterday (${yesterday}) missed habits: [${missedYesterday.length > 0 ? missedYesterday.join(', ') : 'none!'}] | Yesterday water: ${yMetrics.waterMl}ml | Yesterday missed tasks: [${yMissedTasks.join(', ') || 'none'}]`,
       `7-day habit average: ${avg7Pct}% | 30-day average water: ${avg30Water}ml`,
       `Open tasks: [${openTasks.join('; ')}]`,
@@ -289,6 +305,20 @@ export const AgentView: React.FC<AgentViewProps> = ({
           applied = onExecuteActions([{ name: 'add_task', args: { title: localCmd.title } }]);
         } else if (localCmd.kind === 'navigate') {
           applied = onExecuteActions([{ name: 'navigate_tab', args: { tab: localCmd.tab } }]);
+        } else if (localCmd.kind === 'booster') {
+          applied = onExecuteActions([{ name: 'log_booster', args: { titleMatch: localCmd.titleMatch, done: true } }]);
+        } else if (localCmd.kind === 'bed_escape') {
+          const action =
+            localCmd.mode === 'escape'
+              ? 'open_mission'
+              : localCmd.mode === 'in_bed'
+              ? 'in_bed'
+              : 'out_of_bed';
+          applied = onExecuteActions([{ name: 'log_bed_escape', args: { action } }]);
+        } else if (localCmd.kind === 'quit_craving') {
+          applied = onExecuteActions([{ name: 'log_quit_craving', args: { habitMatch: localCmd.habitMatch, outcome: 'defeated' } }]);
+        } else if (localCmd.kind === 'panic') {
+          applied = onExecuteActions([{ name: 'open_panic_reset', args: {} }]);
         }
         const aiMsg: ChatMessage = {
           id: `a_${Date.now()}`,

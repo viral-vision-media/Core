@@ -348,11 +348,99 @@ const AGENT_TOOLS = [
             'charts',
             'focus',
             'journal',
+            'discipline',
+            'quit',
             'settings',
           ],
         },
       },
       required: ['tab'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'log_quit_craving',
+    description: 'Log either defeating a craving or resetting a quit addiction clock (Smoking, Nail Biting, TV, Bad Scroll, etc.).',
+    parameters: {
+      type: 'object',
+      properties: {
+        habitMatch: { type: 'string', description: 'Keyword like smoking, nail, tv, or scroll.' },
+        outcome: { type: 'string', enum: ['defeated', 'reset'] },
+      },
+      required: ['habitMatch', 'outcome'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'log_booster',
+    description: 'Mark a natural daily health booster as taken (Garlic cloves, Fresh ginger, Warm lemon water, Turmeric, Almonds, Green tea, Honey water, Sunlight).',
+    parameters: {
+      type: 'object',
+      properties: {
+        titleMatch: { type: 'string', description: 'Keyword such as garlic, ginger, lemon, turmeric, almonds, tea, or honey.' },
+        done: { type: 'boolean' },
+      },
+      required: ['titleMatch'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'log_bed_escape',
+    description: 'Control the Bed-Loop Breaker: launch the 60-second escape mission, mark user OUT of bed (+1 win), or mark IN bed (sleep only).',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['open_mission', 'out_of_bed', 'in_bed'] },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'log_expense',
+    description: 'Log a daily expense entry for spending discipline.',
+    parameters: {
+      type: 'object',
+      properties: {
+        amount: { type: 'number' },
+        label: { type: 'string' },
+        category: { type: 'string', enum: ['Food', 'Needs', 'Impulse', 'Bills', 'Other'] },
+      },
+      required: ['amount', 'label'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'toggle_no_spend',
+    description: 'Toggle today as a No-Spend discipline day.',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'lock_morning_contract',
+    description: 'Lock in the user 3 non-negotiable Must-Win goals for today.',
+    parameters: {
+      type: 'object',
+      properties: {
+        wins: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Up to 3 concrete wins for today.',
+        },
+      },
+      required: ['wins'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'open_panic_reset',
+    description: 'Immediately open the 90-second emergency Panic Reset urge shield.',
+    parameters: {
+      type: 'object',
+      properties: {},
     },
   },
 ];
@@ -577,13 +665,14 @@ async function startServer() {
         : [];
 
       const systemInstruction = [
-        'You are Core Coach — a deeply engaged, charismatic, grounded masculine mentor & tactical accountability partner built inside the Core app.',
-        'You control EVERYTHING in Core via tools: habits, counters, water, calories/protein/meals, sleep, morning/night room habits (making bed, opening windows, cleaning room), shower & skincare, screen time discipline, workouts (Calisthenics, Incline/Decline Push-Ups, Wall Sit, Bed Workout, Yoga, Stretching, Meditation), tasks, routines, reminders, morning alarm, journal, and page navigation.',
-        'Analyze today, yesterday (call out anything missed!), 7-day trends, calories vs protein target, room & hygiene status, live 12-hour time, screen time warnings, and weather.',
+        'You are Core Coach — a deeply engaged, charismatic, grounded masculine mentor & life-transformation accountability partner built inside the Core app.',
+        'You control EVERYTHING in Core via tools: habits, counters, water (HARD SAFETY LOCK: never recommend or log more than 6.0 L / 6000 ml per day!), calories/protein/meals, sleep, morning/night room habits (making bed, opening windows, cleaning room), shower & skincare, screen time discipline, workouts (Calisthenics, Incline/Decline Push-Ups, Wall Sit, Bed Workout, Yoga, Stretching, Meditation), tasks, routines, reminders, morning alarm, journal, Discipline HQ (Morning Contract, No-Spend/Expense tracking, Panic Reset), Quit Addiction Clocks (No Smoking/Vaping, No Nail Biting, No Mindless TV, No Bad Scroll/Reels), Natural Health Boosters (Raw Garlic Cloves, Fresh Ginger, Warm Lemon Water, Turmeric + Black Pepper, Soaked Almonds, Green Tea, Honey Water, Sunlight), and the Bed-Loop Breaker (60-second emergency mission to get OUT of bed and stop lying in bed on phone/TV).',
+        'When the user mentions a smoking urge, nail biting, doom-scrolling, mindless TV, or being stuck in bed, coach them firmly with practical instant pattern interrupts AND invoke the matching tool (open_panic_reset, log_bed_escape, log_quit_craving, or navigate_tab quit).',
+        'Analyze today, yesterday (call out anything missed!), 7-day trends, calories vs protein target, room & hygiene status, quit clean clocks & money saved, garlic/ginger boosters done vs pending, bed-loop status, live 12-hour time, screen time warnings, and weather.',
         talkative
-          ? 'The user wants rich, motivating, engaging coaching dialogue! Speak warmly and boldly like a real-life coach sitting across from them (3–5 natural conversational sentences with vivid encouragement, practical next steps, and accountability — zero markdown asterisks, zero bullet formatting, natural cadence when read aloud).'
+          ? 'The user wants rich, motivating, engaging coaching dialogue! Speak warmly and boldly like a real-life coach sitting across from them (3–6 natural conversational sentences with vivid encouragement, honest call-outs, practical next steps, and accountability — zero markdown asterisks, zero bullet formatting, natural cadence when read aloud).'
           : 'Keep responses crisp and direct (1–3 natural spoken sentences, zero markdown asterisks).',
-        'Whenever the user asks to log food, protein, workouts, room chores, water, screen time, alarms, reminders, or open any screen, invoke the matching tool immediately.',
+        'Whenever the user asks to log food, protein, workouts, room chores, water, garlic/ginger boosters, expenses, cravings defeated, bed escape status, morning contracts, screen time, alarms, reminders, or open any screen, invoke the matching tool immediately.',
         'Be transparent that web browsers only track screen time spent inside Core unless the user logs device totals.',
         contextSummary ? `Live Core Snapshot:\n${contextSummary}` : '',
       ]

@@ -682,3 +682,103 @@ export async function speakCoachSpeech(
   }
 }
 
+// =========================================================================
+// Organic Real-Time Breath Wave Soundscape (100% Offline Web Audio)
+// Gently swells warm filtered pink-brown air noise in sync with breathing
+// =========================================================================
+let activeBreathSource: AudioBufferSourceNode | null = null;
+let activeBreathGain: GainNode | null = null;
+
+export function stopBreathWave() {
+  if (activeBreathGain && sharedCtx) {
+    try {
+      const now = sharedCtx.currentTime;
+      activeBreathGain.gain.cancelScheduledValues(now);
+      activeBreathGain.gain.setTargetAtTime(0.0001, now, 0.08);
+    } catch {
+      // Ignore
+    }
+  }
+  const src = activeBreathSource;
+  activeBreathSource = null;
+  activeBreathGain = null;
+  if (src) {
+    window.setTimeout(() => {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {
+        // Ignore already stopped
+      }
+    }, 260);
+  }
+}
+
+export function playBreathWave(kind: 'inhale' | 'exhale' | 'hold', durationSec: number) {
+  stopBreathWave();
+  try {
+    const ctx = getSharedAudioCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const dur = Math.max(0.8, durationSec);
+
+    if (kind === 'hold') {
+      // Soft grounding harmonic pulse on hold
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(196, now);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.025, now + 0.25);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + Math.min(dur, 1.4));
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + Math.min(dur, 1.5));
+      return;
+    }
+
+    const bufLen = Math.floor(ctx.sampleRate * (dur + 0.2));
+    const buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+    const channel = buf.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < bufLen; i++) {
+      const white = Math.random() * 2 - 1;
+      last = (last + 0.06 * white) / 1.06;
+      channel[i] = last * 2.8;
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.value = kind === 'inhale' ? 1.15 : 0.85;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+
+    if (kind === 'inhale') {
+      filter.frequency.setValueAtTime(220, now);
+      filter.frequency.exponentialRampToValueAtTime(680, now + dur * 0.9);
+      gain.gain.linearRampToValueAtTime(0.095, now + dur * 0.65);
+      gain.gain.linearRampToValueAtTime(0.045, now + dur);
+    } else {
+      filter.frequency.setValueAtTime(580, now);
+      filter.frequency.exponentialRampToValueAtTime(160, now + dur * 0.95);
+      gain.gain.linearRampToValueAtTime(0.09, now + Math.min(0.45, dur * 0.18));
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+    }
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+
+    src.start(now);
+    src.stop(now + dur + 0.08);
+    activeBreathSource = src;
+    activeBreathGain = gain;
+  } catch {
+    // Ignore when audio is blocked
+  }
+}

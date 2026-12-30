@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Ban,
   BarChart3,
   Bell,
   BookOpen,
@@ -15,6 +16,8 @@ import {
   Repeat,
   Search,
   Settings,
+  Shield,
+  ShieldAlert,
   Smartphone,
   Timer,
   Utensils,
@@ -31,6 +34,7 @@ interface PagesHubModalProps {
   data: CoreData;
   onSelect: (tab: NavTab) => void;
   onClose: () => void;
+  onOpenPanic?: () => void;
 }
 
 interface HubItem {
@@ -47,6 +51,7 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
   data,
   onSelect,
   onClose,
+  onOpenPanic,
 }) => {
   const [query, setQuery] = useState('');
 
@@ -62,8 +67,10 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
   const todayProtein = todayMeals.reduce((s, m) => s + (m.proteinGrams || 0), 0);
 
   const quickLaunch: Array<{ id: NavTab; label: string; icon: typeof Droplets; badge: string }> = [
-    { id: 'water', label: 'Water', icon: Droplets, badge: `${(metrics.waterMl / 1000).toFixed(1)}L` },
-    { id: 'breathing', label: 'Breathe', icon: Wind, badge: '4 paces' },
+    { id: 'discipline', label: 'Discipline', icon: Shield, badge: 'HQ' },
+    { id: 'quit', label: 'Quit & Bed', icon: Ban, badge: `${(data.quitHabits || []).length} clocks` },
+    { id: 'water', label: 'Water', icon: Droplets, badge: `${(metrics.waterMl / 1000).toFixed(1)}/6L` },
+    { id: 'breathing', label: 'Breathe', icon: Wind, badge: '6 paces' },
     { id: 'meals', label: 'Macros', icon: Utensils, badge: `${todayProtein}g P` },
     { id: 'gym', label: 'Bed / Home', icon: Dumbbell, badge: '6 modes' },
     { id: 'sleep', label: 'Alarm', icon: Moon, badge: '30m lock' },
@@ -83,6 +90,20 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
           subtitle: 'Live dashboard',
           icon: Home,
           tint: 'text-teal-600 dark:text-teal-400',
+        },
+        {
+          id: 'discipline',
+          label: 'Discipline HQ',
+          subtitle: 'Score · Contracts · Proof',
+          icon: Shield,
+          tint: 'text-rose-600 dark:text-rose-400',
+        },
+        {
+          id: 'quit',
+          label: 'Quit, Boosters & Bed',
+          subtitle: 'Addictions · Garlic · Bed Escape',
+          icon: Ban,
+          tint: 'text-rose-600 dark:text-rose-400',
         },
         {
           id: 'ai',
@@ -270,6 +291,19 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
 
           {/* 1-Tap Horizontal Quick Strip for every key hidden module */}
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+            {onOpenPanic && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenPanic();
+                }}
+                className="shrink-0 px-3 py-2 rounded-2xl border bg-rose-600 border-rose-600 text-white flex items-center gap-1.5"
+              >
+                <ShieldAlert className="w-3.5 h-3.5" />
+                <span className="text-xs font-bold whitespace-nowrap">Panic Reset</span>
+              </button>
+            )}
             {quickLaunch.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;

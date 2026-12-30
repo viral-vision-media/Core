@@ -112,6 +112,7 @@ export const MoreView: React.FC<MoreViewProps> = ({
   const [sessionTask, setSessionTask] = useState('');
   const [focusMessage, setFocusMessage] = useState('');
   const [ambient, setAmbient] = useState<AmbientSoundId>('none');
+  const [deepLock, setDeepLock] = useState(false);
   const focusEndsAtRef = useRef<number>(0);
 
   // Journal form state
@@ -348,16 +349,36 @@ export const MoreView: React.FC<MoreViewProps> = ({
                 type="button"
                 onClick={() => {
                   setFocusMessage('');
+                  if (running && deepLock && secondsLeft > 0) {
+                    speakCoachSpeech(
+                      'Commitment lock is active. Hold your ground and stay with the mission until the bell rings.',
+                      data.settings,
+                      undefined,
+                      { isCue: true }
+                    ).catch(() => {});
+                    setFocusMessage('Deep-Work Lock active — stay until the bell or toggle lock off.');
+                    return;
+                  }
                   setRunning((r) => !r);
                 }}
                 className="h-12 px-7 rounded-xl bg-teal-600 text-white font-medium text-sm inline-flex items-center gap-2 hover:bg-teal-700 active:scale-95 transition"
               >
                 {running ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                {running ? 'Pause' : 'Start Focus'}
+                {running ? (deepLock ? 'Locked In' : 'Pause') : 'Start Focus'}
               </button>
               <button
                 type="button"
                 onClick={() => {
+                  if (running && deepLock && secondsLeft > 0) {
+                    speakCoachSpeech(
+                      'Do not reset mid-block. Finish what you started.',
+                      data.settings,
+                      undefined,
+                      { isCue: true }
+                    ).catch(() => {});
+                    setFocusMessage('Turn off Commitment Lock before resetting early.');
+                    return;
+                  }
                   setRunning(false);
                   setSecondsLeft(mode.minutes * 60);
                 }}
@@ -367,6 +388,16 @@ export const MoreView: React.FC<MoreViewProps> = ({
                 <RotateCcw className="w-4 h-4" />
               </button>
             </div>
+
+            <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={deepLock}
+                onChange={(e) => setDeepLock(e.target.checked)}
+                className="accent-teal-600 h-4 w-4 rounded"
+              />
+              Deep-Work Commitment Lock (voice warning if quitting early)
+            </label>
 
             {focusMessage && (
               <p className="text-xs font-medium text-teal-700 dark:text-teal-300">{focusMessage}</p>
@@ -680,13 +711,20 @@ export const MoreView: React.FC<MoreViewProps> = ({
                 />
               </label>
               <label className="block">
-                <span className="text-xs text-slate-500 dark:text-slate-400">Water goal (ml)</span>
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  Water goal (ml · max 6,000 / 6 L lock)
+                </span>
                 <input
                   type="number"
                   step={250}
                   min={500}
+                  max={6000}
                   value={data.settings.waterGoalMl}
-                  onChange={(e) => onUpdateSettings({ waterGoalMl: Number(e.target.value) || 2500 })}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      waterGoalMl: Math.min(6000, Math.max(500, Number(e.target.value) || 2500)),
+                    })
+                  }
                   className="mt-1 w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 font-mono"
                 />
               </label>
@@ -971,6 +1009,60 @@ export const MoreView: React.FC<MoreViewProps> = ({
                 Stop
               </button>
             </div>
+          </section>
+
+          {/* Performance & Friction Settings */}
+          <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                Lite Mode &amp; Friction Delay
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Tune speed for budget phones and choose cooldown delay before snoozing or resetting streaks.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                  Lite / Battery-Saver Mode
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Disables blur effects &amp; ambient animations for faster rendering on older phones
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(data.settings.liteMode)}
+                onClick={() => onUpdateSettings({ liteMode: !data.settings.liteMode })}
+                className={`w-11 h-6 rounded-full transition-colors p-0.5 shrink-0 ${
+                  data.settings.liteMode ? 'bg-teal-600 dark:bg-teal-500' : 'bg-slate-300 dark:bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                    data.settings.liteMode ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <label className="block space-y-1.5">
+              <div className="flex justify-between text-xs text-slate-500 dark:text-slate-400">
+                <span>Strict Snooze / Reset Friction Delay</span>
+                <span className="font-mono">{data.settings.frictionDelaySeconds ?? 30}s</span>
+              </div>
+              <input
+                type="range"
+                min={5}
+                max={60}
+                step={5}
+                value={data.settings.frictionDelaySeconds ?? 30}
+                onChange={(e) => onUpdateSettings({ frictionDelaySeconds: Number(e.target.value) })}
+                className="w-full accent-teal-600"
+              />
+            </label>
           </section>
 
           {/* Modular Feature Toggles */}

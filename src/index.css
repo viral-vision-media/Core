@@ -183,3 +183,27 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Lite / Battery-Saver mode for older or low-power phones */
+.lite-mode *,
+.lite-mode *::before,
+.lite-mode *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 80ms !important;
+}
+.lite-mode .animate-aurora,
+.lite-mode .animate-wave-slow,
+.lite-mode .animate-wave-fast,
+.lite-mode .animate-bubble-1,
+.lite-mode .animate-bubble-2,
+.lite-mode .animate-bubble-3,
+.lite-mode .animate-caustic {
+  animation: none !important;
+}
+.lite-mode [class*="blur-"] {
+  display: none !important;
+}
+
