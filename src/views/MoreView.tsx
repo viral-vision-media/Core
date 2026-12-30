@@ -1,17 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
+  Eye,
+  EyeOff,
   Moon,
   Pause,
   Play,
   RotateCcw,
   Smartphone,
+  Sparkles,
   Sun,
   Trash2,
   Upload,
   Volume2,
 } from 'lucide-react';
 import { MiniRing } from '../components/Charts';
+import { focusActions, focusMode, formatFocusClock, TIMER_MODES, useFocusTimerState } from '../utils/focusTimer';
 import {
   CoreData,
   FocusSession,
@@ -23,16 +27,15 @@ import {
   VoiceName,
 } from '../types/core';
 import {
-  AmbientSoundId,
   getLocalMaleVoices,
   LocalVoiceOption,
   onLocalVoicesChanged,
   speakCoachSpeech,
-  startAmbientSound,
   stopActiveSpeech,
-  stopAmbientSound,
 } from '../utils/audio';
 import { formatShortDate, getMoodLabel, toDateKey } from '../utils/date';
+import { CommitNumberInput } from '../components/CommitNumberInput';
+import { getAiStatus, resetAiRouteCache, testAiConnection } from '../services/ai';
 
 interface MoreViewProps {
   data: CoreData;
@@ -53,33 +56,6 @@ interface MoreViewProps {
   onResetEmpty: () => void;
   onRestoreSample: () => void;
   forcedSection?: 'focus' | 'journal' | 'settings';
-}
-
-const TIMER_MODES = [
-  { id: 'Focus' as const, label: 'Focus', minutes: 25 },
-  { id: 'Deep' as const, label: 'Deep', minutes: 50 },
-  { id: 'Short Break' as const, label: 'Short Break', minutes: 5 },
-  { id: 'Long Break' as const, label: 'Long Break', minutes: 15 },
-];
-
-function playSoftChime() {
-  try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(528, ctx.currentTime);
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 1.2);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 1.2);
-  } catch {
-    // Ignore audio errors when muted or unsupported
-  }
 }
 
 export const MoreView: React.FC<MoreViewProps> = ({
@@ -105,15 +81,11 @@ export const MoreView: React.FC<MoreViewProps> = ({
   const [localSection, setLocalSection] = useState<'focus' | 'journal' | 'settings'>('focus');
   const section = forcedSection || localSection;
 
-  // Focus timer state
-  const [mode, setMode] = useState<typeof TIMER_MODES[number]>(TIMER_MODES[0]);
-  const [secondsLeft, setSecondsLeft] = useState(TIMER_MODES[0].minutes * 60);
-  const [running, setRunning] = useState(false);
-  const [sessionTask, setSessionTask] = useState('');
-  const [focusMessage, setFocusMessage] = useState('');
-  const [ambient, setAmbient] = useState<AmbientSoundId>('none');
-  const [deepLock, setDeepLock] = useState(false);
-  const focusEndsAtRef = useRef<number>(0);
+  // Focus timer lives in a persistent store so a running session survives tab switches.
+  // (Session logging + lock warnings are registered once in App.tsx.)
+  const focus = useFocusTimerState();
+  const mode = focusMode(focus.modeId);
+  const { secondsLeft, running } = focus;
 
   // Journal form state
   const [jMood, setJMood] = useState(4);
@@ -126,6 +98,11 @@ export const MoreView: React.FC<MoreViewProps> = ({
   // Backup feedback
   const [feedback, setFeedback] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmSample, setConfirmSample] = useState(false);
+  const [aiKeyDraft, setAiKeyDraft] = useState(() => data.settings.geminiApiKey || '');
+  const [aiTest, setAiTest] = useState<{ ok: boolean; message: string } | null>(null);
+  const [aiTesting, setAiTesting] = useState(false);
+  const [showAiKey, setShowAiKey] = useState(false);
   const [localVoices, setLocalVoices] = useState<LocalVoiceOption[]>(() => getLocalMaleVoices());
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -137,50 +114,9 @@ export const MoreView: React.FC<MoreViewProps> = ({
 
   const todayKey = toDateKey();
   const totalSeconds = mode.minutes * 60;
+  const aiStatus = getAiStatus();
 
-  // Drift-proof timestamp ticker for Focus timer
-  useEffect(() => {
-    if (!running) return;
-    focusEndsAtRef.current = Date.now() + secondsLeft * 1000;
-    const id = window.setInterval(() => {
-      const rem = Math.max(0, Math.ceil((focusEndsAtRef.current - Date.now()) / 1000));
-      setSecondsLeft(rem);
-    }, 250);
-    return () => window.clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [running, mode.id]);
-
-  // Pure completion handler (never inside setState updater)
-  useEffect(() => {
-    if (!running || secondsLeft > 0) return;
-    setRunning(false);
-    setSecondsLeft(mode.minutes * 60);
-    playSoftChime();
-    onLogFocus({
-      date: todayKey,
-      minutes: mode.minutes,
-      mode: mode.id,
-      taskTitle: sessionTask.trim() || `${mode.label} session`,
-    });
-    setFocusMessage(`Saved ${mode.minutes} min ${mode.label.toLowerCase()} session.`);
-  }, [running, secondsLeft, mode, sessionTask, onLogFocus, todayKey]);
-
-  useEffect(() => {
-    return () => {
-      stopAmbientSound();
-    };
-  }, []);
-
-  const switchMode = (next: typeof TIMER_MODES[number]) => {
-    setRunning(false);
-    setMode(next);
-    setSecondsLeft(next.minutes * 60);
-    setFocusMessage('');
-  };
-
-  const formattedClock = `${String(Math.floor(secondsLeft / 60)).padStart(2, '0')}:${String(
-    secondsLeft % 60
-  ).padStart(2, '0')}`;
+  const formattedClock = formatFocusClock(secondsLeft);
 
   const todaySessions = useMemo(
     () => data.focusSessions.filter((s) => s.date === todayKey),
@@ -197,7 +133,11 @@ export const MoreView: React.FC<MoreViewProps> = ({
 
   const handleSaveJournal = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!jWin.trim() && !jNote.trim() && !jGratitude.trim() && !jLesson.trim()) return;
+    if (!jWin.trim() && !jNote.trim() && !jGratitude.trim() && !jLesson.trim()) {
+      setFeedback('Nothing to save yet — write a win, lesson, gratitude or note first.');
+      window.setTimeout(() => setFeedback(''), 2500);
+      return;
+    }
     onAddJournal({
       date: todayKey,
       mood: jMood,
@@ -302,9 +242,9 @@ export const MoreView: React.FC<MoreViewProps> = ({
                 <button
                   key={m.id}
                   type="button"
-                  onClick={() => switchMode(m)}
+                  onClick={() => focusActions.setMode(m.id)}
                   className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
-                    mode.id === m.id
+                    focus.modeId === m.id
                       ? 'bg-slate-900 text-white dark:bg-teal-500 dark:text-slate-950'
                       : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
@@ -338,8 +278,8 @@ export const MoreView: React.FC<MoreViewProps> = ({
 
             <input
               type="text"
-              value={sessionTask}
-              onChange={(e) => setSessionTask(e.target.value)}
+              value={focus.task}
+              onChange={(e) => focusActions.setTask(e.target.value)}
               placeholder="What are you focusing on?"
               className="w-full max-w-sm h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 text-sm text-center"
             />
@@ -347,41 +287,15 @@ export const MoreView: React.FC<MoreViewProps> = ({
             <div className="flex items-center gap-3">
               <button
                 type="button"
-                onClick={() => {
-                  setFocusMessage('');
-                  if (running && deepLock && secondsLeft > 0) {
-                    speakCoachSpeech(
-                      'Commitment lock is active. Hold your ground and stay with the mission until the bell rings.',
-                      data.settings,
-                      undefined,
-                      { isCue: true }
-                    ).catch(() => {});
-                    setFocusMessage('Deep-Work Lock active — stay until the bell or toggle lock off.');
-                    return;
-                  }
-                  setRunning((r) => !r);
-                }}
+                onClick={() => focusActions.toggle()}
                 className="h-12 px-7 rounded-xl bg-teal-600 text-white font-medium text-sm inline-flex items-center gap-2 hover:bg-teal-700 active:scale-95 transition"
               >
                 {running ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                {running ? (deepLock ? 'Locked In' : 'Pause') : 'Start Focus'}
+                {running ? (focus.deepLock ? 'Locked In' : 'Pause') : 'Start Focus'}
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  if (running && deepLock && secondsLeft > 0) {
-                    speakCoachSpeech(
-                      'Do not reset mid-block. Finish what you started.',
-                      data.settings,
-                      undefined,
-                      { isCue: true }
-                    ).catch(() => {});
-                    setFocusMessage('Turn off Commitment Lock before resetting early.');
-                    return;
-                  }
-                  setRunning(false);
-                  setSecondsLeft(mode.minutes * 60);
-                }}
+                onClick={() => focusActions.reset()}
                 aria-label="Reset timer"
                 className="h-12 w-12 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
               >
@@ -392,15 +306,15 @@ export const MoreView: React.FC<MoreViewProps> = ({
             <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
               <input
                 type="checkbox"
-                checked={deepLock}
-                onChange={(e) => setDeepLock(e.target.checked)}
+                checked={focus.deepLock}
+                onChange={(e) => focusActions.setDeepLock(e.target.checked)}
                 className="accent-teal-600 h-4 w-4 rounded"
               />
               Deep-Work Commitment Lock (voice warning if quitting early)
             </label>
 
-            {focusMessage && (
-              <p className="text-xs font-medium text-teal-700 dark:text-teal-300">{focusMessage}</p>
+            {focus.message && (
+              <p className="text-xs font-medium text-teal-700 dark:text-teal-300">{focus.message}</p>
             )}
 
             {/* Inline Focus Soundscape */}
@@ -419,13 +333,9 @@ export const MoreView: React.FC<MoreViewProps> = ({
                 <button
                   key={snd.id}
                   type="button"
-                  onClick={() => {
-                    setAmbient(snd.id);
-                    if (snd.id === 'none') stopAmbientSound();
-                    else startAmbientSound(snd.id, 0.45);
-                  }}
+                  onClick={() => focusActions.setAmbient(snd.id)}
                   className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                    ambient === snd.id
+                    focus.ambient === snd.id
                       ? 'bg-slate-900 text-white dark:bg-teal-500 dark:text-slate-950'
                       : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                   }`}
@@ -443,7 +353,10 @@ export const MoreView: React.FC<MoreViewProps> = ({
                   Today&apos;s Sessions
                 </h2>
                 <span className="text-xs font-mono tabular-nums text-teal-600 dark:text-teal-400">
-                  {todaySessions.reduce((sum, s) => sum + s.minutes, 0)} / {data.settings.focusGoalMinutes}m goal
+                  {todaySessions
+                    .filter((s) => s.mode === 'Focus' || s.mode === 'Deep')
+                    .reduce((sum, s) => sum + s.minutes, 0)}{' '}
+                  / {data.settings.focusGoalMinutes}m goal
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -480,9 +393,9 @@ export const MoreView: React.FC<MoreViewProps> = ({
                   date: todayKey,
                   minutes: 25,
                   mode: 'Focus',
-                  taskTitle: sessionTask.trim() || 'Quick logged session',
+                  taskTitle: focus.task.trim() || 'Quick logged session',
                 });
-                setFocusMessage('Logged 25 min focus session manually.');
+                focusActions.setMessage('Logged 25 min focus session manually.');
               }}
               className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
             >
@@ -714,74 +627,79 @@ export const MoreView: React.FC<MoreViewProps> = ({
                 <span className="text-xs text-slate-500 dark:text-slate-400">
                   Water goal (ml · max 6,000 / 6 L lock)
                 </span>
-                <input
-                  type="number"
-                  step={250}
+                <CommitNumberInput
+                  value={data.settings.waterGoalMl}
+                  fallback={2500}
                   min={500}
                   max={6000}
-                  value={data.settings.waterGoalMl}
-                  onChange={(e) =>
-                    onUpdateSettings({
-                      waterGoalMl: Math.min(6000, Math.max(500, Number(e.target.value) || 2500)),
-                    })
-                  }
+                  step={250}
+                  onCommit={(n) => onUpdateSettings({ waterGoalMl: n })}
+                  ariaLabel="Water goal in millilitres"
                   className="mt-1 w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 font-mono"
                 />
               </label>
               <label className="block">
                 <span className="text-xs text-slate-500 dark:text-slate-400">Sleep goal (hours)</span>
-                <input
-                  type="number"
-                  step={0.5}
-                  min={4}
-                  max={12}
+                <CommitNumberInput
                   value={data.settings.sleepGoalHours}
-                  onChange={(e) => onUpdateSettings({ sleepGoalHours: Number(e.target.value) || 7.5 })}
+                  fallback={7.5}
+                  min={4}
+                  max={14}
+                  step={0.5}
+                  onCommit={(n) => onUpdateSettings({ sleepGoalHours: n })}
+                  ariaLabel="Sleep goal in hours"
                   className="mt-1 w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 font-mono"
                 />
               </label>
               <label className="block">
                 <span className="text-xs text-slate-500 dark:text-slate-400">Focus goal (min/day)</span>
-                <input
-                  type="number"
-                  step={15}
-                  min={15}
+                <CommitNumberInput
                   value={data.settings.focusGoalMinutes}
-                  onChange={(e) => onUpdateSettings({ focusGoalMinutes: Number(e.target.value) || 120 })}
+                  fallback={120}
+                  min={5}
+                  max={1440}
+                  step={15}
+                  onCommit={(n) => onUpdateSettings({ focusGoalMinutes: n })}
+                  ariaLabel="Focus goal in minutes per day"
                   className="mt-1 w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 font-mono"
                 />
               </label>
               <label className="block">
                 <span className="text-xs text-slate-500 dark:text-slate-400">Calorie goal (kcal)</span>
-                <input
-                  type="number"
-                  step={50}
-                  min={1000}
+                <CommitNumberInput
                   value={data.settings.calorieGoal ?? 2200}
-                  onChange={(e) => onUpdateSettings({ calorieGoal: Number(e.target.value) || 2200 })}
+                  fallback={2200}
+                  min={800}
+                  max={10000}
+                  step={50}
+                  onCommit={(n) => onUpdateSettings({ calorieGoal: n })}
+                  ariaLabel="Calorie goal"
                   className="mt-1 w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 font-mono"
                 />
               </label>
               <label className="block">
                 <span className="text-xs text-slate-500 dark:text-slate-400">Protein goal (grams)</span>
-                <input
-                  type="number"
-                  step={5}
-                  min={40}
+                <CommitNumberInput
                   value={data.settings.proteinGoalGrams ?? 140}
-                  onChange={(e) => onUpdateSettings({ proteinGoalGrams: Number(e.target.value) || 140 })}
+                  fallback={140}
+                  min={0}
+                  max={500}
+                  step={5}
+                  onCommit={(n) => onUpdateSettings({ proteinGoalGrams: n })}
+                  ariaLabel="Protein goal in grams"
                   className="mt-1 w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 font-mono"
                 />
               </label>
               <label className="block">
                 <span className="text-xs text-slate-500 dark:text-slate-400">Screen-time limit (hrs)</span>
-                <input
-                  type="number"
-                  step={0.5}
-                  min={0.5}
-                  max={12}
+                <CommitNumberInput
                   value={data.settings.screenTimeLimitHours ?? 3}
-                  onChange={(e) => onUpdateSettings({ screenTimeLimitHours: Number(e.target.value) || 3 })}
+                  fallback={3}
+                  min={0.5}
+                  max={16}
+                  step={0.5}
+                  onCommit={(n) => onUpdateSettings({ screenTimeLimitHours: n })}
+                  ariaLabel="Screen-time limit in hours"
                   className="mt-1 w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 font-mono"
                 />
               </label>
@@ -870,6 +788,121 @@ export const MoreView: React.FC<MoreViewProps> = ({
                   />
                 </button>
               </div>
+            </div>
+          </section>
+
+          {/* AI Coach Connection: Gemini API key for APK / static hosting (server deployments use their own key) */}
+          <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-white inline-flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-teal-500" />
+                  AI Coach Connection
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                  Powers the AI Agent chat, Gemini coach voice, photo calorie scan, proof judging, headlines and autopilot.
+                  {aiStatus.native
+                    ? ' This app talks to Gemini directly from your phone — add your free API key once.'
+                    : ' If this copy is served without the Core server, add your free API key.'}{' '}
+                  Get one at{' '}
+                  <a
+                    href="https://aistudio.google.com/apikey"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-teal-600 dark:text-teal-400 underline underline-offset-2"
+                  >
+                    aistudio.google.com/apikey
+                  </a>
+                  . The key is stored only on this device.
+                </p>
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded-full text-[10px] font-mono uppercase tracking-wider shrink-0 ${
+                  aiStatus.hasKey
+                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                    : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
+                }`}
+              >
+                {aiStatus.hasKey ? 'AI ready' : 'AI off'}
+              </span>
+            </div>
+
+            <label className="block">
+              <span className="text-xs text-slate-500 dark:text-slate-400">Gemini API key</span>
+              <div className="mt-1 flex gap-2">
+                <input
+                  type={showAiKey ? 'text' : 'password'}
+                  value={aiKeyDraft}
+                  onChange={(e) => setAiKeyDraft(e.target.value)}
+                  onBlur={() => {
+                    const next = aiKeyDraft.trim();
+                    if (next !== (data.settings.geminiApiKey || '')) {
+                      resetAiRouteCache();
+                      onUpdateSettings({ geminiApiKey: next });
+                      setAiTest(null);
+                    }
+                  }}
+                  placeholder="AIza..."
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 font-mono text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowAiKey((v) => !v)}
+                  aria-label={showAiKey ? 'Hide API key' : 'Show API key'}
+                  className="h-10 w-10 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  {showAiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </label>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={aiTesting || !aiKeyDraft.trim()}
+                onClick={async () => {
+                  const next = aiKeyDraft.trim();
+                  if (next !== (data.settings.geminiApiKey || '')) {
+                    resetAiRouteCache();
+                    onUpdateSettings({ geminiApiKey: next });
+                  }
+                  setAiTesting(true);
+                  setAiTest(null);
+                  // Let the settings write land in localStorage before the test reads it.
+                  await new Promise((r) => setTimeout(r, 50));
+                  const result = await testAiConnection();
+                  setAiTest(result);
+                  setAiTesting(false);
+                }}
+                className="px-3.5 h-9 rounded-xl bg-teal-600 text-white text-xs font-semibold disabled:opacity-50 hover:bg-teal-700 active:scale-95 transition"
+              >
+                {aiTesting ? 'Testing…' : 'Test connection'}
+              </button>
+              {aiKeyDraft.trim() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAiKeyDraft('');
+                    onUpdateSettings({ geminiApiKey: '' });
+                    resetAiRouteCache();
+                    setAiTest(null);
+                  }}
+                  className="px-3.5 h-9 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-rose-600 dark:text-rose-400"
+                >
+                  Remove key
+                </button>
+              )}
+              {aiTest && (
+                <span
+                  className={`text-xs leading-snug ${
+                    aiTest.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  {aiTest.ok ? `Connected: “${aiTest.message}”` : aiTest.message}
+                </span>
+              )}
             </div>
           </section>
 
@@ -1146,16 +1179,39 @@ export const MoreView: React.FC<MoreViewProps> = ({
             </div>
 
             <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  onRestoreSample();
-                  setFeedback('Sample 84-day history loaded.');
-                }}
-                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
-              >
-                Load Sample Data
-              </button>
+              {!confirmSample ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmSample(true)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  Load Sample Data
+                </button>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-amber-600 dark:text-amber-400">
+                    Replace ALL your records with demo data? (A safety copy is kept.)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onRestoreSample();
+                      setConfirmSample(false);
+                      setFeedback('Sample 84-day history loaded. Your previous data is kept as a safety copy.');
+                    }}
+                    className="px-3 py-2 rounded-xl bg-amber-600 text-white text-xs font-semibold"
+                  >
+                    Yes, load sample
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmSample(false)}
+                    className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
 
               {!confirmClear ? (
                 <button

@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { DailyChecklist, MealEntry, MealType, ShampooTracker } from '../types/core';
 import { addDays, formatHHMM12h, toDateKey } from '../utils/date';
+import { aiRequest } from '../services/ai';
 
 export type CareField =
   | 'bath'
@@ -211,20 +212,12 @@ export const MealsPage: React.FC<MealsPageProps> = ({
     setScanning(true);
     setScanError('');
     try {
-      const res = await fetch('/api/nutrition/analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64: base64,
-          mimeType,
-          mealType: type,
-          note: scanNote.trim(),
-        }),
+      const json = await aiRequest<NutritionScanResult>('/api/nutrition/analyze', {
+        imageBase64: base64,
+        mimeType,
+        mealType: type,
+        note: scanNote.trim(),
       });
-      const json = (await res.json()) as NutritionScanResult & { error?: string };
-      if (!res.ok) {
-        throw new Error(json.error || 'Could not analyze meal photo.');
-      }
       setScanResult({
         dishName: json.dishName || 'Analyzed Meal',
         calories: Number(json.calories) || 0,

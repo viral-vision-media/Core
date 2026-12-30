@@ -1,10 +1,13 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
+import { isNativeApp } from './services/ai';
 import App from './App.tsx';
 import './index.css';
 
-if (import.meta.env.PROD) {
+// The Android APK bundles its own files — a service worker there could keep serving the
+// previous version's assets after an update, so it is only registered on the web.
+if (import.meta.env.PROD && !isNativeApp()) {
   registerSW({ immediate: true });
 } else if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
   // Ensure stale dev-sw.js registrations never block or cache outdated bundles in live preview

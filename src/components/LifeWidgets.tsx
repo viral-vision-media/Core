@@ -23,6 +23,8 @@ import { playTone } from '../utils/audio';
 
 interface LifeWidgetsProps {
   data: CoreData;
+  /** Day the user is viewing; hygiene & booster taps write to this day. Defaults to today. */
+  selectedDate?: string;
   onNavigate: (tab: NavTab) => void;
   onToggleBooster?: (dateKey: string, boosterId: string) => void;
   onToggleCare?: (dateKey: string, field: keyof DailyChecklist) => void;
@@ -43,6 +45,7 @@ function formatShortClock(ms: number): string {
 
 export const LifeWidgets: React.FC<LifeWidgetsProps> = ({
   data,
+  selectedDate,
   onNavigate,
   onToggleBooster,
   onToggleCare,
@@ -52,13 +55,14 @@ export const LifeWidgets: React.FC<LifeWidgetsProps> = ({
 }) => {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const todayKey = toDateKey();
-  const metrics = data.dailyLogs[todayKey] || emptyDailyMetrics();
+  const dayKey = selectedDate || todayKey;
+  const metrics = data.dailyLogs[dayKey] || emptyDailyMetrics();
   const waterMl = Math.min(MAX_WATER_ML, metrics.waterMl);
   const waterCapPct = Math.min(100, Math.round((waterMl / MAX_WATER_ML) * 100));
 
   const quitHabits = data.quitHabits || [];
   const boosters = data.healthBoosters || [];
-  const todayBoosters = data.boosterLogs?.[todayKey] || {};
+  const todayBoosters = data.boosterLogs?.[dayKey] || {};
   const bed = data.bedEscape || {
     inBedNow: false,
     lastStatusAt: new Date().toISOString(),
@@ -282,7 +286,7 @@ export const LifeWidgets: React.FC<LifeWidgetsProps> = ({
                     key={b.id}
                     type="button"
                     onClick={() => {
-                      onToggleBooster?.(todayKey, b.id);
+                      onToggleBooster?.(dayKey, b.id);
                       if (!checked && data.settings.soundAlerts) playTone(523, 0.14, 0.04);
                     }}
                     className={`p-3 rounded-2xl border text-left transition active:scale-95 ${
@@ -377,7 +381,7 @@ export const LifeWidgets: React.FC<LifeWidgetsProps> = ({
                   key={field}
                   type="button"
                   onClick={() => {
-                    onToggleCare?.(todayKey, field);
+                    onToggleCare?.(dayKey, field);
                     if (!checked && data.settings.soundAlerts) playTone(587, 0.12, 0.04);
                   }}
                   className={`min-h-[44px] px-2 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1 transition active:scale-95 ${

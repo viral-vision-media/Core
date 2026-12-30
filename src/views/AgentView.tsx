@@ -30,6 +30,7 @@ import {
   isHabitComplete,
   toDateKey,
 } from '../utils/date';
+import { aiRequest } from '../services/ai';
 
 export interface AgentAction {
   name: string;
@@ -371,24 +372,12 @@ export const AgentView: React.FC<AgentViewProps> = ({
 
       setTextThinking(true);
       try {
-        const res = await fetch('/api/agent', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            message: trimmed,
-            talkative,
-            contextSummary: buildSnapshot(),
-            history: history.map((m) => ({ role: m.role, text: m.text })),
-          }),
+        const payload = await aiRequest<{ reply?: string; actions?: AgentAction[] }>('/api/agent', {
+          message: trimmed,
+          talkative,
+          contextSummary: buildSnapshot(),
+          history: history.map((m) => ({ role: m.role, text: m.text })),
         });
-
-        const payload = (await res.json().catch(() => ({}))) as {
-          reply?: string;
-          actions?: AgentAction[];
-          error?: string;
-        };
-
-        if (!res.ok) throw new Error(payload.error || 'Could not reach Gemini coach.');
 
         const applied =
           Array.isArray(payload.actions) && payload.actions.length > 0

@@ -1,0 +1,74 @@
+apply plugin: 'com.android.application'
+
+// Version is driven by CI (-PcoreVersionCode=N -PcoreVersionName=X.Y.Z) so every GitHub
+// release produces an APK that installs over the previous one as an update.
+def coreVersionCode = (project.findProperty('coreVersionCode') ?: '1').toString().toInteger()
+def coreVersionName = (project.findProperty('coreVersionName') ?: '1.0.0').toString()
+
+// Release signing: CI injects a keystore via env vars (never committed). Local builds fall
+// back to the debug keystore so `assembleRelease` always works.
+def keystorePath = System.getenv('CORE_KEYSTORE_FILE') ?: (project.findProperty('CORE_KEYSTORE_FILE') ?: null)
+
+android {
+    namespace "com.core.discipline"
+    compileSdk rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "com.core.discipline"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode coreVersionCode
+        versionName coreVersionName
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    signingConfigs {
+        coreRelease {
+            if (keystorePath) {
+                storeFile file(keystorePath)
+                storePassword System.getenv('CORE_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('CORE_KEYSTORE_ALIAS')
+                keyPassword System.getenv('CORE_KEYSTORE_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            signingConfig keystorePath ? signingConfigs.coreRelease : signingConfigs.debug
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

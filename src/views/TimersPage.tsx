@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { CommitNumberInput } from '../components/CommitNumberInput';
 import { Check, Flag, Pause, Play, RotateCcw } from 'lucide-react';
 import { MiniRing } from '../components/Charts';
 import { CoreData } from '../types/core';
@@ -31,6 +32,9 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
   const [cdRun, setCdRun] = useState(false);
   const [customMinutes, setCustomMinutes] = useState(10);
   const [loggedNote, setLoggedNote] = useState('');
+  // Guard so the "Log Xm" buttons can't add the same session twice.
+  const [cdLogged, setCdLogged] = useState(false);
+  const [swLogged, setSwLogged] = useState(false);
   const cdEndsAtRef = useRef(0);
 
   // Stopwatch
@@ -196,25 +200,28 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
             <div className="grid grid-cols-3 gap-3 w-full max-w-md text-xs">
               <label className="block bg-slate-50 dark:bg-[#0D131B] p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800">
                 <span className="text-slate-500">Work (s)</span>
-                <input
-                  type="number"
-                  min={5}
+                <CommitNumberInput
                   value={workSec}
-                  onChange={(e) => {
-                    const v = Math.max(5, Number(e.target.value) || 40);
+                  fallback={40}
+                  min={5}
+                  max={3600}
+                  onCommit={(v) => {
                     setWorkSec(v);
                     if (!intervalRun && phase === 'Work') setIntervalLeft(v);
                   }}
+                  ariaLabel="Work interval seconds"
                   className="mt-1 w-full bg-transparent font-mono font-bold text-lg focus:outline-none"
                 />
               </label>
               <label className="block bg-slate-50 dark:bg-[#0D131B] p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800">
                 <span className="text-slate-500">Rest (s)</span>
-                <input
-                  type="number"
-                  min={5}
+                <CommitNumberInput
                   value={restSec}
-                  onChange={(e) => setRestSec(Math.max(5, Number(e.target.value) || 20))}
+                  fallback={20}
+                  min={5}
+                  max={3600}
+                  onCommit={setRestSec}
+                  ariaLabel="Rest interval seconds"
                   className="mt-1 w-full bg-transparent font-mono font-bold text-lg focus:outline-none"
                 />
               </label>
@@ -273,6 +280,7 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
                   onClick={() => {
                     setCdRun(false);
                     setLoggedNote('');
+                    setCdLogged(false);
                     setCdTotal(s);
                     setCdLeft(s);
                   }}
@@ -291,6 +299,7 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
                   const mins = Math.max(1, Math.min(180, Math.round(customMinutes) || 1));
                   setCdRun(false);
                   setLoggedNote('');
+                  setCdLogged(false);
                   setCdTotal(mins * 60);
                   setCdLeft(mins * 60);
                 }}
@@ -336,6 +345,7 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
                 type="button"
                 onClick={() => {
                   setCdRun(false);
+                  setCdLogged(false);
                   setCdLeft(cdTotal);
                 }}
                 className="h-13 w-13 rounded-2xl border border-slate-200 dark:border-slate-700 flex items-center justify-center"
@@ -343,12 +353,13 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
               >
                 <RotateCcw className="w-4 h-4" />
               </button>
-              {cdLeft === 0 && (
+              {cdLeft === 0 && !cdLogged && (
                 <button
                   type="button"
                   onClick={() => {
                     const mins = Math.max(1, Math.round(cdTotal / 60));
                     onAddWorkoutMinutes(todayKey, mins, 'Timed Session');
+                    setCdLogged(true);
                     setLoggedNote(`Logged ${mins}m session to today's workout.`);
                   }}
                   className="h-13 px-4 rounded-2xl border border-emerald-500/60 text-emerald-700 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1.5"
@@ -391,18 +402,20 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
                   setSwRun(false);
                   setSwMs(0);
                   setLaps([]);
+                  setSwLogged(false);
                 }}
                 className="h-13 w-13 rounded-2xl border border-slate-200 dark:border-slate-700 flex items-center justify-center"
                 aria-label="Reset stopwatch"
               >
                 <RotateCcw className="w-4 h-4" />
               </button>
-              {swMs >= 60000 && !swRun && (
+              {swMs >= 60000 && !swRun && !swLogged && (
                 <button
                   type="button"
                   onClick={() => {
                     const mins = Math.max(1, Math.round(swMs / 60000));
                     onAddWorkoutMinutes(todayKey, mins, 'Stopwatch Session');
+                    setSwLogged(true);
                     setLoggedNote(`Logged ${mins}m stopwatch workout.`);
                   }}
                   className="h-13 px-4 rounded-2xl border border-emerald-500/60 text-emerald-700 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1.5"

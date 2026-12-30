@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createEmptyData, createSeedData } from '../data/seed';
 import {
   BedEscapeState,
@@ -34,20 +34,39 @@ import {
 } from '../types/core';
 import { createId, emptyDailyMetrics, toDateKey } from '../utils/date';
 import { deleteProofImage, saveProofImage } from '../utils/mediaDb';
+import { resetAiRouteCache } from '../services/ai';
 
 const VALID_MALE_VOICES = new Set<VoiceName>(['Charon', 'Fenrir', 'Puck']);
 
 const STORAGE_KEY = 'core_self_improvement_v1';
+/** Snapshot written just before a backup import so the user can undo a bad import. */
+export const SAFETY_BACKUP_KEY = 'core_self_improvement_safety_v1';
+const SAFETY_BACKUP_AT_KEY = 'core_self_improvement_safety_at_v1';
 
-function loadInitialData(): CoreData {
+export function getSafetyBackup(): { data: CoreData; savedAt: string } | null {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return createSeedData();
-    const parsed = JSON.parse(raw) as Partial<CoreData>;
-    if (!parsed || typeof parsed !== 'object' || !parsed.settings) {
-      return createSeedData();
-    }
-    const fallback = createEmptyData(parsed.settings.name || 'Friend');
+    const raw = localStorage.getItem(SAFETY_BACKUP_KEY);
+    if (!raw) return null;
+    const normalized = normalizeCoreData(JSON.parse(raw));
+    if (!normalized) return null;
+    return { data: normalized, savedAt: localStorage.getItem(SAFETY_BACKUP_AT_KEY) || '' };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Accepts any parsed JSON and returns a fully-shaped CoreData with every collection defaulted,
+ * clamped and typed. Used for first load, backup import and sample restore so the app can never
+ * crash on partial/corrupt data.
+ */
+export function normalizeCoreData(input: unknown, fallbackName = 'Friend'): CoreData | null {
+  const parsed = input as Partial<CoreData> | null;
+  if (!parsed || typeof parsed !== 'object' || typeof parsed.settings !== 'object' || !parsed.settings) {
+    return null;
+  }
+  {
+    const fallback = createEmptyData((parsed.settings as Partial<UserSettings>).name || fallbackName);
     const rawVoice = parsed.settings.voiceName as string | undefined;
     const safeVoice: VoiceName = VALID_MALE_VOICES.has(rawVoice as VoiceName)
       ? (rawVoice as VoiceName)
@@ -145,7 +164,7 @@ function loadInitialData(): CoreData {
               {
                 id: 'alm_wake',
                 label: parsed.settings?.alarmLabel || 'Rise & Win the Morning',
-                time: parsed.settings?.wakeTime || '06:00',
+                time: (parsed.settings as Partial<UserSettings>)?.wakeTime || '06:00',
                 enabled: parsed.settings?.alarmEnabled ?? true,
                 soundId: parsed.settings?.alarmSoundId,
                 soundName: parsed.settings?.alarmSoundName,
@@ -155,6 +174,29 @@ function loadInitialData(): CoreData {
             ],
       workoutLogs: Array.isArray(parsed.workoutLogs) ? parsed.workoutLogs : [],
     };
+  }
+}
+
+/** Strict shape check so a random JSON file can never be imported as a backup. */
+export function looksLikeCoreBackup(input: unknown): input is Partial<CoreData> {
+  const candidate = input as Partial<CoreData> | null;
+  return (
+    !!candidate &&
+    typeof candidate === 'object' &&
+    typeof candidate.settings === 'object' &&
+    candidate.settings !== null &&
+    typeof (candidate.settings as Partial<UserSettings>).name === 'string' &&
+    Array.isArray(candidate.habits) &&
+    (candidate.dailyLogs === undefined || typeof candidate.dailyLogs === 'object')
+  );
+}
+
+function loadInitialData(): CoreData {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return createSeedData();
+    const normalized = normalizeCoreData(JSON.parse(raw));
+    return normalized || createSeedData();
   } catch {
     return createSeedData();
   }
@@ -209,10 +251,17 @@ export function useCoreStore() {
   }, []);
 
   const updateSettings = useCallback((patch: Partial<UserSettings>) => {
+    if (patch.geminiApiKey !== undefined) {
+      // Transport (server vs direct) depends on whether a key exists — re-evaluate on next call.
+      resetAiRouteCache();
+    }
     setData((prev) => {
       const nextSettings = { ...prev.settings, ...patch };
       if (patch.waterGoalMl !== undefined) {
         nextSettings.waterGoalMl = Math.min(MAX_WATER_ML, Math.max(500, patch.waterGoalMl));
+      }
+      if (patch.geminiApiKey !== undefined) {
+        nextSettings.geminiApiKey = String(patch.geminiApiKey || '').trim();
       }
       return {
         ...prev,
@@ -597,18 +646,38 @@ export function useCoreStore() {
     URL.revokeObjectURL(url);
   }, [data]);
 
-  const importData = useCallback((jsonText: string): { ok: boolean; error?: string } => {
-    try {
-      const parsed = JSON.parse(jsonText) as CoreData;
-      if (!parsed || !parsed.settings || !Array.isArray(parsed.habits)) {
-        return { ok: false, error: 'That file does not look like a valid Core backup.' };
+  const importData = useCallback(
+    (jsonText: string): { ok: boolean; error?: string } => {
+      try {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(jsonText);
+        } catch {
+          return { ok: false, error: 'Could not read that JSON file. Make sure it is an unedited Core backup.' };
+        }
+        // Reject anything that is not clearly a Core backup (strict check before normalising).
+        if (!looksLikeCoreBackup(parsed)) {
+          return { ok: false, error: 'That file does not look like a valid Core backup.' };
+        }
+        const normalized = normalizeCoreData(parsed, data.settings.name);
+        if (!normalized) {
+          return { ok: false, error: 'That file does not look like a valid Core backup.' };
+        }
+        // Safety net: keep the previous data so a bad import can be undone.
+        try {
+          localStorage.setItem(SAFETY_BACKUP_KEY, JSON.stringify(data));
+          localStorage.setItem(SAFETY_BACKUP_AT_KEY, new Date().toISOString());
+        } catch {
+          // Ignore — best effort.
+        }
+        setData(normalized);
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Could not import that backup. Your current data was not changed.' };
       }
-      setData(parsed);
-      return { ok: true };
-    } catch {
-      return { ok: false, error: 'Could not read that JSON file.' };
-    }
-  }, []);
+    },
+    [data]
+  );
 
   const resetToEmpty = useCallback(() => {
     setData((prev) => ({
@@ -689,9 +758,16 @@ export function useCoreStore() {
     });
   }, []);
 
+  // Replaces everything with demo data (the UI asks for confirmation first). Keeps identity & device settings.
   const restoreSampleData = useCallback(() => {
     setData((prev) => {
       const sample = createSeedData();
+      try {
+        localStorage.setItem(SAFETY_BACKUP_KEY, JSON.stringify(prev));
+        localStorage.setItem(SAFETY_BACKUP_AT_KEY, new Date().toISOString());
+      } catch {
+        // Ignore
+      }
       return {
         ...sample,
         settings: {
@@ -702,6 +778,11 @@ export function useCoreStore() {
           autoSpeak: prev.settings.autoSpeak,
           soundAlerts: prev.settings.soundAlerts,
           liteMode: prev.settings.liteMode,
+          ttsEngine: prev.settings.ttsEngine,
+          localVoiceURI: prev.settings.localVoiceURI,
+          geminiApiKey: prev.settings.geminiApiKey,
+          wakeTime: prev.settings.wakeTime,
+          bedTime: prev.settings.bedTime,
         },
       };
     });
@@ -1316,7 +1397,9 @@ export function useCoreStore() {
     }));
   }, []);
 
-  return {
+  // Memoised so consumers that list `store` in effect deps only re-run when data actually changes.
+  return useMemo(
+    () => ({
     data,
     updateSettings,
     toggleModule,
@@ -1401,5 +1484,8 @@ export function useCoreStore() {
     deleteCustomAlarm,
     recordWorkoutSetLog,
     deleteWorkoutLog,
-  };
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [data]
+  );
 }

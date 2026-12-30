@@ -1,6 +1,22 @@
 import { CoreData, Habit, ProofCategory, TriggerReason } from '../types/core';
 import { addDays, emptyDailyMetrics, toDateKey } from './date';
 
+/** The 12 room / morning / hygiene checks every screen counts the same way. */
+export const ROOM_CARE_FIELDS = [
+  'makeBed',
+  'openWindows',
+  'cleanRoom',
+  'bath',
+  'sunlight',
+  'coldShower',
+  'brushAm',
+  'brushEve',
+  'brushNight',
+  'faceWashAm',
+  'faceWashEve',
+  'faceWashNight',
+] as const;
+
 export type DisciplineRank = 'S' | 'A' | 'B' | 'C';
 
 export interface DisciplinePillar {
@@ -46,22 +62,8 @@ export function calculateDisciplineScore(data: CoreData, dateKey = toDateKey()):
   const habitPts = Math.round(habitRatio * 20);
 
   // 2. Room, Morning & Hygiene (15 pts — includes Brush Teeth & Face Wash AM/Eve/Night)
-  const roomChecks = [
-    care.makeBed,
-    care.openWindows,
-    care.cleanRoom,
-    care.bath,
-    care.sunlight,
-    care.coldShower,
-    care.brushAm,
-    care.brushEve,
-    care.brushNight,
-    care.faceWashAm,
-    care.faceWashEve,
-    care.faceWashNight,
-  ];
-  const roomDone = roomChecks.filter(Boolean).length;
-  const roomPts = Math.round((roomDone / roomChecks.length) * 15);
+  const roomDone = ROOM_CARE_FIELDS.filter((f) => care[f]).length;
+  const roomPts = Math.round((roomDone / ROOM_CARE_FIELDS.length) * 15);
 
   // 3. Hydration (12 pts)
   const waterGoal = Math.max(500, data.settings.waterGoalMl || 2500);
@@ -93,7 +95,7 @@ export function calculateDisciplineScore(data: CoreData, dateKey = toDateKey()):
 
   const breakdown: DisciplinePillar[] = [
     { key: 'habits', label: 'Habits', earned: habitPts, max: 20, detail: `${Math.round(habitRatio * 100)}%` },
-    { key: 'room', label: 'Morning & Room', earned: roomPts, max: 15, detail: `${roomDone}/${roomChecks.length}` },
+    { key: 'room', label: 'Morning & Room', earned: roomPts, max: 15, detail: `${roomDone}/${ROOM_CARE_FIELDS.length}` },
     { key: 'water', label: 'Water', earned: waterPts, max: 12, detail: `${((day.waterMl || 0) / 1000).toFixed(1)}L` },
     { key: 'workout', label: 'Workout', earned: workoutPts, max: 15, detail: `${day.workoutMinutes || 0}m` },
     { key: 'focus', label: 'Deep Focus', earned: focusPts, max: 13, detail: `${day.focusMinutes || 0}m` },

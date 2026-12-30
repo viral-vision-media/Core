@@ -408,7 +408,7 @@ export const DisciplineLockModal: React.FC<DisciplineLockModalProps> = ({
                   className="w-full h-12 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 active:scale-[0.98] transition"
                 >
                   <BedDouble className="w-4 h-4" />
-                  Room Check Complete · Open Tracker
+                  Open Room &amp; Care Checklist
                 </button>
               ) : isBattery ? (
                 <button

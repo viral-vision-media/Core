@@ -49,6 +49,7 @@ import { parseQuickLocalCommand, parseWorkoutVoiceCommand } from '../utils/quick
 
 import { Camera, History, Trash2, TrendingUp } from 'lucide-react';
 import { compressProofImage } from '../utils/discipline';
+import { aiRequest } from '../services/ai';
 
 interface GymPageProps {
   data: CoreData;
@@ -162,6 +163,20 @@ export const GymPage: React.FC<GymPageProps> = ({
   const [reps, setReps] = useState(0);
   const [holdSec, setHoldSec] = useState(0);
   const [restLeft, setRestLeft] = useState(0);
+  // Wall-clock deadline so the rest timer keeps counting when Android throttles timers in the background.
+  const restEndsAtRef = useRef(0);
+  const targetRepsRef = useRef(1);
+  targetRepsRef.current = targetReps;
+  const startRest = useCallback((seconds: number) => {
+    restEndsAtRef.current = Date.now() + seconds * 1000;
+    setRestLeft(seconds);
+    setChallengeState('resting');
+  }, []);
+  const addRest = useCallback((seconds: number) => {
+    const base = Math.max(Date.now(), restEndsAtRef.current || Date.now());
+    restEndsAtRef.current = base + seconds * 1000;
+    setRestLeft((r) => r + seconds);
+  }, []);
   const [popKey, setPopKey] = useState(0);
   const [coachBanner, setCoachBanner] = useState<string>(
     'Choose a move or launch Live AI Trainer for real-time voice motivation.'
@@ -269,6 +284,9 @@ export const GymPage: React.FC<GymPageProps> = ({
       const cmd = parseWorkoutVoiceCommand(chunk);
       if (cmd?.type === 'pause') pauseChallenge(false);
       else if (cmd?.type === 'rest_two_min') pauseChallenge(true);
+      else if (cmd?.type === 'resume') startOrResumeChallenge();
+      else if (cmd?.type === 'finish_set') saveSet(true);
+      else if (cmd?.type === 'set_count' && cmd.value) startOrResumeChallenge(cmd.value);
     },
     onModelTranscript: (chunk) => {
       setCoachBanner((prev) => {
@@ -318,22 +336,17 @@ export const GymPage: React.FC<GymPageProps> = ({
   const speakDynamicMotivation = useCallback(
     async (event: string, currentVal: number) => {
       try {
-        const res = await fetch('/api/voice/workout-line', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            name: data.settings.name,
-            exercise: selected.name,
-            discipline: selected.category,
-            event,
-            setNum: setRef.current,
-            totalSets: targetSets,
-            current: currentVal,
-            target: targetReps,
-            unit: selected.unit,
-          }),
+        const json = await aiRequest<{ text?: string }>('/api/voice/workout-line', {
+          name: data.settings.name,
+          exercise: selected.name,
+          discipline: selected.category,
+          event,
+          setNum: setRef.current,
+          totalSets: targetSets,
+          current: currentVal,
+          target: targetReps,
+          unit: selected.unit,
         });
-        const json = (await res.json()) as { text?: string };
         const text = json.text?.trim();
         if (text) {
           setCoachBanner(text);
@@ -369,6 +382,10 @@ export const GymPage: React.FC<GymPageProps> = ({
       setHoldSec(0);
       setChallengeState('idle');
       setRestLeft(0);
+      restEndsAtRef.current = 0;
+      setCombo(0);
+      setRepsPerMin(0);
+      tapTimesRef.current = [];
       if (!keepFlow) {
         setFlowQueue([]);
         setFlowLabel(null);
@@ -391,7 +408,12 @@ export const GymPage: React.FC<GymPageProps> = ({
     (advanceNext = false) => {
       clearCoachLoop();
       const amount = selected.unit === 'sec' ? holdRef.current : repsRef.current;
-      const loggedAmount = amount > 0 ? amount : targetReps;
+      // Never log a "phantom" set: Save with nothing done (e.g. during rest) is ignored.
+      if (amount <= 0) {
+        setCoachBanner('Nothing to save yet — do the reps first, then save the set.');
+        return;
+      }
+      const loggedAmount = amount;
       const estMin =
         selected.unit === 'sec'
           ? Math.max(1, Math.round(loggedAmount / 60))
@@ -431,24 +453,27 @@ export const GymPage: React.FC<GymPageProps> = ({
       const hasNextInFlow = queueIdx >= 0 && queueIdx < flowQueue.length - 1;
       const allSetsDone = setRef.current >= targetSets;
 
-      if ((advanceNext || allSetsDone) && hasNextInFlow) {
-        const nextSpec = EXERCISES.find((e) => e.id === flowQueue[queueIdx + 1]);
-        if (nextSpec) {
-          pickExercise(nextSpec, true);
-          speakRealAI(`Set locked! Next move is ${nextSpec.name}.`);
-          return;
-        }
-      }
-
       if (allSetsDone) {
+        // Progressive overload is earned by completing every set — in a flow or not.
         const stepBonus = selected.unit === 'sec' ? 5 : 1;
         onRecordOverload?.(selected.id, stepBonus, false);
+
+        // Only a fully completed exercise moves the flow forward (a single saved set must not skip moves).
+        if (hasNextInFlow) {
+          const nextSpec = EXERCISES.find((e) => e.id === flowQueue[queueIdx + 1]);
+          if (nextSpec) {
+            pickExercise(nextSpec, true);
+            speakRealAI(`All sets of ${selected.name} locked! Next move is ${nextSpec.name}.`);
+            return;
+          }
+        }
         setTargetReps((prev) => prev + stepBonus);
         setReps(0);
         setHoldSec(0);
         setCurrentSet(1);
         setChallengeState('idle');
         setRestLeft(0);
+        restEndsAtRef.current = 0;
         speakRealAI(`All sets complete! Progressive overload leveled up plus ${stepBonus} ${selected.unit} for next time.`);
         speakDynamicMotivation('completed all sets cleanly and leveled up target', loggedAmount);
         return;
@@ -458,7 +483,7 @@ export const GymPage: React.FC<GymPageProps> = ({
       setHoldSec(0);
       setCurrentSet((s) => s + 1);
       setChallengeState('resting');
-      setRestLeft(60);
+      startRest(60);
       speakDynamicMotivation(`finished set ${setRef.current}, now resting 60 seconds`, loggedAmount);
     },
     [
@@ -517,14 +542,14 @@ export const GymPage: React.FC<GymPageProps> = ({
           const next = holdRef.current + 1;
           holdRef.current = next;
           setHoldSec(next);
-          if (next % 10 === 0 || targetReps - next <= 3) {
-            if (data.settings.soundAlerts) playRepTick(targetReps - next <= 3);
+          if (next % 10 === 0 || targetRepsRef.current - next <= 3) {
+            if (data.settings.soundAlerts) playRepTick(targetRepsRef.current - next <= 3);
           }
-          if (next === targetReps) {
+          if (next === targetRepsRef.current) {
             saveSet(false);
-          } else if (next === Math.floor(targetReps / 2)) {
+          } else if (next === Math.floor(targetRepsRef.current / 2)) {
             speakRealAI('Halfway there! Keep driving!');
-          } else if (next === targetReps - 5) {
+          } else if (next === targetRepsRef.current - 5) {
             speakRealAI('Last three! Finish strong!');
           }
         } else {
@@ -532,17 +557,17 @@ export const GymPage: React.FC<GymPageProps> = ({
           repsRef.current = next;
           setReps(next);
           setPopKey((k) => k + 1);
-          const remaining = targetReps - next;
+          const remaining = targetRepsRef.current - next;
           if (data.settings.soundAlerts) playRepTick(remaining <= 3);
 
-          if (next >= targetReps) {
+          if (next >= targetRepsRef.current) {
             saveSet(false);
-          } else if (next === Math.ceil(targetReps / 2)) {
+          } else if (next === Math.ceil(targetRepsRef.current / 2)) {
             speakRealAI('Halfway there! Keep driving!');
-          } else if (remaining === 3) {
+          } else if (targetRepsRef.current - next === 3) {
             speakRealAI('Last three! Finish strong!');
           } else if (liveTrainer.isLive && next % 5 === 0) {
-            liveTrainer.sendTextCue(`Rep ${next} of ${targetReps} done on ${selected.name}. Shout a brief 4-word push.`);
+            liveTrainer.sendTextCue(`Rep ${next} of ${targetRepsRef.current} done on ${selected.name}. Shout a brief 4-word push.`);
           }
         }
       }, paceMs);
@@ -566,7 +591,7 @@ export const GymPage: React.FC<GymPageProps> = ({
       clearCoachLoop();
       if (offerTwoMinRest) {
         setChallengeState('resting');
-        setRestLeft(120);
+        startRest(120);
         speakDynamicMotivation('requested a 2-minute breather without quitting', repsRef.current);
       } else {
         setChallengeState('paused');
@@ -577,14 +602,14 @@ export const GymPage: React.FC<GymPageProps> = ({
     [clearCoachLoop, selected.unit, speakDynamicMotivation]
   );
 
-  // Rest countdown ticker
+  // Rest countdown ticker (deadline-based — survives background throttling)
   useEffect(() => {
-    if (challengeState !== 'resting' || restLeft <= 0) return;
+    if (challengeState !== 'resting') return;
     const id = window.setInterval(() => {
-      setRestLeft((prev) => Math.max(0, prev - 1));
-    }, 1000);
+      setRestLeft(Math.max(0, Math.ceil((restEndsAtRef.current - Date.now()) / 1000)));
+    }, 250);
     return () => window.clearInterval(id);
-  }, [challengeState, restLeft > 0]);
+  }, [challengeState]);
 
   useEffect(() => {
     if (challengeState === 'resting' && restLeft === 0) {
@@ -682,14 +707,15 @@ export const GymPage: React.FC<GymPageProps> = ({
     if (!raw) return;
     setQuickCmd('');
 
-    const wCmd = parseWorkoutVoiceCommand(raw);
+    // Rep logging phrases ("I gave 20 pushups") must win over the AI-paced set counter.
+    const qCmd = parseQuickLocalCommand(raw);
+    const wCmd = qCmd ? null : parseWorkoutVoiceCommand(raw);
     if (wCmd?.type === 'rest_two_min') return pauseChallenge(true);
     if (wCmd?.type === 'pause') return pauseChallenge(false);
     if (wCmd?.type === 'resume') return startOrResumeChallenge();
     if (wCmd?.type === 'finish_set') return saveSet(true);
     if (wCmd?.type === 'set_count') return startOrResumeChallenge(wCmd.value);
 
-    const qCmd = parseQuickLocalCommand(raw);
     if (qCmd?.kind === 'workout_reps') {
       setLog((prev) => [
         {
@@ -752,8 +778,8 @@ export const GymPage: React.FC<GymPageProps> = ({
 
   const persistentLogs = useMemo(() => data.workoutLogs || [], [data.workoutLogs]);
   const isPushUpLog = useCallback((w: WorkoutLogEntry) => {
-    const id = w.exerciseId.toLowerCase();
-    const nm = w.exerciseName.toLowerCase();
+    const id = String(w.exerciseId || '').toLowerCase();
+    const nm = String(w.exerciseName || '').toLowerCase();
     return (
       id === 'pushups' ||
       id === 'incline_pushups' ||
@@ -858,6 +884,7 @@ export const GymPage: React.FC<GymPageProps> = ({
               key={d.id}
               type="button"
               onClick={() => {
+                if (d.id === discipline) return; // tapping the active tab must not wipe the current set
                 setDiscipline(d.id);
                 const first = EXERCISES.find((e) => e.category === d.id);
                 if (first && first.id !== selected.id) pickExercise(first);
@@ -1249,7 +1276,7 @@ export const GymPage: React.FC<GymPageProps> = ({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setRestLeft((r) => r + 30)}
+                  onClick={() => addRest(30)}
                   className="h-9 px-3.5 rounded-xl border border-amber-400/70 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 text-xs font-mono font-semibold"
                 >
                   +30s Rest
@@ -1371,7 +1398,11 @@ export const GymPage: React.FC<GymPageProps> = ({
                   setReps(0);
                   setHoldSec(0);
                   setRestLeft(0);
+                  restEndsAtRef.current = 0;
                   setChallengeState('idle');
+                  setCombo(0);
+                  setRepsPerMin(0);
+                  tapTimesRef.current = [];
                 }}
                 className="h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium inline-flex items-center justify-center gap-1"
               >

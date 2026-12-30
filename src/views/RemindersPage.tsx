@@ -10,6 +10,8 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { CoreData, Reminder, ReminderCategory, UserSettings } from '../types/core';
+import { isNativeApp } from '../services/ai';
+import { ensureNotificationPermission } from '../services/native';
 import {
   formatDurationHm,
   formatHHMM12h,
@@ -117,8 +119,21 @@ export const RemindersPage: React.FC<RemindersPageProps> = ({
   };
 
   const askNotif = async () => {
-    if (typeof Notification === 'undefined') return;
-    setNotifPerm(await Notification.requestPermission());
+    try {
+      // Native app: ask Android for POST_NOTIFICATIONS (+ exact alarm) permission.
+      const granted = await ensureNotificationPermission();
+      if (isNativeApp()) {
+        setNotifPerm(granted ? 'granted' : 'denied');
+        return;
+      }
+      if (typeof Notification === 'undefined') {
+        setNotifPerm('denied');
+        return;
+      }
+      setNotifPerm(await Notification.requestPermission());
+    } catch {
+      setNotifPerm('denied');
+    }
   };
 
   return (
@@ -162,10 +177,15 @@ export const RemindersPage: React.FC<RemindersPageProps> = ({
             onClick={askNotif}
             className="h-11 px-4 rounded-2xl bg-slate-900 dark:bg-teal-500 text-white dark:text-slate-950 text-xs font-semibold"
           >
-            {notifPerm === 'granted' ? 'Alerts Enabled' : 'Allow Alerts'}
+            {notifPerm === 'granted' ? 'Alerts Enabled' : notifPerm === 'denied' ? 'Alerts Blocked' : 'Allow Alerts'}
           </button>
         </div>
       </div>
+      {notifPerm === 'denied' && (
+        <p className="-mt-6 text-xs text-amber-600 dark:text-amber-400">
+          Alerts are blocked. Enable notifications for Core in your phone/browser settings to receive alarms and reminders in the background.
+        </p>
+      )}
 
       {/* Live 12-Hour Clock + Next Alert + Discipline Guard Toggles */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -323,16 +343,20 @@ export const RemindersPage: React.FC<RemindersPageProps> = ({
         </div>
 
         <div className="flex flex-wrap gap-2 pt-1">
-          {QUICK_PRESETS.map((p) => (
-            <button
-              key={p.title}
-              type="button"
-              onClick={() => onAddReminder({ ...p, enabled: true })}
-              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:border-teal-500/60"
-            >
-              + {p.title} ({formatHHMM12h(p.time)})
-            </button>
-          ))}
+          {QUICK_PRESETS.map((p) => {
+            const exists = data.reminders.some((r) => r.title === p.title);
+            return (
+              <button
+                key={p.title}
+                type="button"
+                disabled={exists}
+                onClick={() => onAddReminder({ ...p, enabled: true })}
+                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:border-teal-500/60 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                {exists ? '✓' : '+'} {p.title} ({formatHHMM12h(p.time)})
+              </button>
+            );
+          })}
         </div>
       </form>
 

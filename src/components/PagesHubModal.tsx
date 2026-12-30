@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Ban,
   BarChart3,
@@ -100,14 +100,14 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
         },
         {
           id: 'quit',
-          label: 'Quit, Boosters & Bed',
+          label: 'Quit & Bed Escape',
           subtitle: 'Addictions · Garlic · Bed Escape',
           icon: Ban,
           tint: 'text-rose-600 dark:text-rose-400',
         },
         {
           id: 'ai',
-          label: 'Live AI Voice Coach',
+          label: 'AI Voice Coach',
           subtitle: 'Real-time male coach',
           icon: Mic,
           tint: 'text-teal-600 dark:text-teal-400',
@@ -159,7 +159,7 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
       items: [
         {
           id: 'meals',
-          label: 'Macros, Photos & Room',
+          label: 'Meals & Care',
           subtitle: `${todayCalories} kcal · ${todayProtein}g P`,
           icon: Utensils,
           tint: 'text-amber-500',
@@ -180,14 +180,14 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
         },
         {
           id: 'gym',
-          label: 'Workout & Bed Flows',
+          label: 'Workout & Yoga',
           subtitle: `${EXERCISES.length} home & bed moves`,
           icon: Dumbbell,
           tint: 'text-emerald-500',
         },
         {
           id: 'sleep',
-          label: 'Sleep & Hard Alarm',
+          label: 'Sleep & Alarm',
           subtitle: 'Sounds · 30m unlock',
           icon: Moon,
           tint: 'text-indigo-500',
@@ -201,7 +201,7 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
         },
         {
           id: 'reminders',
-          label: 'Reminders & Room',
+          label: 'Reminders',
           subtitle: `${data.reminders.filter((r) => r.enabled).length} active`,
           icon: Bell,
           tint: 'text-indigo-500',
@@ -234,7 +234,7 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
         },
         {
           id: 'settings',
-          label: 'Goals & Screen Limit',
+          label: 'Settings',
           subtitle: `${metrics.screenTimeHours || 0}/${data.settings.screenTimeLimitHours ?? 3}h screen`,
           icon: Smartphone,
           tint: 'text-slate-600 dark:text-slate-300',
@@ -256,6 +256,11 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
       }))
       .filter((g) => g.items.length > 0);
   }, [q, groups]);
+
+  // Forget the search when the hub closes so it always reopens fresh.
+  useEffect(() => {
+    if (!open) setQuery('');
+  }, [open]);
 
   if (!open) return null;
 
@@ -348,6 +353,11 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
         </div>
 
         <div className="overflow-y-auto px-4 py-5 space-y-6 pb-10">
+          {filteredGroups.length === 0 && (
+            <p className="px-1 py-8 text-center text-sm text-slate-500 dark:text-slate-400">
+              No modules match “{query.trim()}”.
+            </p>
+          )}
           {filteredGroups.map((group) => (
             <section key={group.title} className="space-y-2.5">
               <h3 className="px-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">

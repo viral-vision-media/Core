@@ -97,11 +97,20 @@ export const InstallModal: React.FC<InstallModalProps> = ({
 
         <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            <strong>Chrome not showing Install?</strong> Preview links (<code>ais-pre-...</code>) sit behind Google sign-in, which blocks installation. Click <strong>Publish</strong> in AI Studio first, then open the public URL in Chrome.
+            <strong>Chrome not showing Install?</strong> Open the public Core link in Chrome, then use <strong>⋮ → Add to Home screen</strong> (Android) or <strong>Share → Add to Home Screen</strong> (iPhone).
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            <strong>Want an .apk file from GitHub?</strong> Push this repo via AI Studio’s <strong>GitHub</strong> panel, open your repo’s <strong>Actions → Build Android APK</strong> tab, and download <strong>Core-Android-APK</strong> (or package your published URL on <strong>pwabuilder.com</strong>).
+            <strong>Prefer a real Android app?</strong> Download the signed <strong>Core APK</strong> from GitHub Releases — it installs like any app and works fully offline.
           </p>
+          <a
+            href="https://github.com/viral-vision-media/Core/releases/latest"
+            target="_blank"
+            rel="noreferrer"
+            className="flex items-center justify-center gap-2 w-full h-10 rounded-xl bg-slate-900 dark:bg-teal-500 text-white dark:text-slate-950 text-xs font-semibold"
+          >
+            <Download className="w-4 h-4" />
+            Download Core APK (GitHub)
+          </a>
           <button
             type="button"
             onClick={copyUrl}

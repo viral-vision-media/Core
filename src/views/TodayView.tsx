@@ -57,6 +57,8 @@ import {
   splitTime12h,
   toDateKey,
 } from '../utils/date';
+import { aiRequest } from '../services/ai';
+import { ROOM_CARE_FIELDS } from '../utils/discipline';
 
 interface NewsItem {
   title: string;
@@ -69,6 +71,8 @@ const NEWS_TTL_MS = 60 * 60 * 1000;
 interface TodayViewProps {
   data: CoreData;
   selectedDate: string;
+  /** App's shared 1-second clock — avoids a second per-second re-render of this large tree. */
+  now: Date;
   battery: BatteryState;
   weather: WeatherState;
   speakingStoic: boolean;
@@ -96,6 +100,7 @@ interface TodayViewProps {
 export const TodayView: React.FC<TodayViewProps> = ({
   data,
   selectedDate,
+  now,
   battery,
   weather,
   speakingStoic,
@@ -123,7 +128,6 @@ export const TodayView: React.FC<TodayViewProps> = ({
   const [quickIdea, setQuickIdea] = useState('');
   const [ideaSaved, setIdeaSaved] = useState(false);
   const [execTab, setExecTab] = useState<'habits' | 'tasks' | 'routines' | 'goals'>('habits');
-  const [now, setNow] = useState(() => new Date());
   const [quote, setQuote] = useState(() => getDailyStoicQuote());
   const [loadingAIQuote, setLoadingAIQuote] = useState(false);
   const [news, setNews] = useState<NewsItem[]>(() => {
@@ -149,14 +153,13 @@ export const TodayView: React.FC<TodayViewProps> = ({
     urgency: 'push' | 'steady' | 'recover';
   } | null>(null);
   const [loadingAutopilot, setLoadingAutopilot] = useState(false);
+  const [autopilotError, setAutopilotError] = useState<string | null>(null);
 
   const loadNews = async () => {
     setLoadingNews(true);
     setNewsError(null);
     try {
-      const res = await fetch('/api/news', { method: 'POST' });
-      const json = (await res.json()) as { items?: NewsItem[]; error?: string };
-      if (!res.ok) throw new Error(json.error || 'Could not load headlines.');
+      const json = await aiRequest<{ items?: NewsItem[] }>('/api/news', {});
       const items = Array.isArray(json.items) ? json.items : [];
       setNews(items);
       localStorage.setItem(NEWS_CACHE_KEY, JSON.stringify({ items, savedAt: Date.now() }));
@@ -176,14 +179,10 @@ export const TodayView: React.FC<TodayViewProps> = ({
     const missedHabits = data.habits.filter((h) => !isHabitComplete(h, yLog[h.id]));
     const missedTasks = data.tasks.filter((t) => !t.completed && t.dueDate === yesterdayKey);
     const yWater = data.dailyLogs[yesterdayKey]?.waterMl || 0;
-    const waterShort = yWater > 0 && yWater < data.settings.waterGoalMl;
+    // Zero water is a miss too — only a day with no log at all is skipped.
+    const waterShort = Boolean(data.dailyLogs[yesterdayKey]) && yWater < data.settings.waterGoalMl;
     return { missedHabits, missedTasks, yWater, waterShort };
   }, [data.dailyLogs, data.habitLogs, data.habits, data.settings.waterGoalMl, data.tasks, yesterdayKey]);
-
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
 
   const clock = splitTime12h(now);
   const inSleep = isWithinSleepWindow(now, data.settings.bedTime, data.settings.wakeTime);
@@ -262,20 +261,8 @@ export const TodayView: React.FC<TodayViewProps> = ({
   const totalCalories = todayDayMeals.reduce((sum, m) => sum + (m.calories || 0), 0);
   const totalProtein = todayDayMeals.reduce((sum, m) => sum + (m.proteinGrams || 0), 0);
   const careCheck = metrics.dailyChecklist || {};
-  const careDone = [
-    careCheck.makeBed,
-    careCheck.openWindows,
-    careCheck.cleanRoom,
-    careCheck.bath,
-    careCheck.skincareAm,
-    careCheck.skincarePm,
-    careCheck.brushAm,
-    careCheck.brushEve,
-    careCheck.brushNight,
-    careCheck.faceWashAm,
-    careCheck.faceWashEve,
-    careCheck.faceWashNight,
-  ].filter(Boolean).length;
+  // Same 12 checks as Discipline HQ so "n / 12" never disagrees between screens.
+  const careDone = ROOM_CARE_FIELDS.filter((f) => careCheck[f]).length;
 
   const runAutopilot = async (speakAfter = false) => {
     setLoadingAutopilot(true);
@@ -313,31 +300,24 @@ export const TodayView: React.FC<TodayViewProps> = ({
         `Water: ${metrics.waterMl}/${data.settings.waterGoalMl}ml, Sleep: ${metrics.sleepHours}h, Protein: ${totalProtein}g`,
       ].join('\n');
 
-      const res = await fetch('/api/coach/autopilot', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: data.settings.name,
-          timeText: `${clock.time} ${clock.period}`,
-          weatherSummary,
-          journeySummary,
-        }),
+      const json = await aiRequest<{
+        headline: string;
+        decision: string;
+        spokenBrief: string;
+        nextBestAction: string;
+        urgency: 'push' | 'steady' | 'recover';
+      }>('/api/coach/autopilot', {
+        name: data.settings.name,
+        timeText: `${clock.time} ${clock.period}`,
+        weatherSummary,
+        journeySummary,
       });
-      if (res.ok) {
-        const json = (await res.json()) as {
-          headline: string;
-          decision: string;
-          spokenBrief: string;
-          nextBestAction: string;
-          urgency: 'push' | 'steady' | 'recover';
-        };
-        setAutopilot(json);
-        if (speakAfter && json.spokenBrief) {
-          onSpeakBriefing(json.spokenBrief);
-        }
+      setAutopilot(json);
+      if (speakAfter && json.spokenBrief) {
+        onSpeakBriefing(json.spokenBrief);
       }
-    } catch {
-      // Offline fallback remains clean
+    } catch (err) {
+      setAutopilotError(err instanceof Error ? err.message : 'AI decision unavailable right now.');
     } finally {
       setLoadingAutopilot(false);
     }
@@ -530,7 +510,8 @@ export const TodayView: React.FC<TodayViewProps> = ({
 
           {/* Week Selector + Next Reminder */}
           <div className="relative pt-4 border-t border-white/10 flex items-center justify-between gap-3 flex-wrap">
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+            {/* 7 equal columns so "Today" is never clipped on narrow phones */}
+            <div className="grid grid-cols-7 gap-1 w-full">
               {weekDays.map((key) => {
                 const active = key === selectedDate;
                 const isToday = key === todayKey;
@@ -539,7 +520,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
                     key={key}
                     type="button"
                     onClick={() => onSelectDate(key)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-mono transition-colors whitespace-nowrap shrink-0 ${
+                    className={`px-1 py-1.5 rounded-xl text-[11px] sm:text-xs font-mono transition-colors whitespace-nowrap text-center ${
                       active
                         ? 'bg-teal-500 text-slate-950 font-bold'
                         : 'text-slate-300 hover:bg-white/10'
@@ -555,7 +536,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigate('reminders')}
-                className="text-xs font-mono text-slate-300 hover:text-teal-300 inline-flex items-center gap-1.5 truncate max-w-full"
+                className="w-full text-xs font-mono text-slate-300 hover:text-teal-300 inline-flex items-center gap-1.5 truncate max-w-full"
               >
                 <Bell className="w-3.5 h-3.5 text-teal-400 shrink-0" />
                 <span className="truncate">
@@ -654,6 +635,9 @@ export const TodayView: React.FC<TodayViewProps> = ({
               ? autopilot.decision
               : 'Tap Run AI Decision to compare today vs 10 days ago (push-ups, hygiene, shampoo, books, weather & sleep) and hear spoken male mentor guidance.'}
           </p>
+          {autopilotError && !autopilot && (
+            <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">{autopilotError}</p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -679,6 +663,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
       {/* Creative Life-Change Widgets: Bed-Loop Breaker, Quit Clocks, Garlic/Ginger Boosters, Hygiene, Push-Ups, 6L Cap */}
       <LifeWidgets
         data={data}
+        selectedDate={selectedDate}
         onNavigate={onNavigate}
         onToggleBooster={onToggleBooster}
         onToggleCare={onToggleCare}

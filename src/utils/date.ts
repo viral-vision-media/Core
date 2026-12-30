@@ -171,9 +171,8 @@ export function formatHHMM12h(hhmm: string): string {
 
 /** Returns minutes from now until the next occurrence of `hhmm` (0..1439). */
 export function minutesUntilHHMM(now: Date, hhmm: string): number {
-  const [h, m] = (hhmm || '00:00').split(':').map(Number);
   const nowMin = now.getHours() * 60 + now.getMinutes();
-  const targetMin = (h || 0) * 60 + (m || 0);
+  const targetMin = parseHHMMToMinutes(hhmm, 0);
   return ((targetMin - nowMin) % 1440 + 1440) % 1440;
 }
 
@@ -187,13 +186,20 @@ export function formatDurationHm(totalMinutes: number): string {
   return `${hrs}h ${mins}m`;
 }
 
+/** Parses "HH:MM" into minutes since midnight. Returns `fallbackMinutes` for malformed input. */
+export function parseHHMMToMinutes(hhmm: string | undefined | null, fallbackMinutes: number): number {
+  if (!hhmm || !hhmm.includes(':')) return fallbackMinutes;
+  const [rawH, rawM] = hhmm.split(':').map(Number);
+  if (!Number.isFinite(rawH) || !Number.isFinite(rawM)) return fallbackMinutes;
+  return Math.max(0, Math.min(23, rawH)) * 60 + Math.max(0, Math.min(59, rawM));
+}
+
 /** Checks if `now` falls inside the overnight sleep window [bedTime, wakeTime). */
 export function isWithinSleepWindow(now: Date, bedTime: string, wakeTime: string): boolean {
-  const [bh, bm] = (bedTime || '22:30').split(':').map(Number);
-  const [wh, wm] = (wakeTime || '06:00').split(':').map(Number);
   const cur = now.getHours() * 60 + now.getMinutes();
-  const bed = (bh || 22) * 60 + (bm || 30);
-  const wake = (wh || 6) * 60 + (wm || 0);
+  // 22:30 / 06:00 defaults; a real "23:00" or "00:15" must not be pushed around by 0-value fallbacks.
+  const bed = parseHHMMToMinutes(bedTime, 22 * 60 + 30);
+  const wake = parseHHMMToMinutes(wakeTime, 6 * 60);
   if (bed === wake) return false;
   if (bed > wake) {
     return cur >= bed || cur < wake;
@@ -203,8 +209,7 @@ export function isWithinSleepWindow(now: Date, bedTime: string, wakeTime: string
 
 /** Returns ideal bedtimes for 4, 5, and 6 full 90-minute sleep cycles before `wakeTime`. */
 export function getOptimalBedtimes(wakeTime: string): Array<{ cycles: number; hours: number; label: string }> {
-  const [wh, wm] = (wakeTime || '06:00').split(':').map(Number);
-  const wakeMin = (wh || 6) * 60 + (wm || 0);
+  const wakeMin = parseHHMMToMinutes(wakeTime, 6 * 60);
   return [6, 5, 4].map((cycles) => {
     const durationMin = cycles * 90 + 15; // +15 min to fall asleep
     const bedMin = ((wakeMin - durationMin) % 1440 + 1440) % 1440;

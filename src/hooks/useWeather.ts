@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { fetchWeather as requestWeather } from '../services/ai';
 
 export interface WeatherState {
   tempC: number | null;
@@ -81,9 +82,7 @@ export function useWeather(): WeatherState {
 
     try {
       const coords = await requestCoords();
-      const res = await fetch(`/api/weather?lat=${coords.lat}&lon=${coords.lon}`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Could not load weather');
+      const data = await requestWeather(coords.lat, coords.lon);
 
       const entry: CachedWeather = {
         tempC: Math.round(data.tempC),

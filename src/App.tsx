@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Ban,
   BarChart3,
@@ -25,18 +25,28 @@ import {
   Wind,
   X,
 } from 'lucide-react';
-import { BedEscapeModal } from './components/BedEscapeModal';
 import { BottomDock } from './components/BottomDock';
 import { ActiveLockAlert, DisciplineLockModal } from './components/DisciplineLockModal';
-import { InstallModal } from './components/InstallModal';
-import { PagesHubModal } from './components/PagesHubModal';
-import { PanicResetModal } from './components/PanicResetModal';
 import { getRandomStoicQuote } from './data/stoic';
 import { useBattery } from './hooks/useBattery';
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
 import { useWeather } from './hooks/useWeather';
 import { useCoreStore } from './store/useCoreStore';
+import { aiRequest, isNativeApp } from './services/ai';
 import {
+  ensureNotificationPermission,
+  hashId,
+  type ScheduledNotification,
+  onAppResume,
+  onBackButton,
+  onNotificationTap,
+  syncScheduledNotifications,
+} from './services/native';
+import { createSchedulerState, runSchedulerTick } from './utils/scheduler';
+import { formatFocusClock, useFocusTimer } from './utils/focusTimer';
+import { assetUrl } from './utils/assetUrl';
+import {
+  CoreData,
   CustomAlarm,
   DailyChecklist,
   HabitCategory,
@@ -66,21 +76,37 @@ import {
 } from './utils/date';
 import { getAlarmAudio } from './utils/mediaDb';
 import { buildVoiceBriefingText } from './utils/discipline';
-import { AddictionPage } from './views/AddictionPage';
-import { AgentAction, AgentView } from './views/AgentView';
-import { BreathingPage } from './views/BreathingPage';
-import { ChartsView } from './views/ChartsView';
-import { DisciplinePage } from './views/DisciplinePage';
-import { GymPage } from './views/GymPage';
-import { MealsPage } from './views/MealsPage';
-import { MoreView } from './views/MoreView';
-import { RemindersPage } from './views/RemindersPage';
-import { SleepPage } from './views/SleepPage';
-import { TasksView } from './views/TasksView';
-import { TimersPage } from './views/TimersPage';
 import { TodayView } from './views/TodayView';
-import { TrackersView } from './views/TrackersView';
-import { WaterPage } from './views/WaterPage';
+import type { AgentAction } from './views/AgentView';
+
+// Heavy pages and overlays are split into their own chunks and loaded on first visit,
+// so the Home screen paints with a small initial download.
+const BedEscapeModal = lazy(() => import('./components/BedEscapeModal').then((m) => ({ default: m.BedEscapeModal })));
+const InstallModal = lazy(() => import('./components/InstallModal').then((m) => ({ default: m.InstallModal })));
+const PagesHubModal = lazy(() => import('./components/PagesHubModal').then((m) => ({ default: m.PagesHubModal })));
+const PanicResetModal = lazy(() => import('./components/PanicResetModal').then((m) => ({ default: m.PanicResetModal })));
+const AddictionPage = lazy(() => import('./views/AddictionPage').then((m) => ({ default: m.AddictionPage })));
+const AgentView = lazy(() => import('./views/AgentView').then((m) => ({ default: m.AgentView })));
+const BreathingPage = lazy(() => import('./views/BreathingPage').then((m) => ({ default: m.BreathingPage })));
+const ChartsView = lazy(() => import('./views/ChartsView').then((m) => ({ default: m.ChartsView })));
+const DisciplinePage = lazy(() => import('./views/DisciplinePage').then((m) => ({ default: m.DisciplinePage })));
+const GymPage = lazy(() => import('./views/GymPage').then((m) => ({ default: m.GymPage })));
+const MealsPage = lazy(() => import('./views/MealsPage').then((m) => ({ default: m.MealsPage })));
+const MoreView = lazy(() => import('./views/MoreView').then((m) => ({ default: m.MoreView })));
+const RemindersPage = lazy(() => import('./views/RemindersPage').then((m) => ({ default: m.RemindersPage })));
+const SleepPage = lazy(() => import('./views/SleepPage').then((m) => ({ default: m.SleepPage })));
+const TasksView = lazy(() => import('./views/TasksView').then((m) => ({ default: m.TasksView })));
+const TimersPage = lazy(() => import('./views/TimersPage').then((m) => ({ default: m.TimersPage })));
+const TrackersView = lazy(() => import('./views/TrackersView').then((m) => ({ default: m.TrackersView })));
+const WaterPage = lazy(() => import('./views/WaterPage').then((m) => ({ default: m.WaterPage })));
+
+function PageFallback() {
+  return (
+    <div className="flex items-center justify-center py-24" role="status" aria-label="Loading page">
+      <span className="w-8 h-8 rounded-full border-2 border-teal-500 border-t-transparent animate-spin" />
+    </div>
+  );
+}
 
 const SIDEBAR_GROUPS: Array<{
   title: string;
@@ -151,9 +177,55 @@ const VALID_TABS = new Set<NavTab>([
   'settings',
 ]);
 
+/**
+ * Builds the list of Android local notifications to schedule for the next 7 days so alarms and
+ * reminders still reach the user when Core is in the background or the screen is off.
+ */
+function buildNotificationPlan(d: CoreData): ScheduledNotification[] {
+  const items: ScheduledNotification[] = [];
+  const now = new Date();
+  const name = d.settings.name || 'Champion';
+  const addForDays = (idKey: string, time: string, title: string, body: string, extra: Record<string, string>) => {
+    const [h, m] = time.split(':').map((n) => Number(n) || 0);
+    for (let i = 0; i < 7; i++) {
+      const at = new Date(now);
+      at.setDate(at.getDate() + i);
+      at.setHours(h, m, 0, 0);
+      items.push({ id: hashId(`${idKey}_${i}_${at.toDateString()}`), title, body, at, extra });
+    }
+  };
+  if (d.settings.alarmEnabled && d.settings.wakeTime) {
+    addForDays('wake', d.settings.wakeTime, `⏰ Core Alarm — ${d.settings.alarmLabel || 'Rise & Win'}`, `Wake up, ${name}. Solve the challenge to silence it.`, { coreAlarm: '1' });
+  }
+  for (const alm of d.customAlarms || []) {
+    if (alm.enabled && alm.time && !(d.settings.alarmEnabled && alm.time === d.settings.wakeTime)) {
+      addForDays(`alm_${alm.id}`, alm.time, `⏰ Core Alarm — ${alm.label}`, `Tap to start: ${alm.label}.`, { coreAlarm: '1', alarmId: alm.id });
+    }
+  }
+  for (const rem of d.reminders) {
+    if (rem.enabled && rem.intervalMinutes <= 0 && rem.time) {
+      addForDays(`rem_${rem.id}`, rem.time, `Core — ${rem.category}`, rem.title, { reminderId: rem.id });
+    }
+  }
+  for (const slot of d.settings.trainingSchedule || []) {
+    if (slot.enabled && slot.time) {
+      addForDays(`slot_${slot.id}`, slot.time, `Core — ${slot.label} Training`, `${slot.discipline} session starts now.`, { reminderId: `slot_${slot.id}` });
+    }
+  }
+  return items;
+}
+
 export default function App() {
   const store = useCoreStore();
   const { data } = store;
+  // Latest data/callbacks for timers that must not be re-created on every render.
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  const schedStateRef = useRef(createSchedulerState());
+  const fireReminderRef = useRef<(rem: Reminder) => void>(() => undefined);
+  const triggerAlarmRef = useRef<(alm?: CustomAlarm) => void>(() => undefined);
+  const speakTextRef = useRef<(text: string) => void>(() => undefined);
+  const lockAlertRef = useRef<ActiveLockAlert | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('today');
   const [selectedDate, setSelectedDate] = useState<string>(toDateKey());
   const [showInstallModal, setShowInstallModal] = useState(false);
@@ -206,29 +278,24 @@ export default function App() {
   const requestStoicAI = useCallback(
     async (occasion = 'daily discipline reset'): Promise<string | null> => {
       try {
+        const latest = dataRef.current;
         const today = toDateKey();
-        const metrics = data.dailyLogs[today] || emptyDailyMetrics();
-        const doneHabits = data.habits.filter((h) => isHabitComplete(h, data.habitLogs[today]?.[h.id])).length;
-        const summary = `${doneHabits}/${data.habits.length} habits, ${metrics.waterMl}ml water, ${metrics.workoutMinutes}m workout`;
-        const res = await fetch('/api/voice/stoic', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            occasion,
-            timeText: formatTime12h(new Date()),
-            name: data.settings.name,
-            battery: battery.level,
-            summary,
-          }),
-        });
-        if (!res.ok) return null;
-        const json = (await res.json()) as { text?: string };
+        const metrics = latest.dailyLogs[today] || emptyDailyMetrics();
+        const doneHabits = latest.habits.filter((h) => isHabitComplete(h, latest.habitLogs[today]?.[h.id])).length;
+        const summary = `${doneHabits}/${latest.habits.length} habits, ${metrics.waterMl}ml water, ${metrics.workoutMinutes}m workout`;
+        const json = await aiRequest<{ text?: string }>('/api/voice/stoic', {
+          occasion,
+          timeText: formatTime12h(new Date()),
+          name: latest.settings.name,
+          battery: battery.level,
+          summary,
+        }, 20000);
         return json.text?.trim() || null;
       } catch {
         return null;
       }
     },
-    [battery.level, data.dailyLogs, data.habitLogs, data.habits, data.settings.name]
+    [battery.level]
   );
 
   // Speak naturally via configured lightweight local male TTS, Hybrid, or Gemini TTS
@@ -271,6 +338,23 @@ export default function App() {
     setSpeakingStoic(false);
   }, []);
 
+  useEffect(() => {
+    speakTextRef.current = speakText;
+  }, [speakText]);
+
+  // Persistent Focus timer: sessions keep counting on every page and log themselves on completion.
+  const focusTimer = useFocusTimer({
+    onLogSession: store.logFocusSession,
+    onLockWarning: (message) => {
+      void speakCoachSpeech(message, dataRef.current.settings, undefined, { isCue: true });
+    },
+  });
+
+  // Non-alarm alerts must never replace a ringing alarm lock (that would hand the user a 1-tap dismiss).
+  const pushLockAlert = useCallback((next: ActiveLockAlert) => {
+    setLockAlert((prev) => (prev?.kind === 'alarm' && next.kind !== 'alarm' ? prev : next));
+  }, []);
+
   const fireReminder = useCallback(
     (rem: Reminder) => {
       const q = getRandomStoicQuote();
@@ -281,7 +365,7 @@ export default function App() {
         try {
           new Notification(`Core — ${rem.category}`, {
             body: `${rem.title} (${formatTime12h(new Date())})`,
-            icon: '/pwa-192x192.png',
+            icon: assetUrl('/pwa-192x192.png'),
           });
         } catch {
           // Ignore notification restrictions inside iframes
@@ -289,7 +373,7 @@ export default function App() {
       }
 
       if (data.settings.strictCheckIn && rem.strict) {
-        setLockAlert({
+        pushLockAlert({
           kind: 'reminder',
           title: rem.title,
           message: `It’s ${formatTime12h(new Date())}. Complete this ${rem.category.toLowerCase()} check-in before moving on.`,
@@ -320,19 +404,19 @@ export default function App() {
           `Pages read today: ${metrics.pagesRead || 0}, Proof photos: ${(data.proofs || []).length}`,
         ].join(' | ');
 
-        fetch('/api/coach/dynamic-reminder', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+        aiRequest<{ text?: string }>(
+          '/api/coach/dynamic-reminder',
+          {
             name: data.settings.name,
             title: rem.title,
             category: rem.category,
             timeText: formatTime12h(new Date()),
             weatherSummary,
             snapshot,
-          }),
-        })
-          .then((r) => (r.ok ? r.json() : null))
+          },
+          20000
+        )
+          .catch(() => null)
           .then((json: { text?: string } | null) => {
             const spoken = json?.text?.trim();
             if (spoken) {
@@ -356,6 +440,7 @@ export default function App() {
       data.settings.strictCheckIn,
       data.settings.waterGoalMl,
       data.workoutLogs,
+      pushLockAlert,
       requestStoicAI,
       speakText,
       weather.condition,
@@ -399,6 +484,18 @@ export default function App() {
     ]
   );
 
+  useEffect(() => {
+    lockAlertRef.current = lockAlert;
+  }, [lockAlert]);
+
+  useEffect(() => {
+    fireReminderRef.current = fireReminder;
+  }, [fireReminder]);
+
+  useEffect(() => {
+    triggerAlarmRef.current = triggerAlarm;
+  }, [triggerAlarm]);
+
   // Auto-stop unstoppable alarm after full 30-minute ring window
   useEffect(() => {
     if (lockAlert?.kind === 'alarm' && lockAlert.alarmEndsAt && now.getTime() >= lockAlert.alarmEndsAt) {
@@ -414,7 +511,7 @@ export default function App() {
       nightWarnedRef.current = true;
       const timer = window.setTimeout(() => {
         const q = getRandomStoicQuote();
-        setLockAlert({
+        pushLockAlert({
           kind: 'night',
           title: 'You should be resting right now',
           message: `Your sleep window started. Put the phone down soon so tomorrow starts sharp and disciplined.`,
@@ -428,7 +525,7 @@ export default function App() {
       }, 1500);
       return () => window.clearTimeout(timer);
     }
-  }, [data.settings.bedTime, data.settings.nightGuard, data.settings.stoicAutoVoice, data.settings.wakeTime, requestStoicAI, speakText]);
+  }, [data.settings.bedTime, data.settings.nightGuard, data.settings.stoicAutoVoice, data.settings.wakeTime, pushLockAlert, requestStoicAI, speakText]);
 
   // Repeated low-battery voice & modal alert (every 5 minutes while <= 20% and not charging)
   useEffect(() => {
@@ -443,7 +540,7 @@ export default function App() {
       if (batterySilencedRef.current || battery.level === null) return;
       batteryLastAlertMsRef.current = Date.now();
       if (data.settings.soundAlerts) playBatteryAlertTone();
-      setLockAlert({
+      pushLockAlert({
         kind: 'battery',
         title: `Battery is low (${battery.level}%)`,
         message: 'Plug in your charger now so your reminders and morning alarm stay alive. This alert repeats every 5 minutes until charging.',
@@ -461,20 +558,18 @@ export default function App() {
 
     const repeatId = window.setInterval(alertBattery, 5 * 60 * 1000);
     return () => window.clearInterval(repeatId);
-  }, [battery.charging, battery.level, battery.low, data.settings.batteryAlerts, data.settings.name, data.settings.soundAlerts, data.settings.stoicAutoVoice, speakText]);
+  }, [battery.charging, battery.level, battery.low, data.settings.batteryAlerts, data.settings.name, data.settings.soundAlerts, data.settings.stoicAutoVoice, pushLockAlert, speakText]);
 
-  // Active Screen-Time Meter & Overuse Discipline Warning
+  // Active Screen-Time Meter & Overuse Discipline Warning (stable interval — refs only, never re-created)
   useEffect(() => {
-    const limitHours = data.settings.screenTimeLimitHours ?? 3;
-    const alertEnabled = data.settings.screenTimeAlertEnabled ?? true;
-
     const id = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      const latest = dataRef.current;
       const todayKey = toDateKey();
       store.addScreenTimeMinutes(todayKey, 1);
       store.addOutOfBedMinutes(todayKey, 1);
 
-      const bed = store.data.bedEscape;
+      const bed = latest.bedEscape;
       const curHour = new Date().getHours();
       if (
         bed?.inBedNow &&
@@ -483,171 +578,142 @@ export default function App() {
         Date.now() - bedLastAlertMsRef.current > (bed.bedAlertIntervalMin || 45) * 60 * 1000
       ) {
         bedLastAlertMsRef.current = Date.now();
-        if (data.settings.soundAlerts) playReminderChime();
-        if (data.settings.stoicAutoVoice) {
-          speakText(
-            `${data.settings.name}, you marked yourself in bed during the day. Put the phone away, drop your feet on the floor, and start your 60 second bed escape.`
+        if (latest.settings.soundAlerts) playReminderChime();
+        if (latest.settings.stoicAutoVoice) {
+          speakTextRef.current(
+            `${latest.settings.name}, you marked yourself in bed during the day. Put the phone away, drop your feet on the floor, and start your 60 second bed escape.`
           );
         }
       }
 
-      const usedHours = (store.data.dailyLogs[todayKey]?.screenTimeHours || 0) + 1 / 60;
+      const usedHours = (latest.dailyLogs[todayKey]?.screenTimeHours || 0) + 1 / 60;
+      const limitHours = latest.settings.screenTimeLimitHours ?? 3;
       if (
-        alertEnabled &&
+        (latest.settings.screenTimeAlertEnabled ?? true) &&
+        limitHours > 0 &&
         usedHours >= limitHours &&
         Date.now() - screenTimeLastWarnMsRef.current > 30 * 60 * 1000
       ) {
         screenTimeLastWarnMsRef.current = Date.now();
-        if (data.settings.soundAlerts) playBatteryAlertTone();
-        setLockAlert({
+        if (latest.settings.soundAlerts) playBatteryAlertTone();
+        pushLockAlert({
           kind: 'screentime',
           title: `Screen time hit ${usedHours.toFixed(1)}h today`,
           message: `You crossed your ${limitHours}h daily screen limit. Put the phone down, rest your eyes, stretch, or drink water.`,
           quote: 'Every hour stolen by your screen is an hour stolen from your real goals.',
         });
-        if (data.settings.stoicAutoVoice) {
-          speakText(
-            `${data.settings.name}, you have used ${usedHours.toFixed(1)} hours of screen time today. Put the phone down right now and reset.`
+        if (latest.settings.stoicAutoVoice) {
+          speakTextRef.current(
+            `${latest.settings.name}, you have used ${usedHours.toFixed(1)} hours of screen time today. Put the phone down right now and reset.`
           );
         }
       }
     }, 60 * 1000);
-
     return () => window.clearInterval(id);
-  }, [
-    data.settings.name,
-    data.settings.screenTimeAlertEnabled,
-    data.settings.screenTimeLimitHours,
-    data.settings.soundAlerts,
-    data.settings.stoicAutoVoice,
-    speakText,
-    store,
-  ]);
+  }, [pushLockAlert, store.addOutOfBedMinutes, store.addScreenTimeMinutes]);
 
-  // Live scheduler: Morning Alarm + Hourly Time Chime + Reminders
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      const d = new Date();
-      const nowMs = d.getTime();
-      const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-      const todayKey = toDateKey(d);
-
-      // Primary Morning Alarm
-      if (
-        data.settings.alarmEnabled &&
-        hhmm === data.settings.wakeTime &&
-        lastAlarmDateRef.current !== todayKey
-      ) {
-        lastAlarmDateRef.current = todayKey;
-        void triggerAlarm();
-      }
-
-      // Multi-Alarm Custom Schedule (Boosted Custom Song Support)
-      for (const alm of data.customAlarms || []) {
-        if (!alm.enabled) continue;
-        const stamp = `${todayKey}_${alm.id}_${alm.time}`;
-        if (alm.time === hhmm && !firedCustomAlarmsRef.current.has(stamp)) {
-          firedCustomAlarmsRef.current.add(stamp);
-          void triggerAlarm(alm);
-          break;
-        }
-      }
-
-      // Optional Hourly Chime
-      const hourStamp = `${todayKey}_${d.getHours()}`;
-      if (
-        data.settings.hourlyChime &&
-        d.getMinutes() === 0 &&
-        lastHourChimeRef.current !== hourStamp
-      ) {
-        lastHourChimeRef.current = hourStamp;
-        if (data.settings.soundAlerts) playHourlyChime();
-        if (data.settings.stoicAutoVoice) {
-          speakText(`It is ${formatTime12h(d)}. Reset your posture and drink a sip of water.`);
-        }
-      }
-
-      // Reminders
-      for (const rem of data.reminders) {
-        if (!rem.enabled) continue;
-
-        if (rem.snoozedUntil) {
-          if (nowMs >= new Date(rem.snoozedUntil).getTime()) {
-            store.markReminderTriggered(rem.id);
-            fireReminder(rem);
-            break;
-          }
-          continue;
-        }
-
-        const lastMs = rem.lastTriggeredAt ? new Date(rem.lastTriggeredAt).getTime() : 0;
-        if (rem.intervalMinutes > 0) {
-          const intervalMs = rem.intervalMinutes * 60000;
-          if (lastMs === 0) {
-            if (rem.time === hhmm) {
-              store.markReminderTriggered(rem.id);
-              fireReminder(rem);
-              break;
-            }
-          } else if (nowMs - lastMs >= intervalMs) {
-            store.markReminderTriggered(rem.id);
-            fireReminder(rem);
-            break;
-          }
-        } else if (rem.time === hhmm && nowMs - lastMs > 90000) {
-          store.markReminderTriggered(rem.id);
-          fireReminder(rem);
-          break;
-        }
-      }
-      // Multi-slot Daily Training Schedule (Morning / Evening / Night)
-      const slots = data.settings.trainingSchedule || [];
-      for (const slot of slots) {
-        const stamp = `${todayKey}_${slot.id}`;
-        if (slot.enabled && slot.time === hhmm && lastTrainingSlotRef.current !== stamp) {
-          lastTrainingSlotRef.current = stamp;
-          fireReminder({
-            id: `slot_${slot.id}`,
-            title: `${slot.label} ${slot.discipline} Session`,
-            category: 'Gym',
-            time: slot.time,
-            intervalMinutes: 0,
-            enabled: true,
-            strict: true,
-            speakAI: true,
-          });
-          break;
-        }
-      }
-      // Proactive Time-of-Day Male Voice Briefings (once per slot per day)
-      const h = d.getHours();
-      const slot: 'morning' | 'midday' | 'night' | null =
-        h >= 6 && h < 10 ? 'morning' : h >= 13 && h < 15 ? 'midday' : h === 21 && d.getMinutes() >= 30 ? 'night' : null;
-      if (slot && data.settings.stoicAutoVoice) {
-        const key = `core_briefing_${todayKey}_${slot}`;
-        if (!localStorage.getItem(key)) {
-          localStorage.setItem(key, '1');
-          speakText(buildVoiceBriefingText(data, slot));
-        }
-      }
-
-      // 9:30 PM Night Audit gentle prompt (if not completed today)
-      if (h === 21 && d.getMinutes() === 30) {
-        const auditDone = (data.nightAudits || []).some((a) => a.date === todayKey);
-        const promptKey = `core_night_audit_prompt_${todayKey}`;
-        if (!auditDone && !localStorage.getItem(promptKey)) {
-          localStorage.setItem(promptKey, '1');
-          setLockAlert({
+  // ---- Scheduler: alarms, reminders, chimes, training slots, briefings ---------------------
+  // Runs every second (on the clock tick) and again whenever the app returns to the foreground,
+  // so alarms/reminders whose time passed while the phone was asleep are caught up.
+  const schedulerTick = useCallback(
+    (resume: boolean) => {
+      const latest = dataRef.current;
+      runSchedulerTick(new Date(), latest, schedStateRef.current, {
+        markTriggered: store.markReminderTriggered,
+        fireReminder: (rem) => fireReminderRef.current(rem),
+        triggerAlarm: (alm) => triggerAlarmRef.current(alm),
+        playHourlyChime: () => {
+          if (latest.settings.soundAlerts) playHourlyChime();
+        },
+        speak: (text) => {
+          if (latest.settings.stoicAutoVoice) speakTextRef.current(text);
+        },
+        openBriefing: (slot) => {
+          if (latest.settings.stoicAutoVoice) speakTextRef.current(buildVoiceBriefingText(latest, slot));
+        },
+        openNightAuditPrompt: () =>
+          pushLockAlert({
             kind: 'reminder',
             title: '9:30 PM Night Audit — 60 Seconds',
             message: 'Close the day honestly: Did you keep your word, what broke your focus, and what is your #1 win tomorrow?',
             quote: 'We suffer more in imagination than in reality — review the day clearly and sleep in peace.',
-          });
-        }
+          }),
+      }, { resume });
+    },
+    [pushLockAlert, store.markReminderTriggered]
+  );
+
+  useEffect(() => {
+    schedulerTick(false);
+  }, [now, schedulerTick]);
+
+  useEffect(() => {
+    schedulerTick(true);
+    return onAppResume(() => {
+      schedulerTick(true);
+      // Re-sync on resume: Android may have rebooted (pending notifications are lost after a reboot).
+      void syncScheduledNotifications(buildNotificationPlan(dataRef.current));
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ---- Native: schedule real Android notifications for alarms & reminders ------------------
+  useEffect(() => {
+    if (typeof document === 'undefined' || document.visibilityState !== 'visible') return;
+    void ensureNotificationPermission().then((granted) => {
+      if (granted) void syncScheduledNotifications(buildNotificationPlan(dataRef.current));
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    data.reminders,
+    data.customAlarms,
+    data.settings.alarmEnabled,
+    data.settings.wakeTime,
+    data.settings.alarmLabel,
+    data.settings.trainingSchedule,
+  ]);
+
+  // Tapping a posted alarm/reminder notification opens the matching in-app lock.
+  useEffect(() => {
+    return onNotificationTap(({ extra }) => {
+      if (!extra) return;
+      const latest = dataRef.current;
+      if (extra.coreAlarm === '1') {
+        const alm = latest.customAlarms?.find((a) => a.id === extra.alarmId);
+        if (lockAlertRef.current?.kind !== 'alarm') triggerAlarmRef.current(alm);
+      } else if (extra.reminderId) {
+        const rem = latest.reminders.find((r) => r.id === extra.reminderId);
+        if (rem) fireReminderRef.current(rem);
       }
-    }, 15000);
-    return () => window.clearInterval(id);
-  }, [data, data.reminders, data.settings.alarmEnabled, data.settings.hourlyChime, data.settings.soundAlerts, data.settings.stoicAutoVoice, data.settings.trainingSchedule, data.settings.wakeTime, fireReminder, speakText, store, triggerAlarm]);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Android back button: close overlays first, then return Home, then exit.
+  useEffect(() => {
+    return onBackButton(() => {
+      if (lockAlertRef.current) return true; // lock modals are non-dismissable via back
+      if (showBedEscapeModal) { setShowBedEscapeModal(false); return true; }
+      if (showPanicModal) { setShowPanicModal(false); return true; }
+      if (showPagesHub) { setShowPagesHub(false); return true; }
+      if (showInstallModal) { setShowInstallModal(false); return true; }
+      if (activeAlert) { setActiveAlert(null); return true; }
+      if (activeTab !== 'today') { navigate('today'); return true; }
+      return false;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, showBedEscapeModal, showPanicModal, showPagesHub, showInstallModal, activeAlert, navigate]);
+
+  // Roll the selected day forward at midnight so nothing is logged to "yesterday" by accident.
+  const knownTodayRef = useRef(toDateKey());
+  useEffect(() => {
+    const todayKey = toDateKey();
+    if (knownTodayRef.current !== todayKey) {
+      const previous = knownTodayRef.current;
+      knownTodayRef.current = todayKey;
+      setSelectedDate((prev) => (prev === previous ? todayKey : prev));
+    }
+  }, [now]);
 
   // Execute real Gemini agent tool calls directly on the Core store
   const executeAgentActions = useCallback(
@@ -1191,14 +1257,27 @@ export default function App() {
         </button>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={handleInstallButton}
-            className="h-9 px-3 rounded-lg bg-teal-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Install
-          </button>
+          {focusTimer.running && (
+            <button
+              type="button"
+              onClick={() => navigate('focus')}
+              aria-label="Focus session in progress — open Focus timer"
+              className="h-9 px-2.5 rounded-lg bg-teal-50 dark:bg-teal-500/15 text-teal-700 dark:text-teal-300 text-xs font-mono tabular-nums inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-teal-500 animate-pulse" />
+              {formatFocusClock(focusTimer.secondsLeft)}
+            </button>
+          )}
+          {!isInstalled && !isNativeApp() && (
+            <button
+              type="button"
+              onClick={handleInstallButton}
+              className="h-9 px-3 rounded-lg bg-teal-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Install
+            </button>
+          )}
           <button
             type="button"
             onClick={store.toggleTheme}
@@ -1213,10 +1292,12 @@ export default function App() {
       {/* Main Content Area (16 dedicated spacious pages) */}
       <main className="flex-1 min-w-0 px-4 sm:px-8 lg:px-12 py-6 sm:py-9 pb-24 md:pb-14">
         <div className="max-w-6xl mx-auto">
+        <Suspense fallback={<PageFallback />}>
           {activeTab === 'today' && (
             <TodayView
               data={data}
               selectedDate={selectedDate}
+              now={now}
               battery={battery}
               weather={weather}
               speakingStoic={speakingStoic}
@@ -1252,7 +1333,7 @@ export default function App() {
               onTestCheckIn={() => {
                 const waterRem = data.reminders.find((r) => r.category === 'Water') || data.reminders[0];
                 if (waterRem) {
-                  setLockAlert({
+                  pushLockAlert({
                     kind: 'reminder',
                     title: waterRem.title,
                     message: `It’s ${formatTime12h(new Date())}. Check in to build relentless daily discipline.`,
@@ -1577,6 +1658,7 @@ export default function App() {
               onRestoreSample={store.restoreSampleData}
             />
           )}
+        </Suspense>
         </div>
       </main>
 
@@ -1673,6 +1755,7 @@ export default function App() {
         }}
       />
 
+      <Suspense fallback={null}>
       {/* 90-Second Urge / Craving Panic Reset Modal */}
       <PanicResetModal
         open={showPanicModal}
@@ -1717,6 +1800,7 @@ export default function App() {
         isIOS={isIOS}
         onInstallNative={install}
       />
+      </Suspense>
     </div>
   );
 }

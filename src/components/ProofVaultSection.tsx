@@ -15,6 +15,7 @@ import { speakCoachSpeech } from '../utils/audio';
 import { addDays, toDateKey } from '../utils/date';
 import { compressProofImage, PROOF_CATEGORIES } from '../utils/discipline';
 import { getPhoneStorageStats, getProofImagesMap } from '../utils/mediaDb';
+import { AiError, aiRequest } from '../services/ai';
 
 interface ProofVaultSectionProps {
   proofs: ProofPhoto[];
@@ -47,7 +48,8 @@ export const ProofVaultSection: React.FC<ProofVaultSectionProps> = ({
   const today = toDateKey();
   const [proofCat, setProofCat] = useState<ProofCategory>(defaultCategory);
   const [proofNote, setProofNote] = useState('');
-  const [range, setRange] = useState<RangeFilter>('all');
+  // Default to the last 30 days so 100+ days of photos are not all decoded at once on a phone.
+  const [range, setRange] = useState<RangeFilter>('30d');
   const [catFilter, setCatFilter] = useState<ProofCategory | 'All'>('All');
   const [status, setStatus] = useState<string | null>(null);
   const [judging, setJudging] = useState(false);
@@ -65,10 +67,29 @@ export const ProofVaultSection: React.FC<ProofVaultSectionProps> = ({
     setProofCat(defaultCategory);
   }, [defaultCategory]);
 
-  // Hydrate binary proof photos from IndexedDB for fast 100+ day viewing
+  const filteredProofs = useMemo(() => {
+    // "-9" = today + 9 earlier days = exactly 10 days.
+    const minDate =
+      range === 'today'
+        ? today
+        : range === '10d'
+        ? addDays(today, -9)
+        : range === '30d'
+        ? addDays(today, -29)
+        : range === '100d'
+        ? addDays(today, -99)
+        : '';
+
+    return proofs.filter((p) => {
+      if (minDate && p.date < minDate) return false;
+      if (catFilter !== 'All' && p.category !== catFilter) return false;
+      return true;
+    });
+  }, [proofs, range, catFilter, today]);
+  // Hydrate binary proof photos from IndexedDB — only for the rows currently visible.
   useEffect(() => {
     let active = true;
-    const missingIds = proofs
+    const missingIds = filteredProofs
       .map((p) => p.mediaId)
       .filter((id): id is string => Boolean(id))
       .filter((id) => !imageMap[id]);
@@ -85,26 +106,9 @@ export const ProofVaultSection: React.FC<ProofVaultSectionProps> = ({
     return () => {
       active = false;
     };
-  }, [proofs, imageMap]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filteredProofs]);
 
-  const filteredProofs = useMemo(() => {
-    const minDate =
-      range === 'today'
-        ? today
-        : range === '10d'
-        ? addDays(today, -10)
-        : range === '30d'
-        ? addDays(today, -30)
-        : range === '100d'
-        ? addDays(today, -100)
-        : '';
-
-    return proofs.filter((p) => {
-      if (minDate && p.date < minDate) return false;
-      if (catFilter !== 'All' && p.category !== catFilter) return false;
-      return true;
-    });
-  }, [proofs, range, catFilter, today]);
 
   const verifiedCount = useMemo(
     () => proofs.filter((p) => p.aiVerified === true).length,
@@ -128,38 +132,31 @@ export const ProofVaultSection: React.FC<ProofVaultSectionProps> = ({
       const mimeType = dataUrl.match(/^data:([^;]+);/)?.[1] || 'image/jpeg';
 
       try {
-        const res = await fetch('/api/proof/verify', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            imageBase64: base64,
-            mimeType,
-            category: proofCat,
-            note: proofNote.trim(),
-            name: settings.name,
-          }),
+        const verdict = await aiRequest<{
+          verified: boolean;
+          score: number;
+          verdict: string;
+          coachComment: string;
+        }>('/api/proof/verify', {
+          imageBase64: base64,
+          mimeType,
+          category: proofCat,
+          note: proofNote.trim(),
+          name: settings.name,
         });
-        if (res.ok) {
-          const verdict = (await res.json()) as {
-            verified: boolean;
-            score: number;
-            verdict: string;
-            coachComment: string;
-          };
-          onUpdateProofVerification?.(createdId, verdict);
-          setStatus(
-            `${verdict.verified ? 'Verified' : 'Needs Check'} (${verdict.score}/100): ${verdict.verdict}`
-          );
-          if (settings.stoicAutoVoice || settings.autoSpeak) {
-            speakCoachSpeech(verdict.coachComment || verdict.verdict, settings, undefined, {
-              isCue: true,
-            }).catch(() => {});
-          }
-        } else {
-          setStatus('Saved in 100+ day phone archive (AI Judge offline right now).');
+        onUpdateProofVerification?.(createdId, verdict);
+        setStatus(
+          `${verdict.verified ? 'Verified' : 'Needs Check'} (${verdict.score}/100): ${verdict.verdict}`
+        );
+        if (settings.stoicAutoVoice || settings.autoSpeak) {
+          speakCoachSpeech(verdict.coachComment || verdict.verdict, settings, undefined, {
+            isCue: true,
+          }).catch(() => {});
         }
-      } catch {
-        setStatus('Saved in 100+ day phone archive locally.');
+      } catch (err) {
+        // Photo is already saved locally — the AI judge is optional.
+        const reason = err instanceof AiError && err.code === 'no-key' ? 'AI Judge needs a Gemini API key (Settings → AI Coach).' : '';
+        setStatus(reason ? `Saved to your vault. ${reason}` : 'Saved in your vault (AI Judge offline right now).');
       }
 
       setProofNote('');
@@ -330,6 +327,8 @@ export const ProofVaultSection: React.FC<ProofVaultSectionProps> = ({
                     src={imgSrc}
                     alt={`${p.category} proof on ${p.date}`}
                     referrerPolicy="no-referrer"
+                    loading="lazy"
+                    decoding="async"
                     className="h-36 w-full object-cover"
                   />
                 ) : (

@@ -1,9 +1,12 @@
-// High-capacity on-device IndexedDB vault for 100+ days of proof photos & custom uploaded alarm songs
+// High-capacity on-device IndexedDB vault for 100+ days of proof photos & custom uploaded alarm songs.
 
 const DB_NAME = 'core_media_db_v1';
 const DB_VERSION = 1;
 const STORE_PROOFS = 'proof_images';
 const STORE_ALARMS = 'alarm_songs';
+
+/** Maximum size of a custom alarm song (base64 inflates ~33%, so keep headroom on low-end phones). */
+export const MAX_ALARM_SONG_BYTES = 15 * 1024 * 1024;
 
 export interface StoredProofImage {
   id: string;
@@ -45,20 +48,60 @@ function openMediaDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_ALARMS, { keyPath: 'id' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      // If the browser closes the connection (storage pressure, cleared site data) the cached
+      // promise would hand out a dead database forever — drop it so the next call reopens.
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      resolve(db);
+    };
   });
 
   return dbPromise;
 }
 
+/**
+ * Runs a transaction and settles on complete, error AND abort. Without the abort handler a
+ * quota error (which only fires `abort`) would leave the promise pending forever.
+ */
+function runTx<T>(
+  storeNames: string | string[],
+  mode: IDBTransactionMode,
+  body: (tx: IDBTransaction) => T,
+  settleOnFailure: 'reject' | 'resolve' = 'reject'
+): Promise<T> {
+  return openMediaDb().then(
+    (db) =>
+      new Promise<T>((resolve, reject) => {
+        let result: T | undefined;
+        try {
+          const tx = db.transaction(storeNames, mode);
+          result = body(tx);
+          tx.oncomplete = () => resolve(result as T);
+          const fail = () => {
+            if (settleOnFailure === 'reject') reject(tx.error || new Error('Storage transaction failed.'));
+            else resolve(undefined as T);
+          };
+          tx.onerror = fail;
+          tx.onabort = fail;
+        } catch (err) {
+          if (settleOnFailure === 'reject') reject(err);
+          else resolve(undefined as T);
+        }
+      })
+  );
+}
+
 export async function saveProofImage(entry: StoredProofImage): Promise<boolean> {
   try {
-    const db = await openMediaDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_PROOFS, 'readwrite');
+    await runTx(STORE_PROOFS, 'readwrite', (tx) => {
       tx.objectStore(STORE_PROOFS).put(entry);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
     });
     return true;
   } catch {
@@ -68,12 +111,15 @@ export async function saveProofImage(entry: StoredProofImage): Promise<boolean> 
 
 export async function getProofImage(id: string): Promise<string | null> {
   try {
-    const db = await openMediaDb();
     const record = await new Promise<StoredProofImage | undefined>((resolve, reject) => {
-      const tx = db.transaction(STORE_PROOFS, 'readonly');
-      const req = tx.objectStore(STORE_PROOFS).get(id);
-      req.onsuccess = () => resolve(req.result as StoredProofImage | undefined);
-      req.onerror = () => reject(req.error);
+      void openMediaDb().then((db) => {
+        const tx = db.transaction(STORE_PROOFS, 'readonly');
+        const req = tx.objectStore(STORE_PROOFS).get(id);
+        req.onsuccess = () => resolve(req.result as StoredProofImage | undefined);
+        req.onerror = () => reject(req.error);
+        tx.onabort = () => reject(tx.error);
+        tx.onerror = () => reject(tx.error);
+      }, reject);
     });
     return record?.dataUrl || null;
   } catch {
@@ -85,20 +131,21 @@ export async function getProofImagesMap(ids: string[]): Promise<Record<string, s
   const result: Record<string, string> = {};
   if (ids.length === 0) return result;
   try {
-    const db = await openMediaDb();
-    await new Promise<void>((resolve) => {
-      const tx = db.transaction(STORE_PROOFS, 'readonly');
-      const store = tx.objectStore(STORE_PROOFS);
-      ids.forEach((id) => {
-        const req = store.get(id);
-        req.onsuccess = () => {
-          const item = req.result as StoredProofImage | undefined;
-          if (item?.dataUrl) result[id] = item.dataUrl;
-        };
-      });
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    });
+    await runTx(
+      STORE_PROOFS,
+      'readonly',
+      (tx) => {
+        const store = tx.objectStore(STORE_PROOFS);
+        ids.forEach((id) => {
+          const req = store.get(id);
+          req.onsuccess = () => {
+            const item = req.result as StoredProofImage | undefined;
+            if (item?.dataUrl) result[id] = item.dataUrl;
+          };
+        });
+      },
+      'resolve'
+    );
   } catch {
     // Ignore IDB errors gracefully
   }
@@ -107,13 +154,14 @@ export async function getProofImagesMap(ids: string[]): Promise<Record<string, s
 
 export async function deleteProofImage(id: string): Promise<void> {
   try {
-    const db = await openMediaDb();
-    await new Promise<void>((resolve) => {
-      const tx = db.transaction(STORE_PROOFS, 'readwrite');
-      tx.objectStore(STORE_PROOFS).delete(id);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    });
+    await runTx(
+      STORE_PROOFS,
+      'readwrite',
+      (tx) => {
+        tx.objectStore(STORE_PROOFS).delete(id);
+      },
+      'resolve'
+    );
   } catch {
     // Ignore
   }
@@ -128,7 +176,9 @@ export function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-export async function saveAlarmAudio(id: string, file: File): Promise<StoredAlarmSong> {
+/** Returns null when the song is too large or the write failed, so callers can show an honest error. */
+export async function saveAlarmAudio(id: string, file: File): Promise<StoredAlarmSong | null> {
+  if (file.size > MAX_ALARM_SONG_BYTES) return null;
   const dataUrl = await readFileAsDataUrl(file);
   const record: StoredAlarmSong = {
     id,
@@ -140,28 +190,27 @@ export async function saveAlarmAudio(id: string, file: File): Promise<StoredAlar
   };
 
   try {
-    const db = await openMediaDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_ALARMS, 'readwrite');
+    await runTx(STORE_ALARMS, 'readwrite', (tx) => {
       tx.objectStore(STORE_ALARMS).put(record);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
     });
+    return record;
   } catch {
-    // Best effort if IDB is restricted
+    return null;
   }
-  return record;
 }
 
 export async function getAlarmAudio(id: string): Promise<StoredAlarmSong | null> {
   if (!id) return null;
   try {
-    const db = await openMediaDb();
     const record = await new Promise<StoredAlarmSong | undefined>((resolve, reject) => {
-      const tx = db.transaction(STORE_ALARMS, 'readonly');
-      const req = tx.objectStore(STORE_ALARMS).get(id);
-      req.onsuccess = () => resolve(req.result as StoredAlarmSong | undefined);
-      req.onerror = () => reject(req.error);
+      void openMediaDb().then((db) => {
+        const tx = db.transaction(STORE_ALARMS, 'readonly');
+        const req = tx.objectStore(STORE_ALARMS).get(id);
+        req.onsuccess = () => resolve(req.result as StoredAlarmSong | undefined);
+        req.onerror = () => reject(req.error);
+        tx.onabort = () => reject(tx.error);
+        tx.onerror = () => reject(tx.error);
+      }, reject);
     });
     return record || null;
   } catch {
@@ -172,13 +221,14 @@ export async function getAlarmAudio(id: string): Promise<StoredAlarmSong | null>
 export async function deleteAlarmAudio(id: string): Promise<void> {
   if (!id) return;
   try {
-    const db = await openMediaDb();
-    await new Promise<void>((resolve) => {
-      const tx = db.transaction(STORE_ALARMS, 'readwrite');
-      tx.objectStore(STORE_ALARMS).delete(id);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    });
+    await runTx(
+      STORE_ALARMS,
+      'readwrite',
+      (tx) => {
+        tx.objectStore(STORE_ALARMS).delete(id);
+      },
+      'resolve'
+    );
   } catch {
     // Ignore
   }
@@ -196,20 +246,21 @@ export async function getPhoneStorageStats(): Promise<{
   let quotaMb = 0;
 
   try {
-    const db = await openMediaDb();
-    await new Promise<void>((resolve) => {
-      const tx = db.transaction([STORE_PROOFS, STORE_ALARMS], 'readonly');
-      const pReq = tx.objectStore(STORE_PROOFS).count();
-      const sReq = tx.objectStore(STORE_ALARMS).count();
-      pReq.onsuccess = () => {
-        proofCount = pReq.result || 0;
-      };
-      sReq.onsuccess = () => {
-        songCount = sReq.result || 0;
-      };
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    });
+    await runTx(
+      [STORE_PROOFS, STORE_ALARMS],
+      'readonly',
+      (tx) => {
+        const pReq = tx.objectStore(STORE_PROOFS).count();
+        const sReq = tx.objectStore(STORE_ALARMS).count();
+        pReq.onsuccess = () => {
+          proofCount = pReq.result || 0;
+        };
+        sReq.onsuccess = () => {
+          songCount = sReq.result || 0;
+        };
+      },
+      'resolve'
+    );
   } catch {
     // Ignore
   }

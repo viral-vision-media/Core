@@ -1,3 +1,4 @@
+import { aiRequest } from '../services/ai';
 import { TTSEngine, UserSettings, VoiceName } from '../types/core';
 
 let sharedCtx: AudioContext | null = null;
@@ -678,18 +679,13 @@ async function fetchGeminiAudioDataUrl(
   const cached = ttsCache.get(key);
   if (cached) return cached;
 
-  const res = await fetch('/api/voice/speak', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, voice, style }),
+  const res = await aiRequest<{ audioBase64: string; mimeType?: string }>('/api/voice/speak', {
+    text,
+    voice,
+    style,
   });
 
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: 'Voice playback failed.' }));
-    throw new Error(err.error || 'Voice playback failed.');
-  }
-
-  const data = (await res.json()) as { audioBase64: string; mimeType?: string };
+  const data = res;
   const dataUrl = `data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`;
 
   if (ttsCache.size >= MAX_TTS_CACHE) {

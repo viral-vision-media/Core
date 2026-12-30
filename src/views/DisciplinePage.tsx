@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import { CommitNumberInput } from '../components/CommitNumberInput';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -131,8 +132,27 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
   const [tomorrowWin, setTomorrowWin] = useState(todayAudit?.tomorrowWin || '');
   const [auditSavedMsg, setAuditSavedMsg] = useState(false);
 
+  // Re-seed day-bound inputs when the calendar day changes while the page stays open.
+  useEffect(() => {
+    const m = data.dailyLogs[today] || emptyDailyMetrics();
+    setWin1(data.contracts?.[today]?.wins[0] || '');
+    setWin2(data.contracts?.[today]?.wins[1] || '');
+    setWin3(data.contracts?.[today]?.wins[2] || '');
+    const audit = (data.nightAudits || []).find((a) => a.date === today);
+    setKeptWord(audit?.keptWord ?? true);
+    setDistraction(audit?.distraction || '');
+    setTomorrowWin(audit?.tomorrowWin || '');
+    setStepsInput(String(m.steps || 0));
+    setPagesInput(String(m.pagesRead || 0));
+    setSkillInput(String(m.skillMinutes || 0));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [today]);
+
   // Friction countdown for resetting Challenge
   const [resetCooldown, setResetCooldown] = useState<number | null>(null);
+  const resetCooldownTimerRef = useRef<number | null>(null);
+  const [proofDefaultCat, setProofDefaultCat] = useState<ProofCategory>('Make Bed');
+  const pendingChallengeRef = useRef<{ title: string; targetDays: 7 | 30 | 75; rules: string[] } | null>(null);
   const delaySec = Math.max(5, Math.min(60, data.settings.frictionDelaySeconds ?? 30));
 
   // Expenses state
@@ -143,6 +163,10 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
   // Reading / Skill / Steps state
   const [stepsInput, setStepsInput] = useState(String(todayMetrics.steps || 0));
   const [pagesInput, setPagesInput] = useState(String(todayMetrics.pagesRead || 0));
+  // "+N pages" buttons update the store directly — keep the manual input from clobbering them.
+  useEffect(() => {
+    setPagesInput(String(todayMetrics.pagesRead || 0));
+  }, [todayMetrics.pagesRead]);
   const [skillInput, setSkillInput] = useState(String(todayMetrics.skillMinutes || 0));
 
   // Body Measurements state
@@ -227,8 +251,16 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
     window.setTimeout(() => setAuditSavedMsg(false), 3000);
   };
 
+  useEffect(
+    () => () => {
+      if (resetCooldownTimerRef.current) window.clearInterval(resetCooldownTimerRef.current);
+    },
+    []
+  );
+
   const startResetCountdown = () => {
     setResetCooldown(delaySec);
+    if (resetCooldownTimerRef.current) window.clearInterval(resetCooldownTimerRef.current);
     const timer = window.setInterval(() => {
       setResetCooldown((prev) => {
         if (prev === null) {
@@ -242,6 +274,7 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
         return prev - 1;
       });
     }, 1000);
+    resetCooldownTimerRef.current = timer;
   };
 
   const rankAccent =
@@ -660,16 +693,25 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        onResetChallenge();
+                        const pending = pendingChallengeRef.current;
+                        if (pending) {
+                          onStartChallenge(pending.title, pending.targetDays, pending.rules);
+                          pendingChallengeRef.current = null;
+                        } else {
+                          onResetChallenge();
+                        }
                         setResetCooldown(null);
                       }}
                       className="h-9 px-3 rounded-xl bg-rose-600 text-white text-xs font-bold"
                     >
-                      Confirm Reset
+                      {pendingChallengeRef.current ? 'Confirm Switch' : 'Confirm Reset'}
                     </button>
                     <button
                       type="button"
-                      onClick={() => setResetCooldown(null)}
+                      onClick={() => {
+                        pendingChallengeRef.current = null;
+                        setResetCooldown(null);
+                      }}
                       className="h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-xs"
                     >
                       Cancel
@@ -699,10 +741,19 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => onStartChallenge(preset.title, preset.targetDays, preset.rules)}
+                  onClick={() => {
+                    // Switching modes mid-challenge is a reset in disguise → apply the same cooldown friction.
+                    if (data.challenge) {
+                      startResetCountdown();
+                      setResetCooldown(delaySec);
+                      pendingChallengeRef.current = preset;
+                      return;
+                    }
+                    onStartChallenge(preset.title, preset.targetDays, preset.rules);
+                  }}
                   className="w-full h-10 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-semibold"
                 >
-                  Start {preset.targetDays}-Day Mode
+                  {data.challenge ? `Switch to ${preset.targetDays}-Day (hold)` : `Start ${preset.targetDays}-Day Mode`}
                 </button>
               </div>
             ))}
@@ -821,7 +872,10 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
             onAddBook={onAddBook}
             onLogPages={onLogBookPages}
             onDeleteBook={onDeleteBook}
-            onSnapBookProof={() => setSection('proof')}
+            onSnapBookProof={() => {
+              setProofDefaultCat('Book Reading');
+              setSection('proof');
+            }}
           />
 
           {/* Money & No-Spend Discipline */}
@@ -937,31 +991,37 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
             <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
               <label className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
                 Daily budget $
-                <input
-                  type="number"
-                  min={1}
+                <CommitNumberInput
                   value={data.settings.dailyBudget ?? 25}
-                  onChange={(e) => onUpdateSettings({ dailyBudget: Math.max(1, Number(e.target.value) || 25) })}
+                  fallback={25}
+                  min={1}
+                  max={100000}
+                  onCommit={(n) => onUpdateSettings({ dailyBudget: n })}
+                  ariaLabel="Daily budget"
                   className="w-16 h-8 px-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-mono text-slate-900 dark:text-white"
                 />
               </label>
               <label className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
                 Saved $
-                <input
-                  type="number"
-                  min={0}
+                <CommitNumberInput
                   value={data.settings.savingsCurrent ?? 0}
-                  onChange={(e) => onUpdateSettings({ savingsCurrent: Math.max(0, Number(e.target.value) || 0) })}
+                  fallback={0}
+                  min={0}
+                  max={100000000}
+                  onCommit={(n) => onUpdateSettings({ savingsCurrent: n })}
+                  ariaLabel="Amount saved"
                   className="w-20 h-8 px-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-mono text-slate-900 dark:text-white"
                 />
               </label>
               <label className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
                 Goal $
-                <input
-                  type="number"
-                  min={1}
+                <CommitNumberInput
                   value={data.settings.savingsGoal ?? 1000}
-                  onChange={(e) => onUpdateSettings({ savingsGoal: Math.max(1, Number(e.target.value) || 1000) })}
+                  fallback={1000}
+                  min={1}
+                  max={100000000}
+                  onCommit={(n) => onUpdateSettings({ savingsGoal: n })}
+                  ariaLabel="Savings goal"
                   className="w-20 h-8 px-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-mono text-slate-900 dark:text-white"
                 />
               </label>
@@ -991,9 +1051,9 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
                 onAddMeasurement({
                   date: today,
                   weightKg: Math.round(w * 10) / 10,
-                  waistCm: waistInput ? Number(waistInput) : undefined,
-                  chestCm: chestInput ? Number(chestInput) : undefined,
-                  armsCm: armsInput ? Number(armsInput) : undefined,
+                  waistCm: waistInput ? Math.max(0, Number(waistInput)) || undefined : undefined,
+                  chestCm: chestInput ? Math.max(0, Number(chestInput)) || undefined : undefined,
+                  armsCm: armsInput ? Math.max(0, Number(armsInput)) || undefined : undefined,
                 });
                 setWeightInput('');
                 setWaistInput('');
@@ -1075,6 +1135,7 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
       {section === 'proof' && (
         <div className="space-y-4">
           <ProofVaultSection
+            defaultCategory={proofDefaultCat}
             proofs={data.proofs || []}
             settings={data.settings}
             onAddProof={onAddProof}

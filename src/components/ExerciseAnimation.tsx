@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Columns2, Dumbbell, PlayCircle } from 'lucide-react';
 import { TrainingDiscipline } from '../types/core';
+import { assetUrl } from '../utils/assetUrl';
 
 export type ExerciseCategory = TrainingDiscipline;
 
@@ -713,7 +714,7 @@ export const ExerciseAnimation: React.FC<ExerciseAnimationProps> = ({
               }}
             >
               <img
-                src={spec.image}
+                src={assetUrl(spec.image)}
                 alt={`${spec.name} starting position`}
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}
@@ -731,7 +732,7 @@ export const ExerciseAnimation: React.FC<ExerciseAnimationProps> = ({
               }}
             >
               <img
-                src={spec.image}
+                src={assetUrl(spec.image)}
                 alt={`${spec.name} peak position`}
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}
@@ -764,7 +765,7 @@ export const ExerciseAnimation: React.FC<ExerciseAnimationProps> = ({
         ) : (
           <div className="w-full h-full relative">
             <img
-              src={spec.image}
+              src={assetUrl(spec.image)}
               alt={`${spec.name} start and peak form guide`}
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}

@@ -35,7 +35,7 @@ import {
   minutesUntilHHMM,
   toDateKey,
 } from '../utils/date';
-import { deleteAlarmAudio, getAlarmAudio, saveAlarmAudio } from '../utils/mediaDb';
+import { MAX_ALARM_SONG_BYTES, deleteAlarmAudio, getAlarmAudio, saveAlarmAudio } from '../utils/mediaDb';
 
 interface SleepPageProps {
   data: CoreData;
@@ -70,6 +70,8 @@ export const SleepPage: React.FC<SleepPageProps> = ({
   const [volume, setVolume] = useState(0.55);
   const [sleepTimerMin, setSleepTimerMin] = useState<number>(0);
   const [timerSecLeft, setTimerSecLeft] = useState<number>(0);
+  // Wall-clock deadline so the sleep timer keeps counting even when Android throttles timers in the background.
+  const timerEndsAtRef = useRef(0);
   const [uploadingSong, setUploadingSong] = useState(false);
   const [previewingAlarm, setPreviewingAlarm] = useState(false);
   const [songStatus, setSongStatus] = useState('');
@@ -112,22 +114,21 @@ export const SleepPage: React.FC<SleepPageProps> = ({
     };
   }, []);
 
-  // Sleep timer countdown
+  // Sleep timer countdown (deadline-based: accurate after screen lock / background throttling)
   useEffect(() => {
-    if (timerSecLeft <= 0) return;
+    if (sleepTimerMin <= 0) return;
     const id = window.setInterval(() => {
-      setTimerSecLeft((prev) => {
-        if (prev <= 1) {
-          stopAmbientSound();
-          setSound('none');
-          setSleepTimerMin(0);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
+      const remaining = Math.max(0, Math.ceil((timerEndsAtRef.current - Date.now()) / 1000));
+      setTimerSecLeft(remaining);
+      if (remaining <= 0) {
+        window.clearInterval(id);
+        stopAmbientSound();
+        setSound('none');
+        setSleepTimerMin(0);
+      }
+    }, 500);
     return () => window.clearInterval(id);
-  }, [timerSecLeft]);
+  }, [sleepTimerMin]);
 
   const toggleSound = (id: AmbientSoundId) => {
     if (sound === id) {
@@ -147,6 +148,7 @@ export const SleepPage: React.FC<SleepPageProps> = ({
   };
 
   const pickTimer = (mins: number) => {
+    timerEndsAtRef.current = Date.now() + mins * 60000;
     setSleepTimerMin(mins);
     setTimerSecLeft(mins * 60);
   };
@@ -160,6 +162,14 @@ export const SleepPage: React.FC<SleepPageProps> = ({
     try {
       const songId = `song_primary`;
       const saved = await saveAlarmAudio(songId, file);
+      if (!saved) {
+        setSongStatus(
+          file.size > MAX_ALARM_SONG_BYTES
+            ? 'That song is too large (max 15 MB). Try a shorter or compressed track.'
+            : 'Could not save the song on this phone. Check free storage and try again.'
+        );
+        return;
+      }
       onUpdateSettings({ alarmSoundId: saved.id, alarmSoundName: saved.name });
       setSongStatus(`Loaded "${saved.name}" with ${Math.round(boostGain * 100)}% boost!`);
     } catch {

@@ -430,6 +430,10 @@ export interface UserSettings {
   skillGoalMinutes?: number;
   frictionDelaySeconds?: number;
   trainingSchedule?: TrainingSlot[];
+  /** User's own Gemini API key — used when the app runs without the Express server (APK / static hosting). */
+  geminiApiKey?: string;
+  /** Set once the user has seen the one-time AI setup prompt. */
+  aiSetupDismissed?: boolean;
   modules: ModuleToggles;
 }
 
