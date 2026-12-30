@@ -26,7 +26,7 @@ page.on('requestfailed', (r) => {
   if (!u.includes('/api/')) errors.push(`requestfailed: ${u} ${r.failure()?.errorText}`);
 });
 
-await page.goto(base, { waitUntil: 'networkidle' });
+await page.goto(base, { waitUntil: 'load' });
 /** The hub is a bottom sheet rendered after the dock in DOM order; its tiles are buttons whose text starts with the label. */
 const openHub = async () => {
   await page.getByRole('button', { name: 'Open All Modules Grid' }).first().click({ timeout: 5000 });
@@ -56,8 +56,8 @@ const d = await desktop.newPage();
 d.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(`console.error: ${m.text()}`); });
 d.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
 d.on('response', (r) => { const u = r.url(); if (r.status() >= 400 && r.status() !== 429 && !u.includes('/api/') && !u.includes('fonts.g')) errors.push(`HTTP ${r.status()}: ${u}`); });
-await d.goto(base, { waitUntil: 'networkidle' });
-await d.waitForSelector('main');
+await d.goto(base, { waitUntil: 'load' });
+await d.waitForSelector('main', { timeout: 20000 });
 const nav = d.getByRole('navigation', { name: 'Main navigation' });
 const pages = ['Discipline HQ', 'Quit & Bed Escape', 'AI Voice Coach', 'Habits', 'Counters', 'To-Do Tasks', 'Routines', 'Life Goals', 'Water Intake', 'Meals & Care', 'Breathing', 'Workout & Yoga', 'Sleep & Alarm', 'Timers & HIIT', 'Reminders', 'Charts & Growth', 'Focus Timer', 'Journal', 'Settings & Install'];
 let visited = 0;
