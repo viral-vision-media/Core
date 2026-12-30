@@ -1,8 +1,25 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Mic, MicOff, Send, Square, Volume2, VolumeX } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  MessageSquareText,
+  Mic,
+  MicOff,
+  Radio,
+  Send,
+  Square,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { useGeminiLiveCoach } from '../hooks/useGeminiLiveCoach';
 import { WeatherState } from '../hooks/useWeather';
-import { CoreData, VoiceName } from '../types/core';
-import { speakCoachCue, speakWithGemini, stopActiveSpeech } from '../utils/audio';
+import { CoreData, TTSEngine, UserSettings, VoiceName } from '../types/core';
+import {
+  getLocalMaleVoices,
+  LocalVoiceOption,
+  onLocalVoicesChanged,
+  speakCoachSpeech,
+  stopActiveSpeech,
+  unlockAudio,
+} from '../utils/audio';
 import { parseQuickLocalCommand } from '../utils/quickCommand';
 import {
   addDays,
@@ -25,6 +42,7 @@ interface ChatMessage {
   text: string;
   actions?: string[];
   error?: boolean;
+  viaLive?: boolean;
 }
 
 interface AgentViewProps {
@@ -32,7 +50,9 @@ interface AgentViewProps {
   weather: WeatherState;
   onExecuteActions: (actions: AgentAction[]) => string[];
   onChangeVoice: (voice: VoiceName) => void;
+  onUpdateSettings?: (patch: Partial<UserSettings>) => void;
   onToggleAutoSpeak: () => void;
+  onToggleTalkative?: () => void;
 }
 
 const VOICES: Array<{ id: VoiceName; label: string; style: string }> = [
@@ -54,73 +74,53 @@ const VOICES: Array<{ id: VoiceName; label: string; style: string }> = [
 ];
 
 const QUICK_PROMPTS = [
+  'Check my calories & protein today',
+  'Check my room, bed & hygiene habits',
+  'Check screen time & motivate me',
   'Check what I missed yesterday',
-  'Log my breakfast: eggs & oats',
-  'Set my morning alarm to 5:45 AM',
-  'Log 500ml water',
-  'How is my 7-day discipline?',
-  'Remind me to do night skincare at 10 PM',
+  'Set morning alarm to 5:45 AM',
+  'Remind me to clean room at 7:30 PM',
 ];
-
-type VoiceState = 'idle' | 'listening' | 'thinking' | 'speaking';
 
 export const AgentView: React.FC<AgentViewProps> = ({
   data,
   weather,
   onExecuteActions,
   onChangeVoice,
+  onUpdateSettings,
   onToggleAutoSpeak,
+  onToggleTalkative,
 }) => {
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 'welcome',
       role: 'assistant',
-      text: `Ready, ${data.settings.name}. I speak in a male mentor voice with echo protection so I only listen to you — never myself. Ask about today, yesterday’s missed habits, or tell me to update anything in Core.`,
+      text: `Ready, ${data.settings.name}. Local Phone Male TTS is tuned for lightweight speed on any phone. Tap Live AI Voice for two-way live audio, or ask me below to log meals, workouts, room resets, screen time, and reminders.`,
     },
   ]);
   const [input, setInput] = useState('');
-  const [voiceState, setVoiceState] = useState<VoiceState>('idle');
-  const [handsFree, setHandsFree] = useState(false);
-  const [micLevel, setMicLevel] = useState(0);
+  const [textThinking, setTextThinking] = useState(false);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
+  const [localVoices, setLocalVoices] = useState<LocalVoiceOption[]>(() => getLocalMaleVoices());
 
-  const stateRef = useRef<VoiceState>('idle');
-  const handsFreeRef = useRef(false);
+  useEffect(() => {
+    const refresh = () => setLocalVoices(getLocalMaleVoices());
+    refresh();
+    return onLocalVoicesChanged(refresh);
+  }, []);
+
   const messagesRef = useRef(messages);
-  const streamRef = useRef<MediaStream | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const vadRafRef = useRef<number | null>(null);
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
-  const speechFramesRef = useRef(0);
-  const silenceStartRef = useRef<number | null>(null);
-  const recordingStartMsRef = useRef<number>(0);
-  const playbackEndGuardUntilRef = useRef<number>(0);
-  const recordingRef = useRef(false);
   const busyRef = useRef(false);
   const scrollEndRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    stateRef.current = voiceState;
-  }, [voiceState]);
-
-  useEffect(() => {
-    handsFreeRef.current = handsFree;
-  }, [handsFree]);
+  const talkative = data.settings.talkativeCoach ?? true;
+  const ttsEngine: TTSEngine = data.settings.ttsEngine || 'local';
 
   useEffect(() => {
     messagesRef.current = messages;
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
-
-  const stopAISpeech = useCallback(() => {
-    stopActiveSpeech();
-    setSpeakingId(null);
-    if (stateRef.current === 'speaking') {
-      setVoiceState(handsFreeRef.current ? 'listening' : 'idle');
-    }
-  }, []);
 
   const buildSnapshot = useCallback(() => {
     const today = toDateKey();
@@ -137,9 +137,13 @@ export const AgentView: React.FC<AgentViewProps> = ({
     const yMissedTasks = data.tasks
       .filter((t) => !t.completed && t.dueDate === yesterday)
       .map((t) => t.title);
-    const todayMeals = (data.meals || [])
-      .filter((m) => m.date === today)
-      .map((m) => `${m.type}: ${m.description}`);
+    const todayMealEntries = (data.meals || []).filter((m) => m.date === today);
+    const todayCalories = todayMealEntries.reduce((s, m) => s + (m.calories || 0), 0);
+    const todayProtein = todayMealEntries.reduce((s, m) => s + (m.proteinGrams || 0), 0);
+    const todayMeals = todayMealEntries.map(
+      (m) =>
+        `${m.type}: ${m.description}${m.calories ? ` (${m.calories} kcal` : ''}${m.proteinGrams ? `, ${m.proteinGrams}g P)` : m.calories ? ')' : ''}`
+    );
     const care = metrics.dailyChecklist || {};
     const habitTitles = data.habits.map(
       (h) => `${h.title} (${isHabitComplete(h, hLog[h.id]) ? 'done' : 'pending'})`
@@ -166,48 +170,89 @@ export const AgentView: React.FC<AgentViewProps> = ({
         ? `${weather.tempC}°C / ${weather.tempF}°F, ${weather.condition}, Humidity ${weather.humidity}%`
         : 'unavailable';
 
+    const calGoal = data.settings.calorieGoal || 2200;
+    const protGoal = data.settings.proteinGoalGrams || 140;
+    const screenLimit = data.settings.screenTimeLimitHours || 3;
+
     return [
       `Time now: ${formatTime12h(new Date())} | Date: ${today} | User: ${data.settings.name}`,
       `Live weather: ${weatherLine}`,
       `Morning alarm: ${data.settings.alarmEnabled ? `ON at ${formatHHMM12h(data.settings.wakeTime)} (30m hard math alarm)` : 'OFF'} | Bedtime: ${formatHHMM12h(data.settings.bedTime)}`,
       `Today habits: ${doneHabits}/${data.habits.length} [${habitTitles.join(', ')}]`,
       `Today body: Water ${metrics.waterMl}/${data.settings.waterGoalMl}ml, Sleep ${metrics.sleepHours}h, Mood ${metrics.mood}/5, Energy ${metrics.energy}/5, Workout ${metrics.workoutMinutes}m`,
-      `Today meals: [${todayMeals.length > 0 ? todayMeals.join('; ') : 'none logged yet'}]`,
-      `Today care: Bath=${care.bath ? 'done' : 'pending'}, AM Skincare=${care.skincareAm ? 'done' : 'pending'}, PM Skincare=${care.skincarePm ? 'done' : 'pending'}`,
+      `Nutrition today: ${todayCalories}/${calGoal} kcal, Protein ${todayProtein}g/${protGoal}g | Meals: [${todayMeals.length > 0 ? todayMeals.join('; ') : 'none logged yet'}]`,
+      `Screen time today: ${metrics.screenTimeHours || 0}h logged vs ${screenLimit}h limit (${metrics.screenTimeHours >= screenLimit ? 'OVER LIMIT' : 'within target'})`,
+      `Room & Hygiene today: MakeBed=${care.makeBed ? 'done' : 'pending'}, OpenWindows=${care.openWindows ? 'done' : 'pending'}, CleanRoom=${care.cleanRoom ? 'done' : 'pending'}, Shower=${care.bath ? 'done' : 'pending'}, AM Skincare=${care.skincareAm ? 'done' : 'pending'}, PM Skincare=${care.skincarePm ? 'done' : 'pending'}`,
       `Yesterday (${yesterday}) missed habits: [${missedYesterday.length > 0 ? missedYesterday.join(', ') : 'none!'}] | Yesterday water: ${yMetrics.waterMl}ml | Yesterday missed tasks: [${yMissedTasks.join(', ') || 'none'}]`,
       `7-day habit average: ${avg7Pct}% | 30-day average water: ${avg30Water}ml`,
       `Open tasks: [${openTasks.join('; ')}]`,
     ].join('\n');
   }, [data, weather]);
 
+  const handleLiveTurnComplete = useCallback((userTxt: string, modelTxt: string) => {
+    setMessages((prev) => {
+      const next = [...prev];
+      if (userTxt) {
+        next.push({
+          id: `lu_${Date.now()}`,
+          role: 'user',
+          text: userTxt,
+          viaLive: true,
+        });
+      }
+      if (modelTxt) {
+        next.push({
+          id: `la_${Date.now() + 1}`,
+          role: 'assistant',
+          text: modelTxt,
+          viaLive: true,
+        });
+      }
+      return next;
+    });
+  }, []);
+
+  const liveCoach = useGeminiLiveCoach({
+    voiceName: data.settings.voiceName,
+    onTurnComplete: handleLiveTurnComplete,
+  });
+
+  const liveSystemInstruction = useMemo(
+    () =>
+      [
+        `You are Core Coach — ${data.settings.name}'s energetic, grounded, authoritative masculine discipline mentor having a real-time spoken conversation.`,
+        talkative
+          ? 'Speak naturally and richly like a real mentor talking face-to-face: weave vivid encouragement, room/bed/hygiene accountability, screen-time discipline ("put the phone down when it counts"), protein/calories fuel, and clear next moves.'
+          : 'Keep spoken replies direct, motivating, and punchy (2-3 crisp sentences).',
+        'Never use markdown formatting. Speak warmly with strong conversational rhythm.',
+        `Live snapshot of ${data.settings.name}'s day:\n${buildSnapshot()}`,
+      ].join('\n\n'),
+    [buildSnapshot, data.settings.name, talkative]
+  );
+
+  const stopAISpeech = useCallback(() => {
+    stopActiveSpeech();
+    liveCoach.stopPlayback();
+    setSpeakingId(null);
+  }, [liveCoach]);
+
   const speakReply = useCallback(
     async (msgId: string, text: string) => {
       try {
+        unlockAudio();
         stopActiveSpeech();
         const voiceSpec = VOICES.find((v) => v.id === data.settings.voiceName) || VOICES[0];
         setSpeakingId(msgId);
-        setVoiceState('speaking');
-        const audio = await speakWithGemini(text, voiceSpec.id, voiceSpec.style);
-        audio.onended = () => {
-          // Guard mic against tail echo right after TTS finishes
-          playbackEndGuardUntilRef.current = performance.now() + 650;
-          setSpeakingId(null);
-          setVoiceState((prev) =>
-            prev === 'speaking' ? (handsFreeRef.current ? 'listening' : 'idle') : prev
-          );
-        };
-        audio.onerror = () => {
-          playbackEndGuardUntilRef.current = performance.now() + 400;
-          setSpeakingId(null);
-          setVoiceState(handsFreeRef.current ? 'listening' : 'idle');
-        };
+        await speakCoachSpeech(text, data.settings, voiceSpec.style, {
+          isCue: false,
+          onEnd: () => setSpeakingId((cur) => (cur === msgId ? null : cur)),
+        });
       } catch (err) {
         setSpeakingId(null);
-        setVoiceState(handsFreeRef.current ? 'listening' : 'idle');
         setErrorMsg(err instanceof Error ? err.message : 'Voice playback unavailable.');
       }
     },
-    [data.settings.voiceName]
+    [data.settings]
   );
 
   const sendMessage = useCallback(
@@ -218,11 +263,11 @@ export const AgentView: React.FC<AgentViewProps> = ({
       busyRef.current = true;
       setErrorMsg('');
       const userMsg: ChatMessage = { id: `u_${Date.now()}`, role: 'user', text: trimmed };
-      const history = [...messagesRef.current, userMsg].filter((m) => !m.error).slice(-8);
+      const history = [...messagesRef.current, userMsg].filter((m) => !m.error).slice(-10);
       setMessages((prev) => [...prev, userMsg]);
       setInput('');
 
-      // ZERO-TOKEN FAST PATH: handle rep logs, water, ideas, tasks & navigation locally
+      // Fast zero-token local execution for clear instant logs
       const localCmd = parseQuickLocalCommand(trimmed);
       if (localCmd) {
         let applied: string[] = [];
@@ -252,22 +297,21 @@ export const AgentView: React.FC<AgentViewProps> = ({
           actions: applied,
         };
         setMessages((prev) => [...prev, aiMsg]);
-        if (data.settings.autoSpeak || handsFreeRef.current) {
-          speakCoachCue(localCmd.reply, 1.0, 0.86);
+        if (data.settings.autoSpeak) {
+          speakReply(aiMsg.id, aiMsg.text).catch(() => {});
         }
-        setVoiceState(handsFreeRef.current ? 'listening' : 'idle');
         busyRef.current = false;
         return;
       }
 
-      setVoiceState('thinking');
-
+      setTextThinking(true);
       try {
         const res = await fetch('/api/agent', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             message: trimmed,
+            talkative,
             contextSummary: buildSnapshot(),
             history: history.map((m) => ({ role: m.role, text: m.text })),
           }),
@@ -289,15 +333,13 @@ export const AgentView: React.FC<AgentViewProps> = ({
         const aiMsg: ChatMessage = {
           id: `a_${Date.now()}`,
           role: 'assistant',
-          text: payload.reply || 'Done!',
+          text: payload.reply || 'Done! Updated right inside Core.',
           actions: applied,
         };
         setMessages((prev) => [...prev, aiMsg]);
 
-        if ((data.settings.autoSpeak || handsFreeRef.current) && aiMsg.text) {
+        if (data.settings.autoSpeak && aiMsg.text) {
           await speakReply(aiMsg.id, aiMsg.text);
-        } else {
-          setVoiceState('idle');
         }
       } catch (err) {
         setMessages((prev) => [
@@ -309,245 +351,124 @@ export const AgentView: React.FC<AgentViewProps> = ({
             error: true,
           },
         ]);
-        setVoiceState(handsFreeRef.current ? 'listening' : 'idle');
       } finally {
+        setTextThinking(false);
         busyRef.current = false;
       }
     },
-    [buildSnapshot, data.settings.autoSpeak, onExecuteActions, speakReply]
+    [buildSnapshot, data.settings.autoSpeak, onExecuteActions, speakReply, talkative]
   );
 
-  const transcribeAndSend = useCallback(
-    async (blob: Blob, durationMs: number) => {
-      // Quota & noise guard: ignore tiny bursts or accidental clicks
-      if (durationMs < 650 || blob.size < 1200) {
-        setVoiceState(handsFreeRef.current ? 'listening' : 'idle');
-        return;
-      }
-      setVoiceState('thinking');
-      const reader = new FileReader();
-      reader.onloadend = async () => {
-        try {
-          const base64 = String(reader.result || '').split(',')[1] || '';
-          const res = await fetch('/api/voice/transcribe', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ audioBase64: base64, mimeType: blob.type || 'audio/webm' }),
-          });
-          const payload = (await res.json().catch(() => ({}))) as { text?: string; error?: string };
-          if (!res.ok) {
-            setErrorMsg(payload.error || 'Could not transcribe voice.');
-            setVoiceState(handsFreeRef.current ? 'listening' : 'idle');
-            return;
-          }
-          if (payload.text && payload.text.trim()) {
-            await sendMessage(payload.text.trim());
-          } else {
-            setVoiceState(handsFreeRef.current ? 'listening' : 'idle');
-          }
-        } catch {
-          setVoiceState(handsFreeRef.current ? 'listening' : 'idle');
-        }
-      };
-      reader.readAsDataURL(blob);
-    },
-    [sendMessage]
-  );
-
-  const startUtteranceCapture = useCallback(() => {
-    const stream = streamRef.current;
-    if (!stream || recordingRef.current) return;
-
-    const mimeType = MediaRecorder.isTypeSupported('audio/webm')
-      ? 'audio/webm'
-      : MediaRecorder.isTypeSupported('audio/mp4')
-      ? 'audio/mp4'
-      : '';
-    const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-
-    chunksRef.current = [];
-    recordingRef.current = true;
-    recordingStartMsRef.current = performance.now();
-    silenceStartRef.current = null;
-    setVoiceState('listening');
-
-    recorder.ondataavailable = (e) => {
-      if (e.data.size > 0) chunksRef.current.push(e.data);
-    };
-    recorder.onstop = () => {
-      recordingRef.current = false;
-      const durationMs = performance.now() - recordingStartMsRef.current;
-      const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-      transcribeAndSend(blob, durationMs);
-    };
-
-    recorderRef.current = recorder;
-    recorder.start();
-  }, [transcribeAndSend]);
-
-  const stopHandsFree = useCallback(() => {
-    setHandsFree(false);
-    handsFreeRef.current = false;
-    if (vadRafRef.current) cancelAnimationFrame(vadRafRef.current);
-    vadRafRef.current = null;
-    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-      recorderRef.current.stop();
-    }
-    streamRef.current?.getTracks().forEach((t) => t.stop());
-    streamRef.current = null;
-    audioCtxRef.current?.close().catch(() => {});
-    audioCtxRef.current = null;
-    setMicLevel(0);
-    setVoiceState('idle');
-  }, []);
-
-  // Hands-Free Live Conversation with INSTANT BARGE-IN!
-  const toggleHandsFree = async () => {
+  const toggleLiveVoice = () => {
+    unlockAudio();
     setErrorMsg('');
-    if (handsFree) {
-      stopHandsFree();
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
-      streamRef.current = stream;
-
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx();
-      audioCtxRef.current = ctx;
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 512;
-      source.connect(analyser);
-
-      const dataArr = new Uint8Array(analyser.frequencyBinCount);
-      setHandsFree(true);
-      handsFreeRef.current = true;
-      setVoiceState('listening');
-
-      // Echo-free thresholds: require stronger direct human voice while AI speaker is active
-      const LISTEN_THRESHOLD = 22;
-      const BARGE_IN_THRESHOLD = 44;
-      const SILENCE_MS = 1200;
-
-      const tick = () => {
-        if (!handsFreeRef.current) return;
-        const nowPerf = performance.now();
-
-        // Post-playback echo cooldown: ignore room tail echo right after AI stops speaking
-        if (nowPerf < playbackEndGuardUntilRef.current && stateRef.current !== 'speaking') {
-          speechFramesRef.current = 0;
-          setMicLevel(0);
-          vadRafRef.current = requestAnimationFrame(tick);
-          return;
-        }
-
-        analyser.getByteFrequencyData(dataArr);
-        let sum = 0;
-        for (let i = 0; i < dataArr.length; i++) sum += dataArr[i];
-        const avg = sum / dataArr.length;
-        setMicLevel(Math.min(1, avg / 58));
-
-        const isAISpeaking = stateRef.current === 'speaking';
-        const activeThreshold = isAISpeaking ? BARGE_IN_THRESHOLD : LISTEN_THRESHOLD;
-        const speakingNow = avg > activeThreshold;
-
-        if (speakingNow) {
-          speechFramesRef.current++;
-          silenceStartRef.current = null;
-
-          // ECHO-FREE BARGE-IN: Only interrupt if sustained louder voice hits 6+ frames (~100ms)
-          if (isAISpeaking && speechFramesRef.current >= 6) {
-            stopActiveSpeech();
-            setSpeakingId(null);
-            speechFramesRef.current = 0;
-            playbackEndGuardUntilRef.current = nowPerf + 60;
-            window.setTimeout(() => {
-              if (handsFreeRef.current && !recordingRef.current && !busyRef.current) {
-                startUtteranceCapture();
-              }
-            }, 60);
-          } else if (
-            !recordingRef.current &&
-            !busyRef.current &&
-            stateRef.current === 'listening' &&
-            speechFramesRef.current >= 3
-          ) {
-            speechFramesRef.current = 0;
-            startUtteranceCapture();
-          }
-        } else {
-          speechFramesRef.current = 0;
-          if (recordingRef.current) {
-            if (silenceStartRef.current === null) {
-              silenceStartRef.current = nowPerf;
-            } else if (nowPerf - silenceStartRef.current > SILENCE_MS) {
-              if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-                recorderRef.current.stop();
-              }
-            }
-          }
-        }
-
-        vadRafRef.current = requestAnimationFrame(tick);
-      };
-
-      vadRafRef.current = requestAnimationFrame(tick);
-    } catch {
-      setErrorMsg('Please allow microphone access to use Live Voice with barge-in.');
-      stopHandsFree();
+    if (liveCoach.isLive) {
+      liveCoach.disconnect();
+    } else {
+      stopActiveSpeech();
+      liveCoach.connect(
+        liveSystemInstruction,
+        `Hey coach, give ${data.settings.name} a brief energized greeting and ask how I'm feeling right now.`
+      );
     }
   };
 
   useEffect(() => {
     return () => {
       stopActiveSpeech();
-      stopHandsFree();
+      liveCoach.disconnect();
     };
-  }, [stopHandsFree]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const orbLabel =
-    voiceState === 'speaking'
-      ? 'Speaking — speak to interrupt'
-      : voiceState === 'listening'
-      ? handsFree
-        ? 'Listening to you...'
-        : 'Ready to talk'
-      : voiceState === 'thinking'
-      ? 'Thinking...'
-      : 'Tap orb to start Live Voice';
+    liveCoach.status === 'connecting'
+      ? 'Connecting live Gemini voice…'
+      : liveCoach.status === 'speaking'
+      ? 'Speaking — talk anytime to interrupt'
+      : liveCoach.status === 'listening'
+      ? 'Live mic active — speak naturally'
+      : textThinking
+      ? 'Coach thinking…'
+      : speakingId
+      ? 'Speaking reply…'
+      : 'Tap orb for Real-Time AI Voice';
 
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <p className="text-xs font-mono text-teal-600 dark:text-teal-400">Live Voice & Agent</p>
+          <p className="text-xs font-mono text-teal-600 dark:text-teal-400">
+            Real-Time Gemini Live Audio & Action Agent
+          </p>
           <h1 className="mt-1 text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white">
             AI Voice Coach
           </h1>
           <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
-            Natural Gemini voice that stops immediately whenever you start talking.
+            True bidirectional Gemini audio streaming with instant barge-in — zero robotic voices.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start">
-          <select
-            value={data.settings.voiceName}
-            onChange={(e) => onChangeVoice(e.target.value as VoiceName)}
-            className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121820] text-xs font-medium"
-          >
-            {VOICES.map((v) => (
-              <option key={v.id} value={v.id}>
-                {v.label}
-              </option>
-            ))}
-          </select>
+          {onUpdateSettings && (
+            <select
+              value={ttsEngine}
+              onChange={(e) => onUpdateSettings({ ttsEngine: e.target.value as TTSEngine })}
+              aria-label="Voice TTS Engine"
+              className="h-10 px-3 rounded-xl border border-teal-500/40 bg-teal-50/70 dark:bg-teal-950/30 text-xs font-semibold text-teal-900 dark:text-teal-200"
+            >
+              <option value="local">Local Male (Phone Offline)</option>
+              <option value="hybrid">Hybrid (Local Cues + Cloud)</option>
+              <option value="gemini">Gemini Cloud Male</option>
+            </select>
+          )}
+
+          {ttsEngine === 'local' && onUpdateSettings && localVoices.length > 0 ? (
+            <select
+              value={data.settings.localVoiceURI || ''}
+              onChange={(e) => onUpdateSettings({ localVoiceURI: e.target.value })}
+              aria-label="Phone male voice"
+              className="h-10 px-3 max-w-[210px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121820] text-xs font-medium"
+            >
+              <option value="">Auto Best Male Voice ({localVoices[0]?.name.slice(0, 18)})</option>
+              {localVoices.map((lv) => (
+                <option key={lv.voiceURI} value={lv.voiceURI}>
+                  {lv.label}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <select
+              value={data.settings.voiceName}
+              onChange={(e) => onChangeVoice(e.target.value as VoiceName)}
+              aria-label="Gemini male voice"
+              className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121820] text-xs font-medium"
+            >
+              {VOICES.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {onToggleTalkative && (
+            <button
+              type="button"
+              onClick={onToggleTalkative}
+              className={`h-10 px-3.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 ${
+                talkative
+                  ? 'border-teal-600 bg-teal-50 text-teal-800 dark:bg-teal-950/40 dark:text-teal-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121820]'
+              }`}
+              title="Switch between rich motivating dialogue or short crisp replies"
+            >
+              <MessageSquareText className="w-3.5 h-3.5" />
+              {talkative ? 'Rich Talk' : 'Concise'}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => {
@@ -566,56 +487,64 @@ export const AgentView: React.FC<AgentViewProps> = ({
         </div>
       </div>
 
-      {/* Main Split: Voice Orb Stage + Conversation */}
+      {/* Main Split: Live Voice Orb Stage + Conversation */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        {/* Left: Live Voice Barge-in Stage */}
-        <section className="lg:col-span-5 bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-8 flex flex-col items-center justify-center text-center gap-6">
+        {/* Left: Real-Time Gemini Live Stage */}
+        <section className="lg:col-span-5 bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-8 flex flex-col items-center justify-center text-center gap-5">
           <div className="relative h-56 w-56 flex items-center justify-center">
             <div
-              className={`absolute inset-0 rounded-full transition-all duration-150 ${
-                voiceState === 'speaking'
+              className={`absolute inset-0 rounded-full transition-transform duration-150 ${
+                liveCoach.status === 'speaking' || speakingId
                   ? 'bg-teal-500/20'
-                  : voiceState === 'listening'
+                  : liveCoach.status === 'listening'
                   ? 'bg-emerald-500/20'
-                  : voiceState === 'thinking'
+                  : liveCoach.status === 'connecting' || textThinking
                   ? 'bg-amber-500/20'
                   : 'bg-slate-200/50 dark:bg-slate-800/40'
               }`}
               style={{
                 transform: `scale(${
-                  handsFree
-                    ? 1 + micLevel * 0.35
-                    : voiceState === 'speaking'
-                    ? 1.16
+                  liveCoach.isLive
+                    ? 1 + liveCoach.micLevel * 0.36
+                    : speakingId
+                    ? 1.15
                     : 0.96
                 })`,
               }}
             />
             <button
               type="button"
-              onClick={toggleHandsFree}
+              onClick={toggleLiveVoice}
               className={`relative h-36 w-36 rounded-full shadow-2xl flex flex-col items-center justify-center gap-2 text-white transition-all active:scale-95 ${
-                voiceState === 'speaking'
+                liveCoach.status === 'speaking'
                   ? 'bg-gradient-to-br from-teal-500 to-cyan-600'
-                  : handsFree
+                  : liveCoach.status === 'listening'
                   ? 'bg-gradient-to-br from-emerald-500 to-teal-600'
+                  : liveCoach.status === 'connecting'
+                  ? 'bg-gradient-to-br from-amber-500 to-orange-600 animate-pulse'
                   : 'bg-gradient-to-br from-slate-800 to-slate-900 dark:from-teal-500 dark:to-emerald-600 dark:text-slate-950'
               }`}
             >
-              {voiceState === 'speaking' ? (
+              {liveCoach.status === 'speaking' ? (
                 <div className="flex items-end gap-1 h-8">
                   <span className="w-1.5 h-8 bg-white rounded-full animate-eq-1" />
                   <span className="w-1.5 h-8 bg-white rounded-full animate-eq-2" />
                   <span className="w-1.5 h-8 bg-white rounded-full animate-eq-3" />
                   <span className="w-1.5 h-8 bg-white rounded-full animate-eq-2" />
                 </div>
-              ) : handsFree ? (
+              ) : liveCoach.isLive ? (
                 <Mic className="w-8 h-8" />
               ) : (
                 <MicOff className="w-8 h-8 opacity-90" />
               )}
-              <span className="text-[11px] font-semibold">
-                {handsFree ? 'Live ON' : 'Start Live'}
+              <span className="text-[11px] font-semibold inline-flex items-center gap-1">
+                {liveCoach.isLive ? (
+                  <>
+                    <Radio className="w-3 h-3 animate-pulse" /> Live ON
+                  </>
+                ) : (
+                  'Start Live'
+                )}
               </span>
             </button>
           </div>
@@ -623,40 +552,64 @@ export const AgentView: React.FC<AgentViewProps> = ({
           <div className="space-y-1">
             <p className="text-sm font-semibold text-slate-900 dark:text-white">{orbLabel}</p>
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs">
-              Hands-free mode listens continuously and automatically pauses AI speech the moment you talk.
+              Real-time 24kHz Gemini voice channel. Interrupt anytime simply by speaking.
             </p>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          {/* Real-time live stream captions */}
+          {(liveCoach.liveUserText || liveCoach.liveModelText) && (
+            <div className="w-full rounded-2xl bg-slate-50 dark:bg-[#0D131B] border border-slate-200 dark:border-slate-800 p-3 text-left text-xs space-y-1.5">
+              {liveCoach.liveUserText && (
+                <p className="text-slate-500 dark:text-slate-400">
+                  <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
+                    You:{' '}
+                  </span>
+                  {liveCoach.liveUserText}
+                </p>
+              )}
+              {liveCoach.liveModelText && (
+                <p className="text-teal-700 dark:text-teal-300 leading-relaxed">
+                  <span className="font-mono font-semibold">Coach: </span>
+                  {liveCoach.liveModelText}
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
             <button
               type="button"
-              onClick={toggleHandsFree}
+              onClick={toggleLiveVoice}
               className={`h-11 px-5 rounded-2xl text-xs font-semibold transition-colors ${
-                handsFree
+                liveCoach.isLive
                   ? 'bg-rose-600 text-white hover:bg-rose-700'
                   : 'bg-teal-600 text-white hover:bg-teal-700'
               }`}
             >
-              {handsFree ? 'Stop Live Voice' : 'Enable Live Voice'}
+              {liveCoach.isLive ? 'End Live Voice' : 'Connect Live Voice'}
             </button>
-            {voiceState === 'speaking' && (
+            {(liveCoach.status === 'speaking' || speakingId) && (
               <button
                 type="button"
                 onClick={stopAISpeech}
                 className="h-11 px-4 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1.5"
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
-                Stop AI
+                Interrupt AI
               </button>
             )}
           </div>
 
-          {errorMsg && <p className="text-xs text-rose-600 dark:text-rose-400">{errorMsg}</p>}
+          {(liveCoach.error || errorMsg) && (
+            <p className="text-xs text-rose-600 dark:text-rose-400">
+              {liveCoach.error || errorMsg}
+            </p>
+          )}
         </section>
 
         {/* Right: Conversation + Actions */}
-        <section className="lg:col-span-7 bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 flex flex-col justify-between gap-4 min-h-[420px]">
-          <div className="flex-1 space-y-3.5 overflow-y-auto max-h-[380px] pr-1">
+        <section className="lg:col-span-7 bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 flex flex-col justify-between gap-4 min-h-[430px]">
+          <div className="flex-1 space-y-3.5 overflow-y-auto max-h-[400px] pr-1">
             {messages.map((msg) => (
               <div
                 key={msg.id}
@@ -720,12 +673,12 @@ export const AgentView: React.FC<AgentViewProps> = ({
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Type a message or command..."
+                placeholder="Ask Coach to check stats, log food/workouts, or motivate you…"
                 className="flex-1 min-w-0 h-12 px-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D131B] text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/40"
               />
               <button
                 type="submit"
-                disabled={!input.trim()}
+                disabled={!input.trim() || textThinking}
                 aria-label="Send"
                 className="h-12 w-12 rounded-2xl bg-teal-600 text-white flex items-center justify-center hover:bg-teal-700 disabled:opacity-40 active:scale-95 transition"
               >

@@ -107,11 +107,22 @@
   50% { box-shadow: 0 0 28px 6px rgba(34, 211, 238, 0.45), inset 0 0 24px rgba(34, 211, 238, 0.3); }
 }
 
+@keyframes splash-ring {
+  0% { transform: scale(0.35); opacity: 0.9; }
+  65% { transform: scale(1.25); opacity: 0.45; }
+  100% { transform: scale(1.65); opacity: 0; }
+}
+
+@keyframes caustic-shimmer {
+  0%, 100% { opacity: 0.22; transform: translateX(-8%); }
+  50% { opacity: 0.48; transform: translateX(8%); }
+}
+
 .animate-wave-slow {
-  animation: wave-drift 7s linear infinite;
+  animation: wave-drift 6.2s linear infinite;
 }
 .animate-wave-fast {
-  animation: wave-drift 4.8s linear infinite reverse;
+  animation: wave-drift 4.1s linear infinite reverse;
 }
 .animate-eq-1 {
   animation: eq-bounce 0.75s ease-in-out infinite;
@@ -157,6 +168,12 @@
 }
 .animate-goal-glow {
   animation: goal-glow 2.4s ease-in-out infinite;
+}
+.animate-splash-ring {
+  animation: splash-ring 780ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.animate-caustic {
+  animation: caustic-shimmer 4.5s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

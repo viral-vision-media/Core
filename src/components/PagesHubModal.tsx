@@ -12,8 +12,10 @@ import {
   Home,
   Mic,
   Moon,
+  Repeat,
   Search,
   Settings,
+  Smartphone,
   Timer,
   Utensils,
   Wind,
@@ -21,6 +23,7 @@ import {
 } from 'lucide-react';
 import { CoreData, NavTab } from '../types/core';
 import { emptyDailyMetrics, isHabitComplete, toDateKey } from '../utils/date';
+import { EXERCISES } from './ExerciseAnimation';
 
 interface PagesHubModalProps {
   open: boolean;
@@ -52,7 +55,23 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
   const dayHabits = data.habitLogs[todayKey] || {};
   const habitsDone = data.habits.filter((h) => isHabitComplete(h, dayHabits[h.id])).length;
   const openTasks = data.tasks.filter((t) => !t.completed).length;
-  const todayMealsCount = (data.meals || []).filter((m) => m.date === todayKey).length;
+  const routineStepsDone = data.routines.reduce((sum, r) => sum + r.steps.filter((s) => s.done).length, 0);
+  const routineStepsTotal = data.routines.reduce((sum, r) => sum + r.steps.length, 0);
+  const todayMeals = (data.meals || []).filter((m) => m.date === todayKey);
+  const todayCalories = todayMeals.reduce((s, m) => s + (m.calories || 0), 0);
+  const todayProtein = todayMeals.reduce((s, m) => s + (m.proteinGrams || 0), 0);
+
+  const quickLaunch: Array<{ id: NavTab; label: string; icon: typeof Droplets; badge: string }> = [
+    { id: 'water', label: 'Water', icon: Droplets, badge: `${(metrics.waterMl / 1000).toFixed(1)}L` },
+    { id: 'breathing', label: 'Breathe', icon: Wind, badge: '4 paces' },
+    { id: 'meals', label: 'Macros', icon: Utensils, badge: `${todayProtein}g P` },
+    { id: 'gym', label: 'Bed / Home', icon: Dumbbell, badge: '6 modes' },
+    { id: 'sleep', label: 'Alarm', icon: Moon, badge: '30m lock' },
+    { id: 'reminders', label: 'Schedule', icon: Bell, badge: `${data.reminders.filter((r) => r.enabled).length}` },
+    { id: 'habits', label: 'Habits', icon: Flame, badge: `${habitsDone}/${data.habits.length}` },
+    { id: 'charts', label: 'Charts', icon: BarChart3, badge: 'Trends' },
+    { id: 'settings', label: 'Settings', icon: Settings, badge: 'Limits' },
+  ];
 
   const groups: Array<{ title: string; items: HubItem[] }> = [
     {
@@ -60,15 +79,15 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
       items: [
         {
           id: 'today',
-          label: 'Home',
+          label: 'Home Cockpit',
           subtitle: 'Live dashboard',
           icon: Home,
           tint: 'text-teal-600 dark:text-teal-400',
         },
         {
           id: 'ai',
-          label: 'AI Voice Coach',
-          subtitle: 'Talk with barge-in',
+          label: 'Live AI Voice Coach',
+          subtitle: 'Real-time male coach',
           icon: Mic,
           tint: 'text-teal-600 dark:text-teal-400',
         },
@@ -99,6 +118,13 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
           tint: 'text-slate-700 dark:text-slate-200',
         },
         {
+          id: 'routines',
+          label: 'Routines',
+          subtitle: `${routineStepsDone}/${routineStepsTotal} steps`,
+          icon: Repeat,
+          tint: 'text-emerald-500',
+        },
+        {
           id: 'goals',
           label: 'Life Goals',
           subtitle: `${data.goals.length} active`,
@@ -108,53 +134,53 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
       ],
     },
     {
-      title: 'Body & Training',
+      title: 'Body, Food & Training',
       items: [
+        {
+          id: 'meals',
+          label: 'Macros, Photos & Room',
+          subtitle: `${todayCalories} kcal · ${todayProtein}g P`,
+          icon: Utensils,
+          tint: 'text-amber-500',
+        },
         {
           id: 'water',
           label: 'Water Intake',
-          subtitle: `${(metrics.waterMl / 1000).toFixed(1)}L today`,
+          subtitle: `${(metrics.waterMl / 1000).toFixed(1)}L / ${(data.settings.waterGoalMl / 1000).toFixed(1)}L`,
           icon: Droplets,
           tint: 'text-sky-500',
         },
         {
           id: 'breathing',
-          label: 'Breathing',
-          subtitle: '4 guided paces',
+          label: 'Breathing Studio',
+          subtitle: '60fps + AI voice',
           icon: Wind,
           tint: 'text-teal-500',
         },
         {
-          id: 'meals',
-          label: 'Meals & Care',
-          subtitle: `${todayMealsCount} meals · care`,
-          icon: Utensils,
-          tint: 'text-amber-500',
-        },
-        {
           id: 'gym',
-          label: 'Workout & Yoga',
-          subtitle: '15 male 3D demos',
+          label: 'Workout & Bed Flows',
+          subtitle: `${EXERCISES.length} home & bed moves`,
           icon: Dumbbell,
           tint: 'text-emerald-500',
         },
         {
           id: 'sleep',
-          label: 'Sleep & Alarm',
-          subtitle: 'Sounds · 30m alarm',
+          label: 'Sleep & Hard Alarm',
+          subtitle: 'Sounds · 30m unlock',
           icon: Moon,
           tint: 'text-indigo-500',
         },
         {
           id: 'timers',
-          label: 'Timers',
+          label: 'Timers & HIIT',
           subtitle: 'HIIT · Stopwatch',
           icon: Timer,
           tint: 'text-amber-500',
         },
         {
           id: 'reminders',
-          label: 'Reminders',
+          label: 'Reminders & Room',
           subtitle: `${data.reminders.filter((r) => r.enabled).length} active`,
           icon: Bell,
           tint: 'text-indigo-500',
@@ -162,7 +188,7 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
       ],
     },
     {
-      title: 'Insights & Tools',
+      title: 'Insights & Controls',
       items: [
         {
           id: 'charts',
@@ -187,9 +213,9 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
         },
         {
           id: 'settings',
-          label: 'Settings & Install',
-          subtitle: 'Backup & modules',
-          icon: Settings,
+          label: 'Goals & Screen Limit',
+          subtitle: `${metrics.screenTimeHours || 0}/${data.settings.screenTimeLimitHours ?? 3}h screen`,
+          icon: Smartphone,
           tint: 'text-slate-600 dark:text-slate-300',
         },
       ],
@@ -221,7 +247,7 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
       aria-label="All Core Pages"
     >
       <div
-        className="max-h-[88vh] w-full rounded-t-[2rem] bg-[#F5F7FA] dark:bg-[#0F151D] border-t border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden animate-slide-up"
+        className="max-h-[89vh] w-full rounded-t-[2rem] bg-[#F5F7FA] dark:bg-[#0F151D] border-t border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden animate-slide-up"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-4 space-y-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121820]">
@@ -229,7 +255,7 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
             <div>
               <h2 className="text-lg font-bold text-slate-900 dark:text-white">Command Hub</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                17 dedicated spaces across Core
+                1 tap to jump anywhere without cluttering your bottom bar
               </p>
             </div>
             <button
@@ -241,13 +267,47 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
               <X className="w-5 h-5" />
             </button>
           </div>
+
+          {/* 1-Tap Horizontal Quick Strip for every key hidden module */}
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+            {quickLaunch.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    onSelect(item.id);
+                    onClose();
+                  }}
+                  className={`shrink-0 px-3 py-2 rounded-2xl border flex items-center gap-2 transition ${
+                    active
+                      ? 'bg-teal-600 border-teal-600 text-white'
+                      : 'bg-slate-50 dark:bg-[#0D131B] border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span className="text-xs font-semibold whitespace-nowrap">{item.label}</span>
+                  <span
+                    className={`text-[10px] font-mono ${
+                      active ? 'text-teal-100' : 'text-slate-400'
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search pages (e.g. yoga, meals, sleep, alarm)…"
+              placeholder="Search spaces (water, macros, bed, room, alarm)…"
               className="w-full pl-10 pr-4 h-10 rounded-2xl bg-slate-100 dark:bg-slate-800/80 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500"
             />
           </div>

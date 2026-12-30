@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { Check, Copy } from 'lucide-react';
 import {
   ActivityHeatmap,
   AreaLineChart,
@@ -16,6 +17,7 @@ interface ChartsViewProps {
 
 export const ChartsView: React.FC<ChartsViewProps> = ({ data }) => {
   const [range, setRange] = useState<7 | 14 | 30 | 84>(30);
+  const [copied, setCopied] = useState(false);
   const todayKey = toDateKey();
 
   const rangeDays = useMemo(() => getLastNDays(todayKey, range), [todayKey, range]);
@@ -119,11 +121,15 @@ export const ChartsView: React.FC<ChartsViewProps> = ({ data }) => {
           )
         : 0;
 
+    const cleanDays = consistencyPoints.filter((p) => p.value === 100).length;
+
     return {
       avgConsistency,
+      cleanDays,
       avgMood,
       avgSleep,
       totalFocusHrs: (totalFocusMins / 60).toFixed(1),
+      totalWorkoutHrs: (totalWorkoutMins / 60).toFixed(1),
       avgFocusPct: Math.min(
         100,
         Math.round(
@@ -183,43 +189,68 @@ export const ChartsView: React.FC<ChartsViewProps> = ({ data }) => {
     { label: 'Mood', value: stats.avgMoodPct },
   ];
 
+  const handleCopySummary = async () => {
+    const summary = `Core ${range}-Day Report (${data.settings.name}): ${stats.avgConsistency}% habit consistency (${stats.cleanDays} 100% days), ${stats.avgSleep}h avg sleep, ${stats.totalFocusHrs}h focus, ${stats.totalWorkoutHrs}h training, avg mood ${stats.avgMood}/5.`;
+    try {
+      await navigator.clipboard.writeText(summary);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
+
   return (
-    <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+          <p className="text-xs font-mono text-teal-600 dark:text-teal-400">Insights & Tools</p>
+          <h1 className="mt-1 text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white">
             Charts & Growth
           </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Visual trends across habits, mood, sleep, and deep focus
+          <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
+            Visual trends across habits, mood, sleep, training, and deep focus.
           </p>
         </div>
 
-        <div className="inline-flex p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800/80 self-start">
-          {([7, 14, 30, 84] as const).map((r) => (
-            <button
-              key={r}
-              type="button"
-              onClick={() => setRange(r)}
-              className={`px-3 py-1.5 text-xs font-mono font-medium rounded-lg transition-colors ${
-                range === r
-                  ? 'bg-white dark:bg-[#121820] text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              {r === 84 ? '12W' : `${r}D`}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          <button
+            type="button"
+            onClick={handleCopySummary}
+            className="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121820] text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 hover:border-teal-500/60"
+          >
+            {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+            {copied ? 'Copied' : 'Copy Summary'}
+          </button>
+
+          <div className="inline-flex p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800/80">
+            {([7, 14, 30, 84] as const).map((r) => (
+              <button
+                key={r}
+                type="button"
+                onClick={() => setRange(r)}
+                className={`px-3 py-1.5 text-xs font-mono font-medium rounded-lg transition-colors ${
+                  range === r
+                    ? 'bg-white dark:bg-[#121820] text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {r === 84 ? '12W' : `${r}D`}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
       {/* Summary metrics */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
         {[
           { label: 'Consistency', value: `${stats.avgConsistency}%`, sub: `Last ${range} days` },
+          { label: 'Clean Days', value: `${stats.cleanDays}`, sub: '100% habits' },
           { label: 'Avg Mood', value: `${stats.avgMood}`, sub: 'Out of 5.0' },
           { label: 'Avg Sleep', value: `${stats.avgSleep}h`, sub: `Goal ${data.settings.sleepGoalHours}h` },
           { label: 'Focus Time', value: `${stats.totalFocusHrs}h`, sub: `Total in ${range}d` },
+          { label: 'Training', value: `${stats.totalWorkoutHrs}h`, sub: `Total in ${range}d` },
         ].map((item) => (
           <div
             key={item.label}

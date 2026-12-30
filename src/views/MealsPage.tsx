@@ -1,32 +1,142 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
+  BedDouble,
+  Camera,
   CheckCircle2,
   Circle,
   Droplets,
   Flame,
+  ImagePlus,
+  Loader2,
+  Moon,
   Plus,
   Sparkles,
   Sun,
   Trash2,
   Utensils,
-  Moon,
+  Wind,
+  Zap,
 } from 'lucide-react';
 import { DailyChecklist, MealEntry, MealType } from '../types/core';
 import { formatHHMM12h, toDateKey } from '../utils/date';
 
+export type CareField =
+  | 'bath'
+  | 'skincareAm'
+  | 'skincarePm'
+  | 'makeBed'
+  | 'openWindows'
+  | 'cleanRoom';
+
 interface MealsPageProps {
   meals: MealEntry[];
   checklist: DailyChecklist;
+  calorieGoal?: number;
+  proteinGoalGrams?: number;
   onAddMeal: (meal: Omit<MealEntry, 'id'>) => void;
   onDeleteMeal: (id: string) => void;
-  onToggleCare: (field: 'bath' | 'skincareAm' | 'skincarePm') => void;
+  onToggleCare: (field: CareField) => void;
+}
+
+interface NutritionScanResult {
+  dishName: string;
+  calories: number;
+  proteinGrams: number;
+  carbsGrams: number;
+  fatGrams: number;
+  summary: string;
+  coachTip: string;
 }
 
 const MEAL_TYPES: MealType[] = ['Breakfast', 'Lunch', 'Dinner', 'Snack'];
 
+const MEAL_PRESETS: Array<{
+  label: string;
+  type: MealType;
+  description: string;
+  calories: number;
+  proteinGrams: number;
+  carbsGrams: number;
+  fatGrams: number;
+}> = [
+  {
+    label: 'Oats & Whey (34g P)',
+    type: 'Breakfast',
+    description: 'Rolled oats, banana & 1 scoop whey shake',
+    calories: 460,
+    proteinGrams: 34,
+    carbsGrams: 58,
+    fatGrams: 9,
+  },
+  {
+    label: '4 Eggs & Toast (28g P)',
+    type: 'Breakfast',
+    description: '4 boiled eggs & wholegrain toast',
+    calories: 420,
+    proteinGrams: 28,
+    carbsGrams: 28,
+    fatGrams: 21,
+  },
+  {
+    label: 'Chicken & Rice (46g P)',
+    type: 'Lunch',
+    description: 'Grilled chicken breast, rice & greens',
+    calories: 620,
+    proteinGrams: 46,
+    carbsGrams: 66,
+    fatGrams: 14,
+  },
+  {
+    label: 'Greek Yogurt Bowl (24g P)',
+    type: 'Snack',
+    description: 'Greek yogurt with almonds & honey',
+    calories: 290,
+    proteinGrams: 24,
+    carbsGrams: 22,
+    fatGrams: 11,
+  },
+];
+
+async function resizeImageToJpegBase64(
+  file: File,
+  maxDim = 1024
+): Promise<{ base64: string; previewUrl: string; mimeType: string }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read selected image.'));
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      const img = new Image();
+      img.onerror = () => reject(new Error('Unsupported or corrupted food image.'));
+      img.onload = () => {
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          const base64 = dataUrl.split(',')[1] || '';
+          resolve({ base64, previewUrl: dataUrl, mimeType: file.type || 'image/jpeg' });
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const compressedUrl = canvas.toDataURL('image/jpeg', 0.84);
+        const base64 = compressedUrl.split(',')[1] || '';
+        resolve({ base64, previewUrl: compressedUrl, mimeType: 'image/jpeg' });
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export const MealsPage: React.FC<MealsPageProps> = ({
   meals,
   checklist,
+  calorieGoal = 2200,
+  proteinGoalGrams = 140,
   onAddMeal,
   onDeleteMeal,
   onToggleCare,
@@ -41,13 +151,117 @@ export const MealsPage: React.FC<MealsPageProps> = ({
   });
   const [description, setDescription] = useState('');
   const [calories, setCalories] = useState('');
+  const [proteinGrams, setProteinGrams] = useState('');
+  const [carbsGrams, setCarbsGrams] = useState('');
+  const [fatGrams, setFatGrams] = useState('');
+
+  // AI Photo Calorie & Protein Scanner state
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
+  const [scanPreview, setScanPreview] = useState('');
+  const [scanNote, setScanNote] = useState('');
+  const [scanning, setScanning] = useState(false);
+  const [scanError, setScanError] = useState('');
+  const [scanResult, setScanResult] = useState<NutritionScanResult | null>(null);
+  const [lastImagePayload, setLastImagePayload] = useState<{
+    base64: string;
+    mimeType: string;
+  } | null>(null);
 
   const todayMeals = useMemo(
     () => meals.filter((m) => m.date === today),
     [meals, today]
   );
 
-  const totalCalories = todayMeals.reduce((acc, m) => acc + (m.calories || 0), 0);
+  const totals = useMemo(() => {
+    return todayMeals.reduce(
+      (acc, m) => ({
+        calories: acc.calories + (m.calories || 0),
+        protein: acc.protein + (m.proteinGrams || 0),
+        carbs: acc.carbs + (m.carbsGrams || 0),
+        fat: acc.fat + (m.fatGrams || 0),
+      }),
+      { calories: 0, protein: 0, carbs: 0, fat: 0 }
+    );
+  }, [todayMeals]);
+
+  const calPct = Math.min(100, Math.round((totals.calories / Math.max(1, calorieGoal)) * 100));
+  const proteinPct = Math.min(
+    100,
+    Math.round((totals.protein / Math.max(1, proteinGoalGrams)) * 100)
+  );
+
+  const runPhotoAnalysis = async (base64: string, mimeType: string) => {
+    setScanning(true);
+    setScanError('');
+    try {
+      const res = await fetch('/api/nutrition/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64: base64,
+          mimeType,
+          mealType: type,
+          note: scanNote.trim(),
+        }),
+      });
+      const json = (await res.json()) as NutritionScanResult & { error?: string };
+      if (!res.ok) {
+        throw new Error(json.error || 'Could not analyze meal photo.');
+      }
+      setScanResult({
+        dishName: json.dishName || 'Analyzed Meal',
+        calories: Number(json.calories) || 0,
+        proteinGrams: Number(json.proteinGrams) || 0,
+        carbsGrams: Number(json.carbsGrams) || 0,
+        fatGrams: Number(json.fatGrams) || 0,
+        summary: json.summary || '',
+        coachTip: json.coachTip || '',
+      });
+    } catch (err) {
+      setScanError(err instanceof Error ? err.message : 'Photo scan failed.');
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const handlePhotoSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setScanError('');
+    setScanResult(null);
+    try {
+      const { base64, previewUrl, mimeType } = await resizeImageToJpegBase64(file);
+      setScanPreview(previewUrl);
+      setLastImagePayload({ base64, mimeType });
+      await runPhotoAnalysis(base64, mimeType);
+    } catch (err) {
+      setScanError(err instanceof Error ? err.message : 'Could not process image.');
+    }
+  };
+
+  const saveScannedMeal = () => {
+    if (!scanResult) return;
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    onAddMeal({
+      date: today,
+      type,
+      description: scanResult.dishName.trim() || 'Scanned meal',
+      calories: Math.max(0, Math.round(scanResult.calories)),
+      proteinGrams: Math.max(0, Math.round(scanResult.proteinGrams)),
+      carbsGrams: Math.max(0, Math.round(scanResult.carbsGrams)),
+      fatGrams: Math.max(0, Math.round(scanResult.fatGrams)),
+      aiSummary: scanResult.summary || undefined,
+      time: `${hh}:${mm}`,
+    });
+    setScanPreview('');
+    setScanResult(null);
+    setLastImagePayload(null);
+    setScanNote('');
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -56,29 +270,59 @@ export const MealsPage: React.FC<MealsPageProps> = ({
     const now = new Date();
     const hh = String(now.getHours()).padStart(2, '0');
     const mm = String(now.getMinutes()).padStart(2, '0');
-    const calNum = Number(calories);
+    const parseOpt = (val: string) => {
+      const n = Number(val);
+      return !Number.isNaN(n) && n > 0 ? Math.round(n) : undefined;
+    };
     onAddMeal({
       date: today,
       type,
       description: clean,
-      calories: !Number.isNaN(calNum) && calNum > 0 ? Math.round(calNum) : undefined,
+      calories: parseOpt(calories),
+      proteinGrams: parseOpt(proteinGrams),
+      carbsGrams: parseOpt(carbsGrams),
+      fatGrams: parseOpt(fatGrams),
       time: `${hh}:${mm}`,
     });
     setDescription('');
     setCalories('');
+    setProteinGrams('');
+    setCarbsGrams('');
+    setFatGrams('');
   };
 
   const careItems: Array<{
-    key: 'bath' | 'skincareAm' | 'skincarePm';
+    key: CareField;
     title: string;
     subtitle: string;
     timeHint: string;
     icon: React.ReactNode;
   }> = [
     {
+      key: 'makeBed',
+      title: 'Make Bed Tight',
+      subtitle: 'First morning win — tuck sheets & set pillows',
+      timeHint: '6:05 AM',
+      icon: <BedDouble className="w-4 h-4 text-emerald-500" />,
+    },
+    {
+      key: 'openWindows',
+      title: 'Open Windows',
+      subtitle: 'Let morning sunlight & fresh air clear the room',
+      timeHint: '6:20 AM',
+      icon: <Wind className="w-4 h-4 text-cyan-500" />,
+    },
+    {
+      key: 'cleanRoom',
+      title: 'Clean Room & Desk',
+      subtitle: 'Clear desk clutter, clothes off floor before sleep',
+      timeHint: '7:30 PM',
+      icon: <Sparkles className="w-4 h-4 text-teal-500" />,
+    },
+    {
       key: 'bath',
       title: 'Shower / Bath',
-      subtitle: 'Fresh cold or clean morning shower to wake the body',
+      subtitle: 'Fresh cold or clean shower to wake the body',
       timeHint: '6:30 AM',
       icon: <Droplets className="w-4 h-4 text-sky-500" />,
     },
@@ -92,12 +336,13 @@ export const MealsPage: React.FC<MealsPageProps> = ({
     {
       key: 'skincarePm',
       title: 'Night Skincare',
-      subtitle: 'Cleanse off sweat/dirt & hydrate before bed',
+      subtitle: 'Cleanse off sweat & hydrate before bed prep',
       timeHint: '10:00 PM',
       icon: <Moon className="w-4 h-4 text-indigo-400" />,
     },
   ];
 
+  const careDoneCount = careItems.filter((item) => Boolean(checklist[item.key])).length;
   const eatenSet = new Set(todayMeals.map((m) => m.type));
 
   return (
@@ -105,24 +350,261 @@ export const MealsPage: React.FC<MealsPageProps> = ({
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-widest text-teal-600 dark:text-teal-400">
-            Nutrition & Care
+          <p className="text-xs font-mono text-teal-600 dark:text-teal-400">
+            Nutrition, Protein & Room Care
           </p>
-          <h1 className="text-3xl font-bold tracking-tight text-slate-900 dark:text-white mt-1">
-            Meals & Daily Care
+          <h1 className="mt-1 text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white">
+            Meals, Macros & Care
           </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Track breakfast, lunch, dinner, bath & skincare in one focused hub.
+          <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
+            Snap any meal photo for instant AI calorie & protein breakdown, plus room & hygiene habits.
           </p>
         </div>
-        <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 shadow-xs">
-          <Flame className="w-4 h-4 text-amber-500" />
-          <span className="text-sm font-semibold text-slate-900 dark:text-white tabular-nums">
-            {totalCalories} kcal
-          </span>
-          <span className="text-xs text-slate-400">logged today</span>
+        <div className="inline-flex items-center gap-3 px-4 py-2.5 rounded-2xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 shadow-xs self-start">
+          <div className="flex items-center gap-1.5">
+            <Flame className="w-4 h-4 text-amber-500" />
+            <span className="text-sm font-semibold text-slate-900 dark:text-white tabular-nums">
+              {totals.calories} kcal
+            </span>
+          </div>
+          <span className="text-slate-300 dark:text-slate-700">|</span>
+          <div className="flex items-center gap-1.5">
+            <Zap className="w-4 h-4 text-teal-500" />
+            <span className="text-sm font-semibold text-teal-700 dark:text-teal-300 tabular-nums">
+              {totals.protein}g protein
+            </span>
+          </div>
         </div>
       </div>
+
+      {/* Daily Calories & Protein Dashboard */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 space-y-2.5">
+          <div className="flex items-baseline justify-between">
+            <span className="text-xs font-mono uppercase tracking-wider text-amber-600 dark:text-amber-400">
+              Daily Calories
+            </span>
+            <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+              {totals.calories} / {calorieGoal} kcal ({calPct}%)
+            </span>
+          </div>
+          <div className="h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-amber-500 to-orange-500 transition-all duration-500"
+              style={{ width: `${calPct}%` }}
+            />
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            Carbs: <strong className="text-slate-800 dark:text-slate-200">{totals.carbs}g</strong> ·
+            Fat: <strong className="text-slate-800 dark:text-slate-200">{totals.fat}g</strong>
+          </p>
+        </div>
+
+        <div className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 space-y-2.5">
+          <div className="flex items-baseline justify-between">
+            <span className="text-xs font-mono uppercase tracking-wider text-teal-600 dark:text-teal-400">
+              Daily Protein Target
+            </span>
+            <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+              {totals.protein}g / {proteinGoalGrams}g ({proteinPct}%)
+            </span>
+          </div>
+          <div className="h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-teal-500 to-emerald-500 transition-all duration-500"
+              style={{ width: `${proteinPct}%` }}
+            />
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            {totals.protein >= proteinGoalGrams
+              ? 'Protein goal crushed today.'
+              : `${proteinGoalGrams - totals.protein}g protein remaining to hit target.`}
+          </p>
+        </div>
+      </div>
+
+      {/* AI Photo Calorie & Protein Scanner */}
+      <section className="bg-white dark:bg-[#121820] border border-teal-500/35 rounded-3xl p-5 sm:p-6 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                AI Photo Calorie & Protein Counter
+              </h2>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Snap a plate photo or choose from gallery — Gemini calculates calories, protein, carbs & fat.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={handlePhotoSelected}
+              className="hidden"
+            />
+            <input
+              ref={galleryInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handlePhotoSelected}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={scanning}
+              onClick={() => cameraInputRef.current?.click()}
+              className="h-11 px-4 rounded-2xl bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-2 transition"
+            >
+              <Camera className="w-4 h-4" />
+              Snap Food
+            </button>
+            <button
+              type="button"
+              disabled={scanning}
+              onClick={() => galleryInputRef.current?.click()}
+              className="h-11 px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-60 text-slate-800 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-2 transition"
+            >
+              <ImagePlus className="w-4 h-4" />
+              Pick Photo
+            </button>
+          </div>
+        </div>
+
+        <input
+          type="text"
+          value={scanNote}
+          onChange={(e) => setScanNote(e.target.value)}
+          placeholder="Optional note before scanning (e.g. '2 scoops whey in milk', 'double chicken')"
+          className="w-full px-4 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500"
+        />
+
+        {scanError && (
+          <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300">
+            {scanError}
+          </div>
+        )}
+
+        {(scanPreview || scanning) && (
+          <div className="grid grid-cols-1 md:grid-cols-[200px_1fr] gap-4 items-start pt-1">
+            {scanPreview && (
+              <div className="relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 aspect-square bg-slate-100 dark:bg-slate-900">
+                <img
+                  src={scanPreview}
+                  alt="Meal preview"
+                  className="w-full h-full object-cover"
+                />
+                {scanning && (
+                  <div className="absolute inset-0 bg-slate-950/60 backdrop-blur-[2px] flex flex-col items-center justify-center text-white gap-2">
+                    <Loader2 className="w-6 h-6 animate-spin text-teal-400" />
+                    <span className="text-xs font-mono">Calculating macros...</span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {scanResult && !scanning && (
+              <div className="space-y-3 bg-slate-50 dark:bg-[#0D131B] border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <input
+                    type="text"
+                    value={scanResult.dishName}
+                    onChange={(e) =>
+                      setScanResult({ ...scanResult, dishName: e.target.value })
+                    }
+                    className="flex-1 min-w-[180px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-900 dark:text-white"
+                  />
+                  {lastImagePayload && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        runPhotoAnalysis(lastImagePayload.base64, lastImagePayload.mimeType)
+                      }
+                      className="text-xs font-mono text-teal-600 dark:text-teal-400 hover:underline"
+                    >
+                      Re-scan
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {(
+                    [
+                      ['Calories (kcal)', 'calories'],
+                      ['Protein (g)', 'proteinGrams'],
+                      ['Carbs (g)', 'carbsGrams'],
+                      ['Fat (g)', 'fatGrams'],
+                    ] as const
+                  ).map(([label, field]) => (
+                    <label
+                      key={field}
+                      className="p-2.5 rounded-xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 block"
+                    >
+                      <span className="block text-[10px] font-mono text-slate-400">
+                        {label}
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={scanResult[field]}
+                        onChange={(e) =>
+                          setScanResult({
+                            ...scanResult,
+                            [field]: Math.max(0, Number(e.target.value) || 0),
+                          })
+                        }
+                        className="mt-0.5 w-full bg-transparent text-base font-bold font-mono tabular-nums text-slate-900 dark:text-white focus:outline-none"
+                      />
+                    </label>
+                  ))}
+                </div>
+
+                {scanResult.summary && (
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {scanResult.summary}
+                  </p>
+                )}
+                {scanResult.coachTip && (
+                  <p className="text-xs font-medium text-teal-700 dark:text-teal-300 bg-teal-500/10 rounded-xl px-3 py-2">
+                    Coach: {scanResult.coachTip}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="flex flex-wrap gap-1.5">
+                    {MEAL_TYPES.map((mt) => (
+                      <button
+                        key={mt}
+                        type="button"
+                        onClick={() => setType(mt)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold ${
+                          type === mt
+                            ? 'bg-slate-900 dark:bg-teal-500 text-white dark:text-slate-950'
+                            : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {mt}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={saveScannedMeal}
+                    className="h-10 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Save {type}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
 
       {/* Meal Slot Overview */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -155,21 +637,31 @@ export const MealsPage: React.FC<MealsPageProps> = ({
         })}
       </div>
 
-      {/* Daily Hygiene & Skincare */}
-      <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 shadow-xs">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Shower & Skincare Routine
-            </h2>
+      {/* Room Environment & Personal Care */}
+      <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 shadow-xs space-y-4">
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Room, Bed & Hygiene Routine
+              </h2>
+            </div>
+            <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+              {careDoneCount}/{careItems.length} done
+            </span>
           </div>
-          <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
-            {[checklist.bath, checklist.skincareAm, checklist.skincarePm].filter(Boolean).length}/3 done
-          </span>
+          <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-teal-500 transition-all duration-300"
+              style={{
+                width: `${Math.round((careDoneCount / careItems.length) * 100)}%`,
+              }}
+            />
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {careItems.map((item) => {
             const checked = Boolean(checklist[item.key]);
             return (
@@ -216,7 +708,7 @@ export const MealsPage: React.FC<MealsPageProps> = ({
         <div className="flex items-center gap-2">
           <Utensils className="w-4 h-4 text-teal-600 dark:text-teal-400" />
           <h2 className="text-base font-bold text-slate-900 dark:text-white">
-            Log {type}
+            Manual Log · {type}
           </h2>
         </div>
 
@@ -237,25 +729,62 @@ export const MealsPage: React.FC<MealsPageProps> = ({
           ))}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-[1fr_140px_auto] gap-3">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="text-slate-400 mr-1">Quick fill:</span>
+          {MEAL_PRESETS.map((preset) => (
+            <button
+              key={preset.label}
+              type="button"
+              onClick={() => {
+                setType(preset.type);
+                setDescription(preset.description);
+                setCalories(String(preset.calories));
+                setProteinGrams(String(preset.proteinGrams));
+                setCarbsGrams(String(preset.carbsGrams));
+                setFatGrams(String(preset.fatGrams));
+              }}
+              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-teal-500/60 transition-colors"
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
           <input
             type="text"
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="e.g. Grilled chicken, rice & veggies"
-            className="px-4 py-3 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500"
+            className="sm:col-span-5 px-4 py-3 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500"
           />
           <input
             type="number"
             min={0}
             value={calories}
             onChange={(e) => setCalories(e.target.value)}
-            placeholder="kcal (opt)"
-            className="px-4 py-3 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500 tabular-nums"
+            placeholder="kcal"
+            className="sm:col-span-2 px-3 py-3 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500 tabular-nums"
+          />
+          <input
+            type="number"
+            min={0}
+            value={proteinGrams}
+            onChange={(e) => setProteinGrams(e.target.value)}
+            placeholder="Protein g"
+            className="sm:col-span-2 px-3 py-3 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500 tabular-nums"
+          />
+          <input
+            type="number"
+            min={0}
+            value={carbsGrams}
+            onChange={(e) => setCarbsGrams(e.target.value)}
+            placeholder="Carbs g"
+            className="sm:col-span-1 px-2.5 py-3 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-500 tabular-nums"
           />
           <button
             type="submit"
-            className="px-5 py-3 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors"
+            className="sm:col-span-2 px-4 py-3 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white font-semibold text-sm inline-flex items-center justify-center gap-1.5 transition-colors"
           >
             <Plus className="w-4 h-4" />
             Save
@@ -270,7 +799,7 @@ export const MealsPage: React.FC<MealsPageProps> = ({
         </h2>
         {todayMeals.length === 0 ? (
           <div className="p-8 text-center rounded-3xl bg-white dark:bg-[#121820] border border-dashed border-slate-200 dark:border-slate-800 text-sm text-slate-400">
-            No meals logged yet today. Add your breakfast, lunch, or dinner above.
+            No meals logged yet today. Snap a photo or add your meal above.
           </div>
         ) : (
           <div className="space-y-2.5">
@@ -280,7 +809,7 @@ export const MealsPage: React.FC<MealsPageProps> = ({
                 className="flex items-center justify-between gap-3 p-4 rounded-2xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800"
               >
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-bold uppercase tracking-wider text-teal-600 dark:text-teal-400">
                       {meal.type}
                     </span>
@@ -288,14 +817,34 @@ export const MealsPage: React.FC<MealsPageProps> = ({
                       {formatHHMM12h(meal.time)}
                     </span>
                     {meal.calories ? (
-                      <span className="text-xs font-mono text-amber-600 dark:text-amber-400">
+                      <span className="text-xs font-mono text-amber-600 dark:text-amber-400 tabular-nums">
                         · {meal.calories} kcal
+                      </span>
+                    ) : null}
+                    {meal.proteinGrams ? (
+                      <span className="text-xs font-mono text-teal-600 dark:text-teal-400 tabular-nums">
+                        · {meal.proteinGrams}g P
+                      </span>
+                    ) : null}
+                    {meal.carbsGrams ? (
+                      <span className="text-xs font-mono text-slate-400 tabular-nums">
+                        · {meal.carbsGrams}g C
+                      </span>
+                    ) : null}
+                    {meal.fatGrams ? (
+                      <span className="text-xs font-mono text-slate-400 tabular-nums">
+                        · {meal.fatGrams}g F
                       </span>
                     ) : null}
                   </div>
                   <p className="text-sm font-medium text-slate-900 dark:text-white mt-0.5 truncate">
                     {meal.description}
                   </p>
+                  {meal.aiSummary && (
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
+                      {meal.aiSummary}
+                    </p>
+                  )}
                 </div>
                 <button
                   type="button"

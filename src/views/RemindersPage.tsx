@@ -30,6 +30,7 @@ interface RemindersPageProps {
 const CATEGORIES: Array<'All' | ReminderCategory> = [
   'All',
   'Wake',
+  'Room',
   'Water',
   'Breathing',
   'Gym',
@@ -50,13 +51,16 @@ const QUICK_PRESETS: Array<{
   strict?: boolean;
   speakAI?: boolean;
 }> = [
+  { title: 'Make bed tight (first win)', category: 'Room', time: '06:05', intervalMinutes: 0, strict: true, speakAI: true },
+  { title: 'Open windows for fresh air', category: 'Room', time: '06:20', intervalMinutes: 0, strict: true },
+  { title: 'Morning shower & skincare', category: 'Care', time: '06:30', intervalMinutes: 0, strict: true },
   { title: 'Breakfast — protein & water', category: 'Meal', time: '08:00', intervalMinutes: 0, strict: true, speakAI: true },
-  { title: 'Morning shower & skincare', category: 'Care', time: '06:45', intervalMinutes: 0 },
   { title: 'Drink 250ml water', category: 'Water', time: '09:00', intervalMinutes: 60, strict: true },
   { title: 'Box breathing (2 min)', category: 'Breathing', time: '11:30', intervalMinutes: 120, strict: true },
-  { title: 'Lunchtime — no phone', category: 'Meal', time: '13:00', intervalMinutes: 0, strict: true, speakAI: true },
-  { title: 'Evening gym workout', category: 'Gym', time: '18:00', intervalMinutes: 0, strict: true, speakAI: true },
-  { title: 'Night skincare routine', category: 'Care', time: '22:00', intervalMinutes: 0 },
+  { title: 'Screen break — eyes off phone', category: 'Posture', time: '14:00', intervalMinutes: 90, strict: true, speakAI: true },
+  { title: 'Evening workout session', category: 'Gym', time: '18:00', intervalMinutes: 0, strict: true, speakAI: true },
+  { title: 'Clean room & reset desk', category: 'Room', time: '19:30', intervalMinutes: 0, strict: true, speakAI: true },
+  { title: 'Night bed stretch & prep', category: 'Room', time: '22:15', intervalMinutes: 0, strict: true, speakAI: true },
   { title: 'Lights dim & sleep', category: 'Sleep', time: '22:30', intervalMinutes: 0, strict: true, speakAI: true },
 ];
 

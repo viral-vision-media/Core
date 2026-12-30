@@ -41,6 +41,15 @@ function loadInitialData(): CoreData {
       settings: {
         ...fallback.settings,
         ...parsed.settings,
+        calorieGoal: parsed.settings.calorieGoal ?? 2200,
+        proteinGoalGrams: parsed.settings.proteinGoalGrams ?? 130,
+        screenTimeLimitHours: parsed.settings.screenTimeLimitHours ?? 3.5,
+        screenTimeAlertEnabled: parsed.settings.screenTimeAlertEnabled ?? true,
+        talkativeCoach: parsed.settings.talkativeCoach ?? true,
+        ttsEngine: parsed.settings.ttsEngine || 'local',
+        localVoiceURI: parsed.settings.localVoiceURI || '',
+        localVoiceRate: parsed.settings.localVoiceRate ?? 0.98,
+        localVoicePitch: parsed.settings.localVoicePitch ?? 0.9,
         voiceName: safeVoice,
         modules: {
           ...fallback.settings.modules,
@@ -440,7 +449,11 @@ export function useCoreStore() {
   }, []);
 
   const toggleCareCheck = useCallback(
-    (dateKey: string, field: 'bath' | 'skincareAm' | 'skincarePm', value?: boolean) => {
+    (
+      dateKey: string,
+      field: 'bath' | 'skincareAm' | 'skincarePm' | 'makeBed' | 'openWindows' | 'cleanRoom',
+      value?: boolean
+    ) => {
       setData((prev) => {
         const current = prev.dailyLogs[dateKey] || emptyDailyMetrics();
         const prevChecklist = current.dailyChecklist || {};
@@ -462,6 +475,23 @@ export function useCoreStore() {
     },
     []
   );
+
+  const addScreenTimeMinutes = useCallback((dateKey: string, minutes: number) => {
+    setData((prev) => {
+      const current = prev.dailyLogs[dateKey] || emptyDailyMetrics();
+      const nextHours = Math.round((current.screenTimeHours + minutes / 60) * 100) / 100;
+      return {
+        ...prev,
+        dailyLogs: {
+          ...prev.dailyLogs,
+          [dateKey]: {
+            ...current,
+            screenTimeHours: Math.max(0, nextHours),
+          },
+        },
+      };
+    });
+  }, []);
 
   // Backup / Reset
   const exportData = useCallback(() => {
@@ -624,6 +654,7 @@ export function useCoreStore() {
     addMeal,
     deleteMeal,
     toggleCareCheck,
+    addScreenTimeMinutes,
     exportData,
     importData,
     resetToEmpty,

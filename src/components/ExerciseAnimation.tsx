@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Columns2, PlayCircle } from 'lucide-react';
+import { Columns2, Dumbbell, PlayCircle } from 'lucide-react';
 import { TrainingDiscipline } from '../types/core';
 
 export type ExerciseCategory = TrainingDiscipline;
@@ -17,6 +17,14 @@ export type ExerciseId =
   | 'crunches'
   | 'climbers'
   | 'high_knees'
+  | 'incline_pushups'
+  | 'decline_pushups'
+  | 'wall_sit'
+  | 'split_squats'
+  | 'bed_bridge'
+  | 'bed_knee_chest'
+  | 'bed_happy_release'
+  | 'bed_chest_open'
   | 'happy_baby'
   | 'fish_pose'
   | 'cobra'
@@ -29,7 +37,7 @@ export interface ExerciseSpec {
   id: ExerciseId;
   name: string;
   category: ExerciseCategory;
-  subGroup: 'Cardio' | 'Upper' | 'Lower' | 'Core' | 'Yoga' | 'Stretch' | 'Mind';
+  subGroup: 'Cardio' | 'Upper' | 'Lower' | 'Core' | 'Bed' | 'Yoga' | 'Stretch' | 'Mind';
   muscle: string;
   difficulty: 'Beginner' | 'Intermediate' | 'All levels';
   defaultSets: number;
@@ -45,7 +53,7 @@ export interface ExerciseSpec {
 }
 
 export const EXERCISES: ExerciseSpec[] = [
-  // ---- CALISTHENICS (Strength, Cardio, Core) ----
+  // ---- CALISTHENICS ----
   {
     id: 'pushups',
     name: 'Push-Ups',
@@ -311,6 +319,186 @@ export const EXERCISES: ExerciseSpec[] = [
     ],
   },
 
+  // ---- HOME & WALL ----
+  {
+    id: 'incline_pushups',
+    name: 'Incline Push-Ups',
+    category: 'Home & Wall',
+    subGroup: 'Upper',
+    muscle: 'Lower Chest · Triceps · Front Delts',
+    difficulty: 'Beginner',
+    defaultSets: 3,
+    defaultReps: 16,
+    unit: 'reps',
+    tempoLabel: '2s lower · Explosive push',
+    cycleMs: 2100,
+    caloriesPerSet: 10,
+    image: '/src/assets/images/core_brand_incline_pushup_men_1798651088779.jpg',
+    phaseALabel: 'Top · Hands on Bench/Bed Edge',
+    phaseBLabel: 'Bottom · Chest Near Edge',
+    cues: [
+      'Place hands shoulder-width on a sturdy chair, desk, or bed frame.',
+      'Keep ankles, hips, and shoulders in one rigid diagonal line.',
+      'Lower lower-chest smoothly to the edge, then press tall.',
+    ],
+  },
+  {
+    id: 'decline_pushups',
+    name: 'Decline Push-Ups',
+    category: 'Home & Wall',
+    subGroup: 'Upper',
+    muscle: 'Upper Chest · Shoulders · Core',
+    difficulty: 'Intermediate',
+    defaultSets: 3,
+    defaultReps: 12,
+    unit: 'reps',
+    tempoLabel: '2s controlled drop · Strong drive',
+    cycleMs: 2300,
+    caloriesPerSet: 14,
+    image: '/src/assets/images/core_brand_decline_pushup_men_1798651088624.jpg',
+    phaseALabel: 'Start · Feet Elevated on Bench',
+    phaseBLabel: 'Peak · Upper Chest Dip',
+    cues: [
+      'Elevate toes securely on your bed edge or chair.',
+      'Lock abs tight so your lower back never sags under load.',
+      'Lower forehead slightly ahead of hands, then press away hard.',
+    ],
+  },
+  {
+    id: 'wall_sit',
+    name: '90° Wall Sit',
+    category: 'Home & Wall',
+    subGroup: 'Lower',
+    muscle: 'Quads · Glutes · Mental Grit',
+    difficulty: 'All levels',
+    defaultSets: 3,
+    defaultReps: 45,
+    unit: 'sec',
+    tempoLabel: 'Isometric 90° lock hold',
+    cycleMs: 2800,
+    caloriesPerSet: 12,
+    image: '/src/assets/images/core_brand_wall_sit_men_1798651087674.jpg',
+    phaseALabel: 'Slide · Back Flat on Wall',
+    phaseBLabel: 'Hold · Thighs Parallel',
+    cues: [
+      'Press shoulders and lower back flush against the wall.',
+      'Sink until thighs are parallel to the floor and knees stack over ankles.',
+      'Keep hands off your thighs — control your breath through the burn.',
+    ],
+  },
+  {
+    id: 'split_squats',
+    name: 'Bulgarian Split Squats',
+    category: 'Home & Wall',
+    subGroup: 'Lower',
+    muscle: 'Quads · Glutes · Single-Leg Power',
+    difficulty: 'Intermediate',
+    defaultSets: 3,
+    defaultReps: 12,
+    unit: 'reps',
+    tempoLabel: '2s slow drop · 1s drive',
+    cycleMs: 2300,
+    caloriesPerSet: 15,
+    image: '/src/assets/images/core_brand_split_squat_men_1798651090500.jpg',
+    phaseALabel: 'Setup · Rear Foot Elevated',
+    phaseBLabel: 'Depth · Back Knee Low',
+    cues: [
+      'Rest your rear laces lightly on a bed edge or sturdy chair.',
+      'Keep 85% of weight on your planted front heel.',
+      'Drop straight down until front thigh hits parallel, then drive tall.',
+    ],
+  },
+
+  // ---- BED WORKOUT (Morning Wake-Up & Night Wind-Down Right on Mattress) ----
+  {
+    id: 'bed_bridge',
+    name: 'Bed Supine Glute Bridge',
+    category: 'Bed Workout',
+    subGroup: 'Bed',
+    muscle: 'Glutes · Lower Back · Morning Ignition',
+    difficulty: 'Beginner',
+    defaultSets: 2,
+    defaultReps: 15,
+    unit: 'reps',
+    tempoLabel: '1s lift · 2s pause · 2s melt',
+    cycleMs: 2400,
+    caloriesPerSet: 7,
+    image: '/src/assets/images/core_brand_bed_bridge_men_1798651089777.jpg',
+    phaseALabel: 'Mattress · Neutral Rest',
+    phaseBLabel: 'Lift · Hips Elevated & Squeeze',
+    cues: [
+      'Lie flat on your bed without thick pillows under neck.',
+      'Press heels into mattress and lift hips smoothly to a straight line.',
+      'Ideal first movement after waking up to activate spine & glutes.',
+    ],
+  },
+  {
+    id: 'bed_knee_chest',
+    name: 'Bed Knee-to-Chest Decompression',
+    category: 'Bed Workout',
+    subGroup: 'Bed',
+    muscle: 'Lower Spine · Hips · Sleep Prep',
+    difficulty: 'Beginner',
+    defaultSets: 2,
+    defaultReps: 40,
+    unit: 'sec',
+    tempoLabel: 'Slow exhale hug hold',
+    cycleMs: 3000,
+    caloriesPerSet: 4,
+    image: '/src/assets/images/core_brand_bed_knees_men_1798651089245.jpg',
+    phaseALabel: 'Extended · Unwind Hips',
+    phaseBLabel: 'Hug · Knees Drawn Softly',
+    cues: [
+      'Draw both knees gently toward chest while tailbone rests heavy.',
+      'Rock softly side to side to decompress tight lower vertebrae.',
+      'Slow 6-second exhales signal deep sleep onset.',
+    ],
+  },
+  {
+    id: 'bed_happy_release',
+    name: 'Bed Hip & Back Night Release',
+    category: 'Bed Workout',
+    subGroup: 'Bed',
+    muscle: 'Hips · Lumbar · Parasympathetic Calm',
+    difficulty: 'Beginner',
+    defaultSets: 2,
+    defaultReps: 45,
+    unit: 'sec',
+    tempoLabel: 'Slow deep belly breaths',
+    cycleMs: 3200,
+    caloriesPerSet: 4,
+    image: '/src/assets/images/yoga_happy_baby_men_1798646621619.jpg',
+    phaseALabel: 'Rest · Tailbone Heavy',
+    phaseBLabel: 'Release · Wide Hip Unwind',
+    cues: [
+      'Hold shins or outer feet gently while keeping shoulders flat on mattress.',
+      'Drop belly breath deep toward lower back tension.',
+      'Perfect night release after long hours sitting or standing.',
+    ],
+  },
+  {
+    id: 'bed_chest_open',
+    name: 'Bed Thoracic Chest Opener',
+    category: 'Bed Workout',
+    subGroup: 'Bed',
+    muscle: 'Chest · Ribcage · Night Lung Open',
+    difficulty: 'Beginner',
+    defaultSets: 2,
+    defaultReps: 40,
+    unit: 'sec',
+    tempoLabel: '4s nasal inhale · 6s sigh',
+    cycleMs: 3400,
+    caloriesPerSet: 3,
+    image: '/src/assets/images/yoga_fish_pose_men_1798646621830.jpg',
+    phaseALabel: 'Neutral · Spine Flat',
+    phaseBLabel: 'Expand · Lift Sternum Softly',
+    cues: [
+      'Slide forearms gently beside ribs and lift sternum softly toward ceiling.',
+      'Let throat & jaw relax completely with slow nasal breathing.',
+      'Reverses forward-hunched phone posture right before sleep.',
+    ],
+  },
+
   // ---- YOGA ----
   {
     id: 'vajrasana',
@@ -485,13 +673,15 @@ export const ExerciseAnimation: React.FC<ExerciseAnimationProps> = ({
 }) => {
   const [phase, setPhase] = useState<0 | 1>(0);
   const [viewMode, setViewMode] = useState<'animate' | 'split'>('animate');
+  const [imgFailed, setImgFailed] = useState(false);
 
   const multiplier = speed === 'slow' ? 1.55 : speed === 'fast' ? 0.68 : 1;
   const intervalMs = Math.max(380, Math.round(spec.cycleMs * multiplier * 0.5));
 
   useEffect(() => {
     setPhase(0);
-  }, [spec.id]);
+    setImgFailed(false);
+  }, [spec.id, spec.image]);
 
   useEffect(() => {
     if (paused || viewMode === 'split') return;
@@ -503,11 +693,18 @@ export const ExerciseAnimation: React.FC<ExerciseAnimationProps> = ({
 
   return (
     <div className="space-y-3">
-      {/* Studio Viewport */}
+      {/* Studio Viewport — 100% Real-Human Core-Branded Studio Renders */}
       <div className="relative w-full aspect-[16/10] rounded-3xl overflow-hidden bg-[#0f172a] border border-slate-800 shadow-lg select-none">
-        {viewMode === 'animate' ? (
+        {imgFailed ? (
+          <div className="w-full h-full bg-gradient-to-br from-[#0F172A] via-[#132238] to-[#0B1120] flex flex-col items-center justify-center p-6 text-center gap-2">
+            <Dumbbell className="w-10 h-10 text-teal-400" />
+            <p className="text-sm font-bold text-white">{spec.name}</p>
+            <p className="text-xs font-mono text-teal-300">
+              {phase === 0 ? spec.phaseALabel : spec.phaseBLabel}
+            </p>
+          </div>
+        ) : viewMode === 'animate' ? (
           <>
-            {/* Frame A (Left half of studio split asset) */}
             <div
               className="absolute inset-0 overflow-hidden transition-opacity ease-out"
               style={{
@@ -518,13 +715,14 @@ export const ExerciseAnimation: React.FC<ExerciseAnimationProps> = ({
               <img
                 src={spec.image}
                 alt={`${spec.name} starting position`}
+                referrerPolicy="no-referrer"
+                onError={() => setImgFailed(true)}
                 className="w-[206%] max-w-none h-full object-cover object-left"
                 style={{ transform: 'translateX(-0.5%)' }}
                 draggable={false}
               />
             </div>
 
-            {/* Frame B (Right half of studio split asset, cropped cleanly past center seam) */}
             <div
               className="absolute inset-0 overflow-hidden transition-opacity ease-out"
               style={{
@@ -535,23 +733,23 @@ export const ExerciseAnimation: React.FC<ExerciseAnimationProps> = ({
               <img
                 src={spec.image}
                 alt={`${spec.name} peak position`}
+                referrerPolicy="no-referrer"
+                onError={() => setImgFailed(true)}
                 className="w-[206%] max-w-none h-full object-cover object-left"
                 style={{ transform: 'translateX(-51.8%)' }}
                 draggable={false}
               />
             </div>
 
-            {/* Top Phase Indicator */}
             <div className="absolute top-3.5 left-3.5 right-3.5 flex items-center justify-between pointer-events-none">
               <span className="px-3 py-1 rounded-full bg-slate-950/75 backdrop-blur-md text-[11px] font-mono text-teal-300 border border-teal-500/30">
                 {phase === 0 ? spec.phaseALabel : spec.phaseBLabel}
               </span>
               <span className="px-2.5 py-1 rounded-full bg-slate-950/70 backdrop-blur-md text-[10px] font-mono text-slate-300">
-                {paused ? 'Paused' : `${(intervalMs * 2 / 1000).toFixed(1)}s / rep`}
+                {paused ? 'Paused' : `${((intervalMs * 2) / 1000).toFixed(1)}s / rep`}
               </span>
             </div>
 
-            {/* Bottom Tempo Progress Bar */}
             <div className="absolute bottom-0 left-0 right-0 h-1 bg-slate-800/80">
               <div
                 className="h-full bg-gradient-to-r from-teal-400 to-emerald-400 transition-all"
@@ -568,6 +766,8 @@ export const ExerciseAnimation: React.FC<ExerciseAnimationProps> = ({
             <img
               src={spec.image}
               alt={`${spec.name} start and peak form guide`}
+              referrerPolicy="no-referrer"
+              onError={() => setImgFailed(true)}
               className="w-full h-full object-cover"
               draggable={false}
             />
@@ -613,9 +813,10 @@ export const ExerciseAnimation: React.FC<ExerciseAnimationProps> = ({
         </div>
 
         <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 hidden sm:block">
-          3D studio form · Active muscle highlight
+          Studio form guide · {spec.tempoLabel}
         </p>
       </div>
     </div>
   );
 };
+

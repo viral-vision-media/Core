@@ -11,6 +11,7 @@ export type NavTab =
   | 'habits'
   | 'counters'
   | 'tasks'
+  | 'routines'
   | 'goals'
   | 'water'
   | 'breathing'
@@ -36,12 +37,14 @@ export type ReminderCategory =
   | 'Stoic'
   | 'Meal'
   | 'Care'
+  | 'Room'
   | 'Wake'
   | 'Posture'
   | 'General';
 
 // Male-only grounded coach voices
 export type VoiceName = 'Charon' | 'Fenrir' | 'Puck';
+export type TTSEngine = 'local' | 'hybrid' | 'gemini';
 
 export interface Reminder {
   id: string;
@@ -128,6 +131,10 @@ export interface MealEntry {
   type: MealType;
   description: string;
   calories?: number;
+  proteinGrams?: number;
+  carbsGrams?: number;
+  fatGrams?: number;
+  aiSummary?: string;
   time: string; // HH:MM 24h storage
 }
 
@@ -135,6 +142,9 @@ export interface DailyChecklist {
   bath?: boolean;
   skincareAm?: boolean;
   skincarePm?: boolean;
+  makeBed?: boolean;
+  openWindows?: boolean;
+  cleanRoom?: boolean;
 }
 
 export interface DailyMetrics {
@@ -182,7 +192,13 @@ export interface ModuleToggles {
   journal: boolean;
 }
 
-export type TrainingDiscipline = 'Calisthenics' | 'Yoga' | 'Stretching' | 'Meditation';
+export type TrainingDiscipline =
+  | 'Calisthenics'
+  | 'Home & Wall'
+  | 'Bed Workout'
+  | 'Yoga'
+  | 'Stretching'
+  | 'Meditation';
 
 export interface TrainingSlot {
   id: string;
@@ -199,7 +215,16 @@ export interface UserSettings {
   sleepGoalHours: number;
   focusGoalMinutes: number;
   workoutGoalMinutes: number;
+  calorieGoal?: number;
+  proteinGoalGrams?: number;
+  screenTimeLimitHours?: number;
+  screenTimeAlertEnabled?: boolean;
+  talkativeCoach?: boolean;
   voiceName: VoiceName;
+  ttsEngine?: TTSEngine;
+  localVoiceURI?: string;
+  localVoiceRate?: number;
+  localVoicePitch?: number;
   autoSpeak: boolean;
   soundAlerts: boolean;
   // Discipline, Sleep Schedule & Alarm

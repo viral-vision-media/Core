@@ -32,11 +32,16 @@ export type QuickCommandResult =
   | null;
 
 const EXERCISE_ALIASES: Array<{ patterns: RegExp[]; id: ExerciseSpec['id'] }> = [
+  { id: 'incline_pushups', patterns: [/\bincline\s+push[\s-]?ups?\b/i] },
+  { id: 'decline_pushups', patterns: [/\bdecline\s+push[\s-]?ups?\b/i] },
   { id: 'pushups', patterns: [/\bpush[\s-]?ups?\b/i] },
   { id: 'chinups', patterns: [/\bchin[\s-]?ups?\b/i, /\bpull[\s-]?ups?\b/i] },
+  { id: 'wall_sit', patterns: [/\bwall\s+sit\b/i] },
+  { id: 'split_squats', patterns: [/\bsplit\s+squats?\b/i, /\bbulgarian\b/i] },
   { id: 'squats', patterns: [/\bleg\s+squats?\b/i, /\bsquats?\b/i] },
   { id: 'lunges', patterns: [/\blunges?\b/i] },
   { id: 'dips', patterns: [/\bdips?\b/i] },
+  { id: 'bed_bridge', patterns: [/\bbed\s+(?:glute\s+)?bridges?\b/i] },
   { id: 'bridges', patterns: [/\bbridges?\b/i, /\bglute\s+bridges?\b/i] },
   { id: 'jumping_jacks', patterns: [/\bjumping\s+jacks?\b/i, /\bjacks?\b/i] },
   { id: 'burpees', patterns: [/\bburpees?\b/i] },
@@ -44,6 +49,9 @@ const EXERCISE_ALIASES: Array<{ patterns: RegExp[]; id: ExerciseSpec['id'] }> = 
   { id: 'high_knees', patterns: [/\bhigh\s+knees?\b/i] },
   { id: 'plank', patterns: [/\bplanks?\b/i] },
   { id: 'crunches', patterns: [/\bcrunches?\b/i, /\bsit[\s-]?ups?\b/i] },
+  { id: 'bed_knee_chest', patterns: [/\bknee[\s-]+to[\s-]+chest\b/i] },
+  { id: 'bed_happy_release', patterns: [/\bbed\s+hip\b/i, /\bbed\s+release\b/i] },
+  { id: 'bed_chest_open', patterns: [/\bbed\s+chest\b/i, /\bthoracic\b/i] },
   { id: 'vajrasana', patterns: [/\bvajrasana\b/i, /\bthunderbolt\b/i] },
   { id: 'happy_baby', patterns: [/\bhappy\s+baby\b/i] },
   { id: 'fish_pose', patterns: [/\bfish\s+pose\b/i] },

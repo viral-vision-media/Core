@@ -15,6 +15,7 @@ import {
   Home,
   Mic,
   Moon,
+  Repeat,
   Settings,
   Sun,
   Timer,
@@ -43,9 +44,11 @@ import {
   playBatteryAlertTone,
   playHourlyChime,
   playReminderChime,
-  speakWithGemini,
+  speakCoachSpeech,
   startAlarmSound,
+  stopActiveSpeech,
   stopAlarmSound,
+  unlockAudio,
 } from './utils/audio';
 import {
   emptyDailyMetrics,
@@ -85,6 +88,7 @@ const SIDEBAR_GROUPS: Array<{
       { id: 'habits', label: 'Habits', icon: Flame },
       { id: 'counters', label: 'Counters', icon: Hash },
       { id: 'tasks', label: 'To-Do Tasks', icon: CheckSquare },
+      { id: 'routines', label: 'Routines', icon: Repeat },
       { id: 'goals', label: 'Life Goals', icon: Flag },
     ],
   },
@@ -116,6 +120,7 @@ const VALID_TABS = new Set<NavTab>([
   'habits',
   'counters',
   'tasks',
+  'routines',
   'goals',
   'water',
   'meals',
@@ -153,11 +158,23 @@ export default function App() {
   const lastTrainingSlotRef = useRef('');
   const batteryLastAlertMsRef = useRef(0);
   const batterySilencedRef = useRef(false);
+  const screenTimeLastWarnMsRef = useRef(0);
   const nightWarnedRef = useRef(false);
 
   const navigate = useCallback((tab: NavTab) => {
     setActiveTab(tab);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  // Unlock Web Audio cleanly on first user interaction so alarms & pours play reliably on mobile
+  useEffect(() => {
+    const unlock = () => unlockAudio();
+    window.addEventListener('pointerdown', unlock, { once: true });
+    window.addEventListener('keydown', unlock, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
   }, []);
 
   // Keep a crisp 12-hour app clock ticking
@@ -195,23 +212,22 @@ export default function App() {
     [battery.level, data.dailyLogs, data.habitLogs, data.habits, data.settings.name]
   );
 
-  // Speak any text naturally using Gemini TTS
+  // Speak naturally via configured lightweight local male TTS, Hybrid, or Gemini TTS
   const speakText = useCallback(
     async (text: string) => {
       setSpeakingStoic(true);
       try {
-        const audio = await speakWithGemini(
+        await speakCoachSpeech(
           text,
-          data.settings.voiceName,
-          'Deep, calm, authoritative, grounded male Stoic mentor voice'
+          data.settings,
+          'Deep, calm, authoritative, grounded male Stoic mentor voice',
+          { isCue: true }
         );
-        audio.onended = () => setSpeakingStoic(false);
-        audio.onerror = () => setSpeakingStoic(false);
-      } catch {
+      } finally {
         setSpeakingStoic(false);
       }
     },
-    [data.settings.voiceName]
+    [data.settings]
   );
 
   // Speak live 12-hour time + Stoic / AI discipline briefing
@@ -230,6 +246,11 @@ export default function App() {
     },
     [requestStoicAI, speakText]
   );
+
+  const stopSpeaking = useCallback(() => {
+    stopActiveSpeech();
+    setSpeakingStoic(false);
+  }, []);
 
   const fireReminder = useCallback(
     (rem: Reminder) => {
@@ -349,6 +370,49 @@ export default function App() {
     const repeatId = window.setInterval(alertBattery, 5 * 60 * 1000);
     return () => window.clearInterval(repeatId);
   }, [battery.charging, battery.level, battery.low, data.settings.batteryAlerts, data.settings.name, data.settings.soundAlerts, data.settings.stoicAutoVoice, speakText]);
+
+  // Active Screen-Time Meter & Overuse Discipline Warning
+  useEffect(() => {
+    const limitHours = data.settings.screenTimeLimitHours ?? 3;
+    const alertEnabled = data.settings.screenTimeAlertEnabled ?? true;
+
+    const id = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      const todayKey = toDateKey();
+      store.addScreenTimeMinutes(todayKey, 1);
+
+      const usedHours = (store.data.dailyLogs[todayKey]?.screenTimeHours || 0) + 1 / 60;
+      if (
+        alertEnabled &&
+        usedHours >= limitHours &&
+        Date.now() - screenTimeLastWarnMsRef.current > 30 * 60 * 1000
+      ) {
+        screenTimeLastWarnMsRef.current = Date.now();
+        if (data.settings.soundAlerts) playBatteryAlertTone();
+        setLockAlert({
+          kind: 'screentime',
+          title: `Screen time hit ${usedHours.toFixed(1)}h today`,
+          message: `You crossed your ${limitHours}h daily screen limit. Put the phone down, rest your eyes, stretch, or drink water.`,
+          quote: 'Every hour stolen by your screen is an hour stolen from your real goals.',
+        });
+        if (data.settings.stoicAutoVoice) {
+          speakText(
+            `${data.settings.name}, you have used ${usedHours.toFixed(1)} hours of screen time today. Put the phone down right now and reset.`
+          );
+        }
+      }
+    }, 60 * 1000);
+
+    return () => window.clearInterval(id);
+  }, [
+    data.settings.name,
+    data.settings.screenTimeAlertEnabled,
+    data.settings.screenTimeLimitHours,
+    data.settings.soundAlerts,
+    data.settings.stoicAutoVoice,
+    speakText,
+    store,
+  ]);
 
   // Live scheduler: Morning Alarm + Hourly Time Chime + Reminders
   useEffect(() => {
@@ -557,10 +621,16 @@ export default function App() {
             labels.push(`Workout: +${minutes}m`);
             break;
           }
+          case 'log_screen_time': {
+            const hours = Math.max(0, Math.min(24, Number(a.hours) || 0));
+            store.updateDailyMetrics(today, { screenTimeHours: hours });
+            labels.push(`Screen time: ${hours}h`);
+            break;
+          }
           case 'add_reminder': {
             const title = String(a.title || '').trim();
             if (title) {
-              const allowed = ['Water', 'Breathing', 'Gym', 'Focus', 'Sleep', 'Stoic', 'Meal', 'Care', 'Wake', 'Posture', 'General'];
+              const allowed = ['Water', 'Breathing', 'Gym', 'Focus', 'Sleep', 'Stoic', 'Meal', 'Care', 'Room', 'Wake', 'Posture', 'General'];
               const cat = (allowed.includes(String(a.category)) ? String(a.category) : 'General') as ReminderCategory;
               store.addReminder({
                 title,
@@ -568,7 +638,7 @@ export default function App() {
                 time: String(a.time || '09:00'),
                 intervalMinutes: Math.max(0, Number(a.intervalMinutes) || 0),
                 enabled: true,
-                strict: ['Water', 'Breathing', 'Gym', 'Sleep', 'Wake'].includes(cat),
+                strict: ['Water', 'Breathing', 'Gym', 'Sleep', 'Wake', 'Room'].includes(cat),
                 speakAI: true,
               });
               labels.push(`Reminder: ${title}`);
@@ -614,6 +684,9 @@ export default function App() {
                 type,
                 description: desc,
                 calories: a.calories ? Number(a.calories) : undefined,
+                proteinGrams: a.proteinGrams ? Number(a.proteinGrams) : undefined,
+                carbsGrams: a.carbsGrams ? Number(a.carbsGrams) : undefined,
+                fatGrams: a.fatGrams ? Number(a.fatGrams) : undefined,
                 time: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
               });
               labels.push(`Logged ${type}: ${desc}`);
@@ -621,8 +694,18 @@ export default function App() {
             break;
           }
           case 'log_care': {
-            const item = String(a.item || '') as 'bath' | 'skincareAm' | 'skincarePm';
-            if (['bath', 'skincareAm', 'skincarePm'].includes(item)) {
+            const item = String(a.item || '') as
+              | 'bath'
+              | 'skincareAm'
+              | 'skincarePm'
+              | 'makeBed'
+              | 'openWindows'
+              | 'cleanRoom';
+            if (
+              ['bath', 'skincareAm', 'skincarePm', 'makeBed', 'openWindows', 'cleanRoom'].includes(
+                item
+              )
+            ) {
               const done = a.done === undefined ? true : Boolean(a.done);
               store.toggleCareCheck(today, item, done);
               labels.push(`Updated ${item}: ${done ? 'done' : 'pending'}`);
@@ -863,6 +946,7 @@ export default function App() {
               onAddWater={store.addWater}
               onUpdateDaily={store.updateDailyMetrics}
               onToggleTask={store.toggleTask}
+              onToggleRoutineStep={store.toggleRoutineStep}
               onQuickAddTask={(title) =>
                 store.addTask({
                   title,
@@ -883,6 +967,7 @@ export default function App() {
               }
               onNavigate={navigate}
               onSpeakBriefing={speakBriefing}
+              onStopSpeaking={stopSpeaking}
               onRequestStoicAI={() => requestStoicAI('daily Stoic discipline drop')}
               onTestCheckIn={() => {
                 const waterRem = data.reminders.find((r) => r.category === 'Water') || data.reminders[0];
@@ -938,6 +1023,26 @@ export default function App() {
           {activeTab === 'tasks' && (
             <TasksView
               forcedSection="tasks"
+              data={data}
+              onAddTask={store.addTask}
+              onToggleTask={store.toggleTask}
+              onDeleteTask={store.deleteTask}
+              onAddGoal={store.addGoal}
+              onUpdateGoalProgress={store.updateGoalProgress}
+              onToggleMilestone={store.toggleMilestone}
+              onAddMilestone={store.addMilestone}
+              onDeleteGoal={store.deleteGoal}
+              onToggleRoutineStep={store.toggleRoutineStep}
+              onResetRoutine={store.resetRoutine}
+              onAddRoutineStep={store.addRoutineStep}
+              onDeleteRoutineStep={store.deleteRoutineStep}
+              onAddRoutine={store.addRoutine}
+            />
+          )}
+
+          {activeTab === 'routines' && (
+            <TasksView
+              forcedSection="routines"
               data={data}
               onAddTask={store.addTask}
               onToggleTask={store.toggleTask}
@@ -1037,6 +1142,8 @@ export default function App() {
             <MealsPage
               meals={data.meals || []}
               checklist={data.dailyLogs[selectedDate]?.dailyChecklist || {}}
+              calorieGoal={data.settings.calorieGoal ?? 2200}
+              proteinGoalGrams={data.settings.proteinGoalGrams ?? 140}
               onAddMeal={store.addMeal}
               onDeleteMeal={store.deleteMeal}
               onToggleCare={(field) => store.toggleCareCheck(selectedDate, field)}
@@ -1049,7 +1156,11 @@ export default function App() {
               weather={weather}
               onExecuteActions={executeAgentActions}
               onChangeVoice={(voiceName) => store.updateSettings({ voiceName })}
+              onUpdateSettings={store.updateSettings}
               onToggleAutoSpeak={() => store.updateSettings({ autoSpeak: !data.settings.autoSpeak })}
+              onToggleTalkative={() =>
+                store.updateSettings({ talkativeCoach: !(data.settings.talkativeCoach ?? true) })
+              }
             />
           )}
 
@@ -1212,6 +1323,7 @@ export default function App() {
           else if (act === 'breathing') navigate('breathing');
           else if (act === 'gym') navigate('gym');
           else if (act === 'sleep') navigate('sleep');
+          else if (act === 'meals') navigate('meals');
         }}
       />
 

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Flag, Pause, Play, RotateCcw } from 'lucide-react';
+import { Check, Flag, Pause, Play, RotateCcw } from 'lucide-react';
 import { MiniRing } from '../components/Charts';
 import { CoreData } from '../types/core';
 import { playReminderChime, playTone } from '../utils/audio';
@@ -22,11 +22,16 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
   const [phase, setPhase] = useState<'Work' | 'Rest' | 'Done'>('Work');
   const [intervalLeft, setIntervalLeft] = useState(40);
   const [intervalRun, setIntervalRun] = useState(false);
+  const intervalEndsAtRef = useRef(0);
+  const lastPipRef = useRef(-1);
 
   // Classic Countdown
   const [cdTotal, setCdTotal] = useState(300);
   const [cdLeft, setCdLeft] = useState(300);
   const [cdRun, setCdRun] = useState(false);
+  const [customMinutes, setCustomMinutes] = useState(10);
+  const [loggedNote, setLoggedNote] = useState('');
+  const cdEndsAtRef = useRef(0);
 
   // Stopwatch
   const [swMs, setSwMs] = useState(0);
@@ -34,49 +39,84 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
   const [laps, setLaps] = useState<number[]>([]);
   const swStartRef = useRef(0);
 
+  // Drift-proof HIIT ticker
   useEffect(() => {
     if (!intervalRun) return;
+    intervalEndsAtRef.current = Date.now() + intervalLeft * 1000;
+    lastPipRef.current = -1;
     const id = window.setInterval(() => {
-      setIntervalLeft((prev) => {
-        if (prev <= 4 && prev > 1 && data.settings.soundAlerts) playTone(520, 0.08, 0.035);
-        if (prev <= 1) {
-          if (phase === 'Work') {
-            if (curSet >= sets) {
-              setIntervalRun(false);
-              setPhase('Done');
-              if (data.settings.soundAlerts) playReminderChime();
-              onAddWorkoutMinutes(todayKey, Math.max(1, Math.round(((workSec + restSec) * sets) / 60)), 'HIIT Interval');
-              return 0;
-            }
-            setPhase('Rest');
-            if (data.settings.soundAlerts) playTone(392, 0.25, 0.06);
-            return restSec;
-          }
-          setCurSet((s) => s + 1);
-          setPhase('Work');
-          if (data.settings.soundAlerts) playTone(659, 0.25, 0.06);
-          return workSec;
-        }
-        return prev - 1;
-      });
-    }, 1000);
+      const rem = Math.max(0, Math.ceil((intervalEndsAtRef.current - Date.now()) / 1000));
+      setIntervalLeft(rem);
+    }, 200);
     return () => window.clearInterval(id);
-  }, [intervalRun, phase, curSet, sets, workSec, restSec, data.settings.soundAlerts, onAddWorkoutMinutes, todayKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [intervalRun, phase, curSet]);
 
+  // Pure HIIT phase & completion transitions
+  useEffect(() => {
+    if (!intervalRun) return;
+    if (intervalLeft > 0 && intervalLeft <= 3 && lastPipRef.current !== intervalLeft) {
+      lastPipRef.current = intervalLeft;
+      if (data.settings.soundAlerts) playTone(520, 0.08, 0.035);
+      return;
+    }
+    if (intervalLeft > 0) return;
+
+    if (phase === 'Work') {
+      if (curSet >= sets) {
+        setIntervalRun(false);
+        setPhase('Done');
+        if (data.settings.soundAlerts) playReminderChime();
+        const mins = Math.max(1, Math.round(((workSec + restSec) * sets) / 60));
+        onAddWorkoutMinutes(todayKey, mins, 'HIIT Interval');
+        setLoggedNote(`Logged ${mins}m HIIT workout.`);
+        return;
+      }
+      intervalEndsAtRef.current = Date.now() + restSec * 1000;
+      setPhase('Rest');
+      setIntervalLeft(restSec);
+      if (data.settings.soundAlerts) playTone(392, 0.25, 0.06);
+      return;
+    }
+
+    if (phase === 'Rest') {
+      intervalEndsAtRef.current = Date.now() + workSec * 1000;
+      setCurSet((s) => s + 1);
+      setPhase('Work');
+      setIntervalLeft(workSec);
+      if (data.settings.soundAlerts) playTone(659, 0.25, 0.06);
+    }
+  }, [
+    curSet,
+    data.settings.soundAlerts,
+    intervalLeft,
+    intervalRun,
+    onAddWorkoutMinutes,
+    phase,
+    restSec,
+    sets,
+    todayKey,
+    workSec,
+  ]);
+
+  // Drift-proof Classic countdown ticker
   useEffect(() => {
     if (!cdRun) return;
+    cdEndsAtRef.current = Date.now() + cdLeft * 1000;
     const id = window.setInterval(() => {
-      setCdLeft((prev) => {
-        if (prev <= 1) {
-          setCdRun(false);
-          if (data.settings.soundAlerts) playReminderChime();
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
+      const rem = Math.max(0, Math.ceil((cdEndsAtRef.current - Date.now()) / 1000));
+      setCdLeft(rem);
+    }, 200);
     return () => window.clearInterval(id);
-  }, [cdRun, data.settings.soundAlerts]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cdRun]);
+
+  useEffect(() => {
+    if (cdRun && cdLeft === 0) {
+      setCdRun(false);
+      if (data.settings.soundAlerts) playReminderChime();
+    }
+  }, [cdRun, cdLeft, data.settings.soundAlerts]);
 
   useEffect(() => {
     if (!swRun) return;
@@ -225,13 +265,14 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
 
         {mode === 'classic' && (
           <>
-            <div className="flex flex-wrap justify-center gap-2">
+            <div className="flex flex-wrap items-center justify-center gap-2">
               {[60, 180, 300, 600, 900, 1500, 2700].map((s) => (
                 <button
                   key={s}
                   type="button"
                   onClick={() => {
                     setCdRun(false);
+                    setLoggedNote('');
                     setCdTotal(s);
                     setCdLeft(s);
                   }}
@@ -244,6 +285,33 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
                   {s / 60}m
                 </button>
               ))}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const mins = Math.max(1, Math.min(180, Math.round(customMinutes) || 1));
+                  setCdRun(false);
+                  setLoggedNote('');
+                  setCdTotal(mins * 60);
+                  setCdLeft(mins * 60);
+                }}
+                className="inline-flex items-center gap-1"
+              >
+                <input
+                  type="number"
+                  min={1}
+                  max={180}
+                  value={customMinutes}
+                  onChange={(e) => setCustomMinutes(Number(e.target.value))}
+                  aria-label="Custom minutes"
+                  className="w-16 h-9 px-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 text-xs font-mono text-center"
+                />
+                <button
+                  type="submit"
+                  className="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium hover:border-teal-500/60"
+                >
+                  Set m
+                </button>
+              </form>
             </div>
             <div className="relative flex items-center justify-center">
               <MiniRing value={cdTotal - cdLeft} max={cdTotal} size={250} strokeWidth={13} />
@@ -251,10 +319,14 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
                 {fmtMMSS(cdLeft)}
               </span>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center justify-center gap-3">
               <button
                 type="button"
-                onClick={() => setCdRun((r) => !r)}
+                onClick={() => {
+                  if (cdLeft === 0) setCdLeft(cdTotal);
+                  setLoggedNote('');
+                  setCdRun((r) => !r);
+                }}
                 className="h-13 px-8 rounded-2xl bg-teal-600 text-white text-sm font-semibold inline-flex items-center gap-2"
               >
                 {cdRun ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
@@ -271,6 +343,19 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
               >
                 <RotateCcw className="w-4 h-4" />
               </button>
+              {cdLeft === 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const mins = Math.max(1, Math.round(cdTotal / 60));
+                    onAddWorkoutMinutes(todayKey, mins, 'Timed Session');
+                    setLoggedNote(`Logged ${mins}m session to today's workout.`);
+                  }}
+                  className="h-13 px-4 rounded-2xl border border-emerald-500/60 text-emerald-700 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <Check className="w-4 h-4" /> Log {Math.max(1, Math.round(cdTotal / 60))}m Workout
+                </button>
+              )}
             </div>
           </>
         )}
@@ -280,10 +365,13 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
             <p className="text-6xl sm:text-7xl font-bold font-mono tabular-nums tracking-tight text-slate-900 dark:text-white py-6">
               {fmtSw(swMs)}
             </p>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center justify-center gap-3">
               <button
                 type="button"
-                onClick={() => setSwRun((r) => !r)}
+                onClick={() => {
+                  setLoggedNote('');
+                  setSwRun((r) => !r);
+                }}
                 className="h-13 px-8 rounded-2xl bg-teal-600 text-white text-sm font-semibold inline-flex items-center gap-2"
               >
                 {swRun ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
@@ -309,6 +397,19 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
               >
                 <RotateCcw className="w-4 h-4" />
               </button>
+              {swMs >= 60000 && !swRun && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const mins = Math.max(1, Math.round(swMs / 60000));
+                    onAddWorkoutMinutes(todayKey, mins, 'Stopwatch Session');
+                    setLoggedNote(`Logged ${mins}m stopwatch workout.`);
+                  }}
+                  className="h-13 px-4 rounded-2xl border border-emerald-500/60 text-emerald-700 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <Check className="w-4 h-4" /> Log {Math.max(1, Math.round(swMs / 60000))}m
+                </button>
+              )}
             </div>
             {laps.length > 0 && (
               <div className="w-full max-w-sm divide-y divide-slate-100 dark:divide-slate-800 text-xs font-mono tabular-nums">
@@ -321,6 +422,9 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
               </div>
             )}
           </>
+        )}
+        {loggedNote && (
+          <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">{loggedNote}</p>
         )}
       </section>
     </div>

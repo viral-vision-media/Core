@@ -402,8 +402,8 @@ export const SleepPage: React.FC<SleepPageProps> = ({
               },
               {
                 key: 'stoicAutoVoice' as const,
-                label: 'Auto AI Stoic Voice',
-                desc: 'Speaks discipline & Stoic quotes via Gemini TTS',
+                label: 'Auto Male Discipline Voice',
+                desc: 'Speaks Stoic nudges via local phone or AI TTS',
                 val: data.settings.stoicAutoVoice,
               },
               {

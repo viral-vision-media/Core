@@ -10,17 +10,31 @@ import {
   Pause,
   Play,
   Plus,
+  Radio,
   RotateCcw,
   Send,
   SkipForward,
   Sparkles,
+  Square,
   Timer,
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { ExerciseAnimation, EXERCISES, ExerciseSpec } from '../components/ExerciseAnimation';
+import {
+  ExerciseAnimation,
+  EXERCISES,
+  ExerciseSpec,
+} from '../components/ExerciseAnimation';
+import { useGeminiLiveCoach } from '../hooks/useGeminiLiveCoach';
 import { CoreData, TrainingDiscipline, TrainingSlot, UserSettings } from '../types/core';
-import { playReminderChime, playTone, speakCoachCue, stopCoachCue } from '../utils/audio';
+import {
+  playReminderChime,
+  playRepTick,
+  playTone,
+  preloadGeminiSpeech,
+  speakCoachSpeech,
+  stopActiveSpeech,
+} from '../utils/audio';
 import { formatHHMM12h, formatTime12h, toDateKey } from '../utils/date';
 import { parseQuickLocalCommand, parseWorkoutVoiceCommand } from '../utils/quickCommand';
 
@@ -36,8 +50,10 @@ const DISCIPLINES: Array<{
   label: string;
   tagline: string;
 }> = [
-  { id: 'Calisthenics', label: 'Calisthenics', tagline: 'Strength · Cardio · Core' },
-  { id: 'Yoga', label: 'Yoga', tagline: 'Vajrasana · Flow · Breath' },
+  { id: 'Calisthenics', label: 'Calisthenics', tagline: 'Push · Pull · Core' },
+  { id: 'Home & Wall', label: 'Home & Wall', tagline: 'Incline · Decline · Wall Sit' },
+  { id: 'Bed Workout', label: 'Bed Workout', tagline: 'Night & Wake Mobility' },
+  { id: 'Yoga', label: 'Yoga', tagline: 'Vajrasana · Flow' },
   { id: 'Stretching', label: 'Stretching', tagline: 'Mobility · Release' },
   { id: 'Meditation', label: 'Meditation', tagline: 'Stillness · Focus' },
 ];
@@ -45,18 +61,34 @@ const DISCIPLINES: Array<{
 const GUIDED_FLOWS: Array<{
   id: string;
   label: string;
-  slot: 'Morning' | 'Evening' | 'Night';
+  slot: 'Morning' | 'Home' | 'Evening' | 'Bed';
   discipline: TrainingDiscipline;
   sequence: ExerciseSpec['id'][];
   meta: string;
 }> = [
   {
+    id: 'flow_home_push',
+    label: 'Home Upper & Wall Burn',
+    slot: 'Home',
+    discipline: 'Home & Wall',
+    sequence: ['incline_pushups', 'pushups', 'decline_pushups', 'wall_sit', 'split_squats'],
+    meta: '5 moves · Incline, Decline & Wall Sit',
+  },
+  {
+    id: 'flow_bed_night',
+    label: 'Night Bed Mobility & Sleep',
+    slot: 'Bed',
+    discipline: 'Bed Workout',
+    sequence: ['bed_bridge', 'bed_knee_chest', 'bed_happy_release', 'bed_chest_open'],
+    meta: '4 moves · Do right on your bed',
+  },
+  {
     id: 'flow_morning',
-    label: 'Morning Cardio & Strength',
+    label: 'Morning Cardio Ignition',
     slot: 'Morning',
     discipline: 'Calisthenics',
-    sequence: ['jumping_jacks', 'high_knees', 'burpees', 'climbers', 'pushups'],
-    meta: '5 moves · High energy ignition',
+    sequence: ['jumping_jacks', 'high_knees', 'burpees', 'climbers', 'squats'],
+    meta: '5 moves · Full body wakeup',
   },
   {
     id: 'flow_evening',
@@ -64,41 +96,17 @@ const GUIDED_FLOWS: Array<{
     slot: 'Evening',
     discipline: 'Yoga',
     sequence: ['vajrasana', 'cobra', 'childs_pose', 'meditation'],
-    meta: '4 holds · Posture & calm mind',
-  },
-  {
-    id: 'flow_night',
-    label: 'Night Recovery Stretch',
-    slot: 'Night',
-    discipline: 'Stretching',
-    sequence: ['forward_fold', 'happy_baby', 'fish_pose'],
-    meta: '3 holds · Deep sleep prep',
+    meta: '4 holds · Posture & digestion',
   },
 ];
-
-const MOTIVATION_LINES = [
-  'Breathe deep, shake out your arms, and stay in the fight.',
-  'Pain is temporary. Discipline is permanent. Reset and go again.',
-  'Two minutes to recover, not to quit. You own this set.',
-  'Steady heart, strong mind. Lock back in when you are ready.',
-];
-
-interface SpeechRecognitionLike {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onresult: ((ev: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
-  onerror: (() => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
 
 const DEFAULT_SCHEDULE: TrainingSlot[] = [
   { id: 'ts_morning', label: 'Morning', time: '06:30', discipline: 'Calisthenics', enabled: true },
-  { id: 'ts_evening', label: 'Evening', time: '18:00', discipline: 'Yoga', enabled: true },
-  { id: 'ts_night', label: 'Night', time: '21:30', discipline: 'Stretching', enabled: true },
+  { id: 'ts_evening', label: 'Evening', time: '18:00', discipline: 'Home & Wall', enabled: true },
+  { id: 'ts_night', label: 'Night', time: '21:45', discipline: 'Bed Workout', enabled: true },
 ];
+
+const COACH_TTS_STYLE = 'Energetic, grounded, motivating male personal athletic trainer voice';
 
 export const GymPage: React.FC<GymPageProps> = ({
   data,
@@ -111,14 +119,12 @@ export const GymPage: React.FC<GymPageProps> = ({
   const [flowQueue, setFlowQueue] = useState<ExerciseSpec['id'][]>([]);
   const [flowLabel, setFlowLabel] = useState<string | null>(null);
 
-  // Challenge config
+  // Challenge & rep state
   const [targetSets, setTargetSets] = useState(EXERCISES[0].defaultSets);
   const [targetReps, setTargetReps] = useState(EXERCISES[0].defaultReps);
   const [currentSet, setCurrentSet] = useState(1);
   const [speed, setSpeed] = useState<'slow' | 'normal' | 'fast'>('normal');
   const [voiceEnabled, setVoiceEnabled] = useState(true);
-
-  // Active challenge state
   const [challengeState, setChallengeState] = useState<'idle' | 'active' | 'paused' | 'resting'>(
     'idle'
   );
@@ -127,20 +133,41 @@ export const GymPage: React.FC<GymPageProps> = ({
   const [restLeft, setRestLeft] = useState(0);
   const [popKey, setPopKey] = useState(0);
   const [coachBanner, setCoachBanner] = useState<string>(
-    'Pick sets & reps, then hit Start Voice Coach for live zero-token rep counting.'
+    'Choose a move or launch Live AI Trainer for real-time voice motivation.'
   );
 
-  // Zero-token Voice Commands (SpeechRecognition)
-  const [micOn, setMicOn] = useState(false);
-  const [lastHeard, setLastHeard] = useState('');
+  // Stop-Time (Live Workout Stopwatch with Laps)
+  const [swRunning, setSwRunning] = useState(false);
+  const [swMs, setSwMs] = useState(0);
+  const [swStartRefMs, setSwStartRefMs] = useState<number | null>(null);
+  const [swLaps, setSwLaps] = useState<number[]>([]);
+
+  // Text command bar & daily set log
   const [quickCmd, setQuickCmd] = useState('');
+  const todayKey = toDateKey();
   const [log, setLog] = useState<
     Array<{ id: string; name: string; amount: number; unit: string; cal: number; at: string }>
-  >([]);
+  >(() => {
+    try {
+      const raw = localStorage.getItem(`core_gym_sets_${toDateKey()}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignore storage error
+    }
+    return [];
+  });
 
-  const todayKey = toDateKey();
-  const micActiveRef = useRef(false);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  useEffect(() => {
+    try {
+      localStorage.setItem(`core_gym_sets_${todayKey}`, JSON.stringify(log));
+    } catch {
+      // Ignore
+    }
+  }, [log, todayKey]);
+
   const coachTickRef = useRef<number | null>(null);
   const repsRef = useRef(0);
   const holdRef = useRef(0);
@@ -160,17 +187,90 @@ export const GymPage: React.FC<GymPageProps> = ({
     stateRef.current = challengeState;
   }, [challengeState]);
 
+  // Real-Time Bidirectional Gemini 4 Live AI Trainer
+  const liveTrainer = useGeminiLiveCoach({
+    voiceName: data.settings.voiceName,
+    onUserTranscript: (chunk) => {
+      const cmd = parseWorkoutVoiceCommand(chunk);
+      if (cmd?.type === 'pause') pauseChallenge(false);
+      else if (cmd?.type === 'rest_two_min') pauseChallenge(true);
+    },
+    onModelTranscript: (chunk) => {
+      setCoachBanner((prev) => {
+        const next = `${prev.length > 90 ? '' : `${prev} `}${chunk}`.trim();
+        return next.slice(-160);
+      });
+    },
+  });
+
+  // Pre-warm natural Gemini male TTS clips ONLY when using Hybrid/Gemini mode
+  useEffect(() => {
+    if (!voiceEnabled || (data.settings.ttsEngine || 'local') === 'local') return;
+    preloadGeminiSpeech(
+      [
+        'Locked in. Go!',
+        'Halfway there! Keep driving!',
+        'Last three! Finish strong!',
+        'Set complete! Great discipline.',
+        'Rest over. Get back in position.',
+      ],
+      data.settings.voiceName,
+      COACH_TTS_STYLE,
+      data.settings.ttsEngine || 'local'
+    );
+  }, [data.settings.ttsEngine, data.settings.voiceName, voiceEnabled]);
+
   const schedule = useMemo(
     () => (data.settings.trainingSchedule?.length ? data.settings.trainingSchedule : DEFAULT_SCHEDULE),
     [data.settings.trainingSchedule]
   );
 
-  const say = useCallback(
-    (line: string, rate = 1.02) => {
+  // Speak via lightweight local phone male TTS or Hybrid/Gemini TTS (or Live trainer when active)
+  const speakRealAI = useCallback(
+    async (line: string) => {
       setCoachBanner(line);
-      if (voiceEnabled) speakCoachCue(line, rate, 0.86);
+      if (!voiceEnabled) return;
+      if (liveTrainer.isLive) {
+        liveTrainer.sendTextCue(`Trainer update: ${line}. React briefly with real motivation.`);
+        return;
+      }
+      speakCoachSpeech(line, data.settings, COACH_TTS_STYLE, { isCue: true }).catch(() => {});
     },
-    [voiceEnabled]
+    [data.settings, liveTrainer, voiceEnabled]
+  );
+
+  // Request contextual coaching line & speak via selected phone TTS engine
+  const speakDynamicMotivation = useCallback(
+    async (event: string, currentVal: number) => {
+      try {
+        const res = await fetch('/api/voice/workout-line', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: data.settings.name,
+            exercise: selected.name,
+            discipline: selected.category,
+            event,
+            setNum: setRef.current,
+            totalSets: targetSets,
+            current: currentVal,
+            target: targetReps,
+            unit: selected.unit,
+          }),
+        });
+        const json = (await res.json()) as { text?: string };
+        const text = json.text?.trim();
+        if (text) {
+          setCoachBanner(text);
+          if (voiceEnabled && !liveTrainer.isLive) {
+            speakCoachSpeech(text, data.settings, COACH_TTS_STYLE, { isCue: false }).catch(() => {});
+          }
+        }
+      } catch {
+        // Silent fallback
+      }
+    },
+    [data.settings, liveTrainer.isLive, selected.category, selected.name, selected.unit, targetReps, targetSets, voiceEnabled]
   );
 
   const clearCoachLoop = useCallback(() => {
@@ -183,7 +283,7 @@ export const GymPage: React.FC<GymPageProps> = ({
   const pickExercise = useCallback(
     (ex: ExerciseSpec, keepFlow = false) => {
       clearCoachLoop();
-      stopCoachCue();
+      stopActiveSpeech();
       setSelected(ex);
       setDiscipline(ex.category);
       setTargetSets(ex.defaultSets);
@@ -197,9 +297,16 @@ export const GymPage: React.FC<GymPageProps> = ({
         setFlowQueue([]);
         setFlowLabel(null);
       }
-      setCoachBanner(`Ready for ${ex.name} — ${ex.defaultSets} sets × ${ex.defaultReps} ${ex.unit}.`);
+      setCoachBanner(
+        `Ready: ${ex.name} — ${ex.defaultSets} sets × ${ex.defaultReps} ${ex.unit}. Tap Start AI Coach or Live Mic.`
+      );
+      if (liveTrainer.isLive) {
+        liveTrainer.sendTextCue(
+          `User switched to ${ex.name} (${ex.category}). Target ${ex.defaultSets} sets of ${ex.defaultReps} ${ex.unit}. Give a brief 1-sentence cue.`
+        );
+      }
     },
-    [clearCoachLoop]
+    [clearCoachLoop, liveTrainer]
   );
 
   const saveSet = useCallback(
@@ -224,9 +331,8 @@ export const GymPage: React.FC<GymPageProps> = ({
         ...prev,
       ]);
       onAddWorkoutMinutes(todayKey, estMin, selected.name);
-      if (data.settings.soundAlerts) playTone(740, 0.22, 0.05);
+      if (data.settings.soundAlerts) playTone(740, 0.24, 0.06);
 
-      // Advance in guided flow if requested or all sets done
       const queueIdx = flowQueue.indexOf(selected.id);
       const hasNextInFlow = queueIdx >= 0 && queueIdx < flowQueue.length - 1;
       const allSetsDone = setRef.current >= targetSets;
@@ -235,7 +341,7 @@ export const GymPage: React.FC<GymPageProps> = ({
         const nextSpec = EXERCISES.find((e) => e.id === flowQueue[queueIdx + 1]);
         if (nextSpec) {
           pickExercise(nextSpec, true);
-          say(`Set complete! Next up: ${nextSpec.name}. Tap Start when ready.`);
+          speakRealAI(`Set locked! Next move is ${nextSpec.name}.`);
           return;
         }
       }
@@ -246,7 +352,8 @@ export const GymPage: React.FC<GymPageProps> = ({
         setCurrentSet(1);
         setChallengeState('idle');
         setRestLeft(0);
-        say(`Strong finish! You completed all ${targetSets} sets of ${selected.name}.`);
+        speakRealAI('Set complete! Great discipline.');
+        speakDynamicMotivation('completed all sets cleanly', loggedAmount);
         return;
       }
 
@@ -255,7 +362,7 @@ export const GymPage: React.FC<GymPageProps> = ({
       setCurrentSet((s) => s + 1);
       setChallengeState('resting');
       setRestLeft(60);
-      say(`Set ${setRef.current} logged! Rest 60 seconds, then crush set ${setRef.current + 1}.`);
+      speakDynamicMotivation(`finished set ${setRef.current}, now resting 60 seconds`, loggedAmount);
     },
     [
       clearCoachLoop,
@@ -263,15 +370,16 @@ export const GymPage: React.FC<GymPageProps> = ({
       flowQueue,
       onAddWorkoutMinutes,
       pickExercise,
-      say,
       selected,
+      speakDynamicMotivation,
+      speakRealAI,
       targetReps,
       targetSets,
       todayKey,
     ]
   );
 
-  // Start / Resume Live Voice-Commanded Counting Loop (ZERO Gemini tokens!)
+  // Start / Resume Live AI-Guided Set (Tactile Rep Ticks + Gemini Voice Cues — ZERO Robotic Browser Speech)
   const startOrResumeChallenge = useCallback(
     (startFrom?: number) => {
       clearCoachLoop();
@@ -289,21 +397,19 @@ export const GymPage: React.FC<GymPageProps> = ({
 
       setChallengeState('active');
       setRestLeft(0);
-      say(
-        startingValue > 0
-          ? `Locked at ${startingValue}. Start! Go!`
-          : `Buddy, ${selected.name}, set ${setRef.current} of ${targetSets}. Start!`,
-        1.0
-      );
+      speakRealAI('Locked in. Go!');
+      if (startingValue === 0) {
+        speakDynamicMotivation('starting set now', 0);
+      }
 
       const paceMs =
         selected.unit === 'sec'
           ? 1000
           : speed === 'slow'
-          ? 2800
+          ? 2700
           : speed === 'fast'
-          ? 1500
-          : 2100;
+          ? 1450
+          : 2050;
 
       coachTickRef.current = window.setInterval(() => {
         if (stateRef.current !== 'active') return;
@@ -311,192 +417,197 @@ export const GymPage: React.FC<GymPageProps> = ({
           const next = holdRef.current + 1;
           holdRef.current = next;
           setHoldSec(next);
+          if (next % 10 === 0 || targetReps - next <= 3) {
+            if (data.settings.soundAlerts) playRepTick(targetReps - next <= 3);
+          }
           if (next === targetReps) {
-            say(`${targetReps} seconds done! Hold complete.`);
             saveSet(false);
-          } else if (next % 10 === 0 || targetReps - next <= 3) {
-            if (voiceEnabled) speakCoachCue(`${targetReps - next}`, 1.05, 0.86);
+          } else if (next === Math.floor(targetReps / 2)) {
+            speakRealAI('Halfway there! Keep driving!');
+          } else if (next === targetReps - 5) {
+            speakRealAI('Last three! Finish strong!');
           }
         } else {
           const next = repsRef.current + 1;
           repsRef.current = next;
           setReps(next);
           setPopKey((k) => k + 1);
-          if (data.settings.soundAlerts) playTone(560, 0.05, 0.025);
+          const remaining = targetReps - next;
+          if (data.settings.soundAlerts) playRepTick(remaining <= 3);
+
           if (next >= targetReps) {
-            say(`${next}! Target reached. Finish strong!`);
             saveSet(false);
           } else if (next === Math.ceil(targetReps / 2)) {
-            if (voiceEnabled) speakCoachCue(`${next}, halfway! Keep pushing!`, 1.02, 0.86);
-          } else {
-            if (voiceEnabled) {
-              speakCoachCue(next % 2 === 0 ? `${next}, hold` : `${next}`, 1.06, 0.86);
-            }
+            speakRealAI('Halfway there! Keep driving!');
+          } else if (remaining === 3) {
+            speakRealAI('Last three! Finish strong!');
+          } else if (liveTrainer.isLive && next % 5 === 0) {
+            liveTrainer.sendTextCue(`Rep ${next} of ${targetReps} done on ${selected.name}. Shout a brief 4-word push.`);
           }
         }
       }, paceMs);
     },
-    [clearCoachLoop, data.settings.soundAlerts, saveSet, say, selected, speed, targetReps, targetSets, voiceEnabled]
+    [
+      clearCoachLoop,
+      data.settings.soundAlerts,
+      liveTrainer,
+      saveSet,
+      selected.name,
+      selected.unit,
+      speakDynamicMotivation,
+      speakRealAI,
+      speed,
+      targetReps,
+    ]
   );
 
   const pauseChallenge = useCallback(
     (offerTwoMinRest = false) => {
       clearCoachLoop();
-      const quote = MOTIVATION_LINES[Math.floor(Math.random() * MOTIVATION_LINES.length)];
       if (offerTwoMinRest) {
         setChallengeState('resting');
         setRestLeft(120);
-        say(`Wait two minutes — do not quit. ${quote}`);
+        speakDynamicMotivation('requested a 2-minute breather without quitting', repsRef.current);
       } else {
         setChallengeState('paused');
-        say(`Paused at ${selected.unit === 'sec' ? holdRef.current : repsRef.current}. ${quote}`);
+        const cur = selected.unit === 'sec' ? holdRef.current : repsRef.current;
+        speakDynamicMotivation(`paused briefly at ${cur}`, cur);
       }
     },
-    [clearCoachLoop, say, selected.unit]
+    [clearCoachLoop, selected.unit, speakDynamicMotivation]
   );
 
-  // Rest countdown timer
+  // Rest countdown ticker
   useEffect(() => {
-    if (restLeft <= 0) return;
+    if (challengeState !== 'resting' || restLeft <= 0) return;
     const id = window.setInterval(() => {
-      setRestLeft((prev) => {
-        if (prev <= 1) {
-          if (data.settings.soundAlerts) playReminderChime();
-          setChallengeState('idle');
-          say(`Rest over! Ready for set ${setRef.current}. Say start or tap play.`);
-          return 0;
-        }
-        return prev - 1;
-      });
+      setRestLeft((prev) => Math.max(0, prev - 1));
     }, 1000);
     return () => window.clearInterval(id);
-  }, [data.settings.soundAlerts, restLeft, say]);
+  }, [challengeState, restLeft > 0]);
 
-  // Execute live workout voice commands (zero tokens)
-  const handleSpokenTranscript = useCallback(
-    (transcript: string) => {
-      setLastHeard(transcript);
-      const wCmd = parseWorkoutVoiceCommand(transcript);
-      if (wCmd) {
-        if (wCmd.type === 'rest_two_min') {
-          pauseChallenge(true);
-          return;
-        }
-        if (wCmd.type === 'pause') {
-          pauseChallenge(false);
-          return;
-        }
-        if (wCmd.type === 'resume') {
-          startOrResumeChallenge();
-          return;
-        }
-        if (wCmd.type === 'set_count') {
-          const val = wCmd.value;
-          if (selected.unit === 'sec') setHoldSec(val);
-          else setReps(val);
-          say(`Got it — locked at ${val}. Starting from ${val + 1}!`);
-          startOrResumeChallenge(val);
-          return;
-        }
-        if (wCmd.type === 'finish_set') {
-          saveSet(true);
-          return;
-        }
-        if (wCmd.type === 'next_exercise') {
-          const idx = flowQueue.indexOf(selected.id);
-          const list =
-            idx >= 0
-              ? flowQueue.map((id) => EXERCISES.find((e) => e.id === id)!).filter(Boolean)
-              : EXERCISES.filter((e) => e.category === discipline);
-          const curIdx = list.findIndex((e) => e.id === selected.id);
-          const next = list[(curIdx + 1) % list.length];
-          if (next) {
-            pickExercise(next, idx >= 0);
-            say(`Switching to ${next.name}.`);
-          }
-          return;
-        }
-      }
+  useEffect(() => {
+    if (challengeState === 'resting' && restLeft === 0) {
+      if (data.settings.soundAlerts) playReminderChime();
+      setChallengeState('idle');
+      speakRealAI('Rest over. Get back in position.');
+    }
+  }, [challengeState, data.settings.soundAlerts, restLeft, speakRealAI]);
 
-      // Check direct quick log commands ("I gave 20 pushups", "I did 50 chin ups")
-      const qCmd = parseQuickLocalCommand(transcript);
-      if (qCmd?.kind === 'workout_reps') {
-        setLog((prev) => [
-          {
-            id: `${Date.now()}`,
-            name: qCmd.exercise.name,
-            amount: qCmd.count,
-            unit: qCmd.exercise.unit,
-            cal: qCmd.exercise.caloriesPerSet,
-            at: formatTime12h(new Date()),
-          },
-          ...prev,
-        ]);
-        onAddWorkoutMinutes(todayKey, qCmd.estimatedMinutes, qCmd.exercise.name);
-        say(qCmd.reply);
-      }
-    },
-    [discipline, flowQueue, onAddWorkoutMinutes, pauseChallenge, pickExercise, saveSet, say, selected, startOrResumeChallenge, todayKey]
-  );
+  // Drift-proof Stop-Time Stopwatch Ticker
+  useEffect(() => {
+    if (!swRunning || swStartRefMs === null) return;
+    const id = window.setInterval(() => {
+      setSwMs(Date.now() - swStartRefMs);
+    }, 50);
+    return () => window.clearInterval(id);
+  }, [swRunning, swStartRefMs]);
 
-  const toggleMic = () => {
-    if (micOn) {
-      micActiveRef.current = false;
-      recognitionRef.current?.stop();
-      setMicOn(false);
+  const toggleStopwatch = () => {
+    if (swRunning) {
+      setSwRunning(false);
+    } else {
+      setSwStartRefMs(Date.now() - swMs);
+      setSwRunning(true);
+    }
+  };
+
+  const resetStopwatch = () => {
+    setSwRunning(false);
+    setSwStartRefMs(null);
+    setSwMs(0);
+    setSwLaps([]);
+  };
+
+  const logStopwatchToSession = () => {
+    const secs = Math.max(1, Math.round(swMs / 1000));
+    const mins = Math.max(1, Math.round(secs / 60));
+    setLog((prev) => [
+      {
+        id: `${Date.now()}`,
+        name: `${selected.name} (Timed)`,
+        amount: secs,
+        unit: 'sec',
+        cal: Math.max(4, Math.round(secs / 6)),
+        at: formatTime12h(new Date()),
+      },
+      ...prev,
+    ]);
+    onAddWorkoutMinutes(todayKey, mins, selected.name);
+    speakRealAI(`Logged ${secs} seconds on stop timer. Strong work.`);
+    resetStopwatch();
+  };
+
+  const formatSw = (ms: number) => {
+    const totalSec = Math.floor(ms / 1000);
+    const min = Math.floor(totalSec / 60);
+    const sec = totalSec % 60;
+    const cs = Math.floor((ms % 1000) / 10);
+    return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+  };
+
+  const toggleLiveTrainer = () => {
+    if (liveTrainer.isLive) {
+      liveTrainer.disconnect();
+      return;
+    }
+    const sysInstruction = [
+      `You are ${data.settings.name}'s real-time personal male trainer during a workout inside Core.`,
+      `Current discipline: ${selected.category}. Current exercise: ${selected.name} (${selected.muscle}).`,
+      `Target: ${targetSets} sets of ${targetReps} ${selected.unit}.`,
+      selected.category === 'Bed Workout'
+        ? 'Speak calmly, soothingly, and help them unwind, breathe, and decompress tension right on bed.'
+        : 'Speak with crisp athletic energy, real human warmth, form tips, breathing rhythm reminders, and fierce motivation. Keep turns punchy (1-3 sentences) so you feel responsive mid-set.',
+    ].join('\n');
+
+    liveTrainer.connect(
+      sysInstruction,
+      `Greet ${data.settings.name} quickly and hype them up for ${selected.name}.`
+    );
+  };
+
+  const handleQuickCmdSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = quickCmd.trim();
+    if (!raw) return;
+    setQuickCmd('');
+
+    const wCmd = parseWorkoutVoiceCommand(raw);
+    if (wCmd?.type === 'rest_two_min') return pauseChallenge(true);
+    if (wCmd?.type === 'pause') return pauseChallenge(false);
+    if (wCmd?.type === 'resume') return startOrResumeChallenge();
+    if (wCmd?.type === 'finish_set') return saveSet(true);
+    if (wCmd?.type === 'set_count') return startOrResumeChallenge(wCmd.value);
+
+    const qCmd = parseQuickLocalCommand(raw);
+    if (qCmd?.kind === 'workout_reps') {
+      setLog((prev) => [
+        {
+          id: `${Date.now()}`,
+          name: qCmd.exercise.name,
+          amount: qCmd.count,
+          unit: qCmd.exercise.unit,
+          cal: qCmd.exercise.caloriesPerSet,
+          at: formatTime12h(new Date()),
+        },
+        ...prev,
+      ]);
+      onAddWorkoutMinutes(todayKey, qCmd.estimatedMinutes, qCmd.exercise.name);
+      speakRealAI(qCmd.reply);
       return;
     }
 
-    const SpeechRec =
-      (window as unknown as { SpeechRecognition?: new () => SpeechRecognitionLike }).SpeechRecognition ||
-      (window as unknown as { webkitSpeechRecognition?: new () => SpeechRecognitionLike })
-        .webkitSpeechRecognition;
-
-    if (!SpeechRec) {
-      setCoachBanner('Live mic commands are supported in Chrome/Android WebView. Use the quick box below.');
-      return;
-    }
-
-    try {
-      const rec = new SpeechRec();
-      rec.continuous = true;
-      rec.interimResults = false;
-      rec.lang = 'en-US';
-      rec.onresult = (event) => {
-        const last = event.results[event.results.length - 1];
-        if (last && last.isFinal) {
-          handleSpokenTranscript(last[0].transcript);
-        }
-      };
-      rec.onerror = () => {
-        // Keep silent if transient
-      };
-      rec.onend = () => {
-        if (micActiveRef.current) {
-          try {
-            rec.start();
-          } catch {
-            setMicOn(false);
-            micActiveRef.current = false;
-          }
-        }
-      };
-      recognitionRef.current = rec;
-      micActiveRef.current = true;
-      rec.start();
-      setMicOn(true);
-      say('Mic commands active. Say stop, only five, wait two minutes, or I gave twenty pushups.');
-    } catch {
-      setCoachBanner('Allow microphone permission to speak workout commands.');
+    if (liveTrainer.isLive) {
+      liveTrainer.sendTextCue(raw);
+    } else {
+      speakDynamicMotivation(raw, repsRef.current);
     }
   };
 
   useEffect(() => {
     return () => {
       clearCoachLoop();
-      stopCoachCue();
-      micActiveRef.current = false;
-      recognitionRef.current?.stop();
+      stopActiveSpeech();
     };
   }, [clearCoachLoop]);
 
@@ -506,15 +617,7 @@ export const GymPage: React.FC<GymPageProps> = ({
     setFlowQueue(flow.sequence);
     setFlowLabel(flow.label);
     pickExercise(first, true);
-    say(`${flow.label} loaded! First move: ${first.name}. Tap Start Voice Coach.`);
-  };
-
-  const handleQuickCmdSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const raw = quickCmd.trim();
-    if (!raw) return;
-    handleSpokenTranscript(raw);
-    setQuickCmd('');
+    speakRealAI(`${flow.label} ready. First up: ${first.name}.`);
   };
 
   const updateSlot = (id: string, patch: Partial<TrainingSlot>) => {
@@ -532,32 +635,50 @@ export const GymPage: React.FC<GymPageProps> = ({
   const pct = Math.min(100, Math.round((currentValue / Math.max(1, targetReps)) * 100));
 
   return (
-    <div className="space-y-7">
+    <div className="space-y-6 sm:space-y-7">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-mono text-emerald-600 dark:text-emerald-400">
-            Men’s Voice-Commanded Training Studio
+            Real-Time Gemini AI Training Studio
           </p>
           <h1 className="mt-1 text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white">
-            Train & Guided Flows
+            Train, Bed & Wall Studio
           </h1>
           <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
-            19 unified male 3D studio guides split into 4 disciplines with zero-token live rep counting.
+            {EXERCISES.length} home, wall, calisthenics, yoga & bed exercises with Live AI Voice coaching & Stop-Time.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onOpenTimers}
-          className="inline-flex items-center gap-2 px-4 h-11 rounded-2xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 text-xs font-semibold self-start hover:border-amber-500/60"
-        >
-          <Timer className="w-4 h-4 text-amber-500" />
-          HIIT & Stopwatch
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          <button
+            type="button"
+            onClick={toggleLiveTrainer}
+            className={`inline-flex items-center gap-2 px-4 h-11 rounded-2xl text-xs font-bold transition-all active:scale-95 ${
+              liveTrainer.isLive
+                ? 'bg-rose-600 text-white shadow-lg shadow-rose-600/25'
+                : 'bg-teal-600 hover:bg-teal-500 text-white shadow-md shadow-teal-600/20'
+            }`}
+          >
+            <Radio className={`w-4 h-4 ${liveTrainer.isLive ? 'animate-pulse' : ''}`} />
+            {liveTrainer.status === 'connecting'
+              ? 'Connecting AI…'
+              : liveTrainer.isLive
+              ? 'Live AI Trainer ON'
+              : 'Live AI Trainer'}
+          </button>
+          <button
+            type="button"
+            onClick={onOpenTimers}
+            className="inline-flex items-center gap-2 px-4 h-11 rounded-2xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 text-xs font-semibold hover:border-amber-500/60"
+          >
+            <Timer className="w-4 h-4 text-amber-500" />
+            HIIT Timers
+          </button>
+        </div>
       </div>
 
-      {/* 4 SEPARATE DISCIPLINE TABS */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+      {/* 6 DISCIPLINE TABS */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
         {DISCIPLINES.map((d) => {
           const active = discipline === d.id;
           const count = EXERCISES.filter((e) => e.category === d.id).length;
@@ -577,9 +698,9 @@ export const GymPage: React.FC<GymPageProps> = ({
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-bold">{d.label}</span>
+                <span className="text-xs sm:text-sm font-bold truncate">{d.label}</span>
                 <span
-                  className={`text-[10px] font-mono px-2 py-0.5 rounded-full ${
+                  className={`text-[10px] font-mono px-1.5 py-0.5 rounded-full ${
                     active
                       ? 'bg-white/15 dark:bg-slate-950/15'
                       : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
@@ -589,7 +710,7 @@ export const GymPage: React.FC<GymPageProps> = ({
                 </span>
               </div>
               <p
-                className={`mt-1 text-[11px] truncate ${
+                className={`mt-1 text-[10px] truncate ${
                   active ? 'opacity-85' : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
@@ -600,8 +721,8 @@ export const GymPage: React.FC<GymPageProps> = ({
         })}
       </div>
 
-      {/* 3 Guided Daily Flows (Morning Cardio, Evening Vajrasana, Night Recovery) */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      {/* 4 Guided Daily Flows (Home Push/Wall, Night Bed, Morning Cardio, Evening Yoga) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         {GUIDED_FLOWS.map((flow) => (
           <button
             key={flow.id}
@@ -620,7 +741,7 @@ export const GymPage: React.FC<GymPageProps> = ({
               <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
                 {flow.label}
               </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">{flow.meta}</p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{flow.meta}</p>
             </div>
             <span className="h-9 w-9 rounded-xl bg-slate-900 dark:bg-teal-500 text-white dark:text-slate-950 flex items-center justify-center shrink-0">
               <Play className="w-4 h-4 ml-0.5" />
@@ -629,7 +750,7 @@ export const GymPage: React.FC<GymPageProps> = ({
         ))}
       </div>
 
-      {/* Main Stage: Animation + Voice Challenge Coach */}
+      {/* Main Stage: Animation + AI Voice Trainer + Stop-Time */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         <section className="lg:col-span-7 bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -648,23 +769,21 @@ export const GymPage: React.FC<GymPageProps> = ({
                 </p>
               )}
             </div>
-            <div className="flex items-center gap-2">
-              <div className="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 text-[11px] font-medium">
-                {(['slow', 'normal', 'fast'] as const).map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => setSpeed(s)}
-                    className={`px-2.5 py-1 rounded-lg capitalize ${
-                      speed === s
-                        ? 'bg-white dark:bg-[#121820] text-slate-900 dark:text-white shadow-xs'
-                        : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
-                    {s}
-                  </button>
-                ))}
-              </div>
+            <div className="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 text-[11px] font-medium">
+              {(['slow', 'normal', 'fast'] as const).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setSpeed(s)}
+                  className={`px-2.5 py-1 rounded-lg capitalize ${
+                    speed === s
+                      ? 'bg-white dark:bg-[#121820] text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {s}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -674,32 +793,54 @@ export const GymPage: React.FC<GymPageProps> = ({
             speed={speed}
           />
 
-          {/* Live Voice Coach Feedback Bar */}
+          {/* Live AI Voice Coach Feedback Bar */}
           <div className="rounded-2xl bg-slate-900 dark:bg-[#0B121C] border border-slate-800 p-3.5 text-white flex items-start gap-3">
-            <Sparkles className="w-4 h-4 text-teal-400 shrink-0 mt-0.5" />
+            <Sparkles className={`w-4 h-4 shrink-0 mt-0.5 ${liveTrainer.isLive ? 'text-emerald-400 animate-pulse' : 'text-teal-400'}`} />
             <div className="flex-1 min-w-0">
-              <p className="text-xs font-medium leading-snug text-teal-100">{coachBanner}</p>
-              {lastHeard && (
-                <p className="mt-1 text-[11px] font-mono text-slate-400 truncate">
-                  Heard: “{lastHeard}”
-                </p>
+              <p className="text-xs font-medium leading-snug text-teal-100">
+                {liveTrainer.error || coachBanner}
+              </p>
+              {liveTrainer.isLive && (
+                <div className="mt-1.5 flex items-center gap-2 text-[11px] font-mono text-emerald-300">
+                  <span>
+                    {liveTrainer.status === 'speaking'
+                      ? 'AI speaking (interrupt anytime)…'
+                      : 'Listening live to your voice & breath…'}
+                  </span>
+                  <div className="w-16 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-400 transition-all duration-75"
+                      style={{ width: `${Math.round(liveTrainer.micLevel * 100)}%` }}
+                    />
+                  </div>
+                </div>
               )}
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                if (voiceEnabled) stopCoachCue();
-                setVoiceEnabled((v) => !v);
-              }}
-              className="p-2 rounded-xl bg-white/10 hover:bg-white/15 shrink-0"
-              aria-label="Toggle coach voice"
-            >
-              {voiceEnabled ? (
-                <Volume2 className="w-4 h-4 text-teal-300" />
-              ) : (
-                <VolumeX className="w-4 h-4 text-slate-400" />
-              )}
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => speakDynamicMotivation('instant motivation boost', repsRef.current)}
+                className="px-2.5 h-8 rounded-lg bg-teal-500/20 hover:bg-teal-500/30 text-teal-200 text-[11px] font-semibold"
+                title="Hear real-time AI hype now"
+              >
+                Motivate
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (voiceEnabled) stopActiveSpeech();
+                  setVoiceEnabled((v) => !v);
+                }}
+                className="p-2 rounded-xl bg-white/10 hover:bg-white/15"
+                aria-label="Toggle coach voice"
+              >
+                {voiceEnabled ? (
+                  <Volume2 className="w-4 h-4 text-teal-300" />
+                ) : (
+                  <VolumeX className="w-4 h-4 text-slate-400" />
+                )}
+              </button>
+            </div>
           </div>
 
           <ul className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs text-slate-600 dark:text-slate-400">
@@ -717,8 +858,8 @@ export const GymPage: React.FC<GymPageProps> = ({
           </ul>
         </section>
 
-        {/* Right: Interactive Voice Challenge Coach */}
-        <section className="lg:col-span-5 bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 flex flex-col justify-between gap-5">
+        {/* Right: Interactive Rep Counter + Stop-Time Stopwatch + Voice Controls */}
+        <section className="lg:col-span-5 bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 flex flex-col justify-between gap-4">
           {/* Sets & Reps Config */}
           <div className="grid grid-cols-2 gap-3">
             <div className="rounded-2xl bg-slate-50 dark:bg-[#0D131B] border border-slate-200/70 dark:border-slate-800 p-3">
@@ -737,7 +878,7 @@ export const GymPage: React.FC<GymPageProps> = ({
                 </span>
                 <button
                   type="button"
-                  onClick={() => setTargetSets((s) => Math.min(8, s + 1))}
+                  onClick={() => setTargetSets((s) => Math.min(10, s + 1))}
                   className="h-7 w-7 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center"
                   aria-label="Increase sets"
                 >
@@ -754,7 +895,9 @@ export const GymPage: React.FC<GymPageProps> = ({
                 <button
                   type="button"
                   onClick={() =>
-                    setTargetReps((r) => Math.max(selected.unit === 'sec' ? 10 : 3, r - (selected.unit === 'sec' ? 5 : 1)))
+                    setTargetReps((r) =>
+                      Math.max(selected.unit === 'sec' ? 10 : 3, r - (selected.unit === 'sec' ? 5 : 1))
+                    )
                   }
                   className="h-7 w-7 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center"
                   aria-label="Decrease target"
@@ -783,7 +926,7 @@ export const GymPage: React.FC<GymPageProps> = ({
             {popKey > 0 && selected.unit === 'reps' && (
               <span
                 key={`rp-${popKey}`}
-                className="pointer-events-none absolute h-48 w-48 rounded-full border-2 border-teal-500 animate-ripple"
+                className="pointer-events-none absolute h-44 w-44 rounded-full border-2 border-teal-500 animate-ripple"
               />
             )}
             <button
@@ -794,13 +937,13 @@ export const GymPage: React.FC<GymPageProps> = ({
                 if (selected.unit === 'reps') {
                   setReps((r) => r + 1);
                   setPopKey((k) => k + 1);
-                  if (data.settings.soundAlerts) playTone(620, 0.05, 0.03);
+                  if (data.settings.soundAlerts) playRepTick();
                 } else {
                   if (challengeState === 'active') pauseChallenge(false);
                   else startOrResumeChallenge();
                 }
               }}
-              className={`relative h-48 w-48 rounded-full text-white shadow-xl flex flex-col items-center justify-center select-none active:scale-95 transition-all bg-gradient-to-br ${
+              className={`relative h-44 w-44 rounded-full text-white shadow-xl flex flex-col items-center justify-center select-none active:scale-95 transition-all bg-gradient-to-br ${
                 challengeState === 'resting'
                   ? 'from-amber-500 to-orange-600'
                   : challengeState === 'active'
@@ -808,16 +951,16 @@ export const GymPage: React.FC<GymPageProps> = ({
                   : 'from-slate-800 via-slate-900 to-teal-950'
               }`}
             >
-              <span className="text-[11px] font-mono uppercase tracking-wider opacity-85">
+              <span className="text-[10px] font-mono uppercase tracking-wider opacity-85">
                 {challengeState === 'resting'
                   ? 'Rest timer'
                   : challengeState === 'active'
-                  ? 'Coach counting'
+                  ? 'AI Pace Active'
                   : selected.unit === 'sec'
                   ? 'Tap to hold'
-                  : 'Tap or Start Coach'}
+                  : 'Tap rep or Start'}
               </span>
-              <span className="text-6xl font-bold font-mono tabular-nums my-1 leading-none">
+              <span className="text-5xl font-bold font-mono tabular-nums my-1 leading-none">
                 {challengeState === 'resting'
                   ? `${restLeft}s`
                   : selected.unit === 'sec'
@@ -826,14 +969,14 @@ export const GymPage: React.FC<GymPageProps> = ({
               </span>
               <span className="text-xs font-mono opacity-85">
                 {challengeState === 'resting'
-                  ? 'Wait · breathe'
+                  ? 'Recover · breathe'
                   : `${pct}% of ${targetReps} ${selected.unit}`}
               </span>
             </button>
           </div>
 
-          {/* Primary Voice Coach Controls */}
-          <div className="space-y-2.5">
+          {/* Primary Coach Controls + Mic */}
+          <div className="space-y-2">
             <div className="flex items-center gap-2">
               {challengeState === 'active' ? (
                 <button
@@ -841,7 +984,7 @@ export const GymPage: React.FC<GymPageProps> = ({
                   onClick={() => pauseChallenge(false)}
                   className="flex-1 h-12 rounded-2xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-sm font-bold inline-flex items-center justify-center gap-2"
                 >
-                  <Pause className="w-4 h-4" /> Pause Coach
+                  <Pause className="w-4 h-4" /> Pause Set
                 </button>
               ) : (
                 <button
@@ -850,21 +993,21 @@ export const GymPage: React.FC<GymPageProps> = ({
                   className="flex-1 h-12 rounded-2xl bg-teal-600 hover:bg-teal-500 text-white text-sm font-bold inline-flex items-center justify-center gap-2 active:scale-95 transition"
                 >
                   <Play className="w-4 h-4" />
-                  {challengeState === 'paused' ? 'Resume Voice Coach' : 'Start Voice Coach'}
+                  {challengeState === 'paused' ? 'Resume Set' : 'Start AI Pace'}
                 </button>
               )}
               <button
                 type="button"
-                onClick={toggleMic}
+                onClick={toggleLiveTrainer}
                 className={`h-12 px-4 rounded-2xl border text-xs font-bold inline-flex items-center gap-1.5 transition ${
-                  micOn
+                  liveTrainer.isLive
                     ? 'bg-rose-600 border-rose-600 text-white animate-pulse'
                     : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-teal-500'
                 }`}
-                title="Live zero-token voice commands"
+                title="Hands-free Gemini Live Voice Trainer"
               >
-                {micOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
-                {micOn ? 'Listening' : 'Mic'}
+                {liveTrainer.isLive ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+                {liveTrainer.isLive ? 'Live' : 'Talk'}
               </button>
             </div>
 
@@ -881,7 +1024,7 @@ export const GymPage: React.FC<GymPageProps> = ({
                 onClick={() => saveSet(true)}
                 className="h-10 rounded-xl bg-slate-900 dark:bg-emerald-500 text-white dark:text-slate-950 text-xs font-semibold inline-flex items-center justify-center gap-1"
               >
-                <CheckCircle2 className="w-3.5 h-3.5" /> Done & Next
+                <CheckCircle2 className="w-3.5 h-3.5" /> Save Set
               </button>
               <button
                 type="button"
@@ -899,30 +1042,89 @@ export const GymPage: React.FC<GymPageProps> = ({
             </div>
           </div>
 
-          {/* Quick Zero-Token Command Bar */}
-          <form onSubmit={handleQuickCmdSubmit} className="space-y-1.5">
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                value={quickCmd}
-                onChange={(e) => setQuickCmd(e.target.value)}
-                placeholder='Say/type: "I gave 20 pushups" or "only 5"'
-                className="flex-1 min-w-0 h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D131B] text-xs"
-              />
+          {/* Dedicated Stop-Time / Live Stopwatch Module */}
+          <div className="rounded-2xl bg-slate-50 dark:bg-[#0D131B] border border-slate-200/80 dark:border-slate-800 p-3.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-mono uppercase tracking-wider text-slate-500 inline-flex items-center gap-1">
+                <Timer className="w-3 h-3 text-teal-500" /> Stop-Time & Holds
+              </span>
+              <span className="font-mono font-bold text-lg tabular-nums text-slate-900 dark:text-white">
+                {formatSw(swMs)}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
               <button
-                type="submit"
-                aria-label="Run workout command"
-                className="h-10 w-10 rounded-xl bg-slate-900 dark:bg-teal-500 text-white dark:text-slate-950 flex items-center justify-center shrink-0"
+                type="button"
+                onClick={toggleStopwatch}
+                className={`flex-1 h-9 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1 ${
+                  swRunning
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'bg-slate-900 dark:bg-teal-500 text-white dark:text-slate-950'
+                }`}
               >
-                <Send className="w-3.5 h-3.5" />
+                {swRunning ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                {swRunning ? 'Pause' : swMs > 0 ? 'Resume' : 'Start Stop-Time'}
+              </button>
+              <button
+                type="button"
+                onClick={() => swMs > 0 && setSwLaps((l) => [swMs, ...l.slice(0, 3)])}
+                disabled={swMs === 0}
+                className="px-3 h-9 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium disabled:opacity-40"
+              >
+                Lap
+              </button>
+              {swMs > 0 && (
+                <button
+                  type="button"
+                  onClick={logStopwatchToSession}
+                  className="px-3 h-9 rounded-xl bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1"
+                  title="Stop & save to session"
+                >
+                  <Square className="w-3 h-3 fill-current" /> Log
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={resetStopwatch}
+                aria-label="Reset stop-time"
+                className="h-9 w-9 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
               </button>
             </div>
-            <p className="text-[10px] font-mono text-slate-400">
-              Voice cues (0 tokens): “stop” · “only 5” · “lose power” (2m rest) · “done / next”
-            </p>
+            {swLaps.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {swLaps.map((lap, idx) => (
+                  <span
+                    key={idx}
+                    className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 text-[10px] font-mono text-slate-600 dark:text-slate-300"
+                  >
+                    L{swLaps.length - idx}: {formatSw(lap)}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Quick Command / AI Ask Bar */}
+          <form onSubmit={handleQuickCmdSubmit} className="flex items-center gap-2">
+            <input
+              type="text"
+              value={quickCmd}
+              onChange={(e) => setQuickCmd(e.target.value)}
+              placeholder='Type: "20 incline pushups" or ask AI Coach...'
+              className="flex-1 min-w-0 h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D131B] text-xs"
+            />
+            <button
+              type="submit"
+              aria-label="Run workout command"
+              className="h-10 w-10 rounded-xl bg-slate-900 dark:bg-teal-500 text-white dark:text-slate-950 flex items-center justify-center shrink-0"
+            >
+              <Send className="w-3.5 h-3.5" />
+            </button>
           </form>
 
-          <div className="w-full pt-2.5 border-t border-slate-100 dark:border-slate-800 flex justify-between text-xs font-mono text-slate-500 dark:text-slate-400">
+          <div className="w-full pt-2 border-t border-slate-100 dark:border-slate-800 flex justify-between text-xs font-mono text-slate-500 dark:text-slate-400">
             <span className="inline-flex items-center gap-1">
               <Dumbbell className="w-3.5 h-3.5 text-emerald-500" /> {log.length} sets saved
             </span>
@@ -940,7 +1142,7 @@ export const GymPage: React.FC<GymPageProps> = ({
             {discipline} Library
           </h2>
           <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
-            {visibleExercises.length} male 3D studio guides
+            {visibleExercises.length} studio guides
           </span>
         </div>
 
@@ -962,6 +1164,7 @@ export const GymPage: React.FC<GymPageProps> = ({
                   <img
                     src={ex.image}
                     alt={ex.name}
+                    referrerPolicy="no-referrer"
                     className="w-[205%] max-w-none h-full object-cover object-left group-hover:scale-[1.03] transition-transform duration-300"
                     style={{ transform: 'translateX(-51.8%)' }}
                     loading="lazy"
@@ -984,18 +1187,16 @@ export const GymPage: React.FC<GymPageProps> = ({
         </div>
       </section>
 
-      {/* Multi-Slot Daily Training Scheduler (Morning / Evening / Night) */}
+      {/* Multi-Slot Daily Training Scheduler */}
       <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white inline-flex items-center gap-2">
-              <Clock className="w-4 h-4 text-teal-500" />
-              Daily Training Schedule
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Schedule up to 3 sessions per day — Core alerts you at each slot in 12-hour time.
-            </p>
-          </div>
+        <div>
+          <h2 className="text-lg font-bold text-slate-900 dark:text-white inline-flex items-center gap-2">
+            <Clock className="w-4 h-4 text-teal-500" />
+            Daily Training Schedule
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Schedule Morning Strength, Home & Wall, or Night Bed Workouts in 12-hour time.
+          </p>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           {schedule.map((slot) => (

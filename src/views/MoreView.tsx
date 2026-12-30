@@ -9,6 +9,7 @@ import {
   Sun,
   Trash2,
   Upload,
+  Volume2,
 } from 'lucide-react';
 import { MiniRing } from '../components/Charts';
 import {
@@ -17,8 +18,20 @@ import {
   JournalEntry,
   ModuleToggles,
   NavTab,
+  TTSEngine,
   UserSettings,
+  VoiceName,
 } from '../types/core';
+import {
+  AmbientSoundId,
+  getLocalMaleVoices,
+  LocalVoiceOption,
+  onLocalVoicesChanged,
+  speakCoachSpeech,
+  startAmbientSound,
+  stopActiveSpeech,
+  stopAmbientSound,
+} from '../utils/audio';
 import { formatShortDate, getMoodLabel, toDateKey } from '../utils/date';
 
 interface MoreViewProps {
@@ -98,6 +111,8 @@ export const MoreView: React.FC<MoreViewProps> = ({
   const [running, setRunning] = useState(false);
   const [sessionTask, setSessionTask] = useState('');
   const [focusMessage, setFocusMessage] = useState('');
+  const [ambient, setAmbient] = useState<AmbientSoundId>('none');
+  const focusEndsAtRef = useRef<number>(0);
 
   // Journal form state
   const [jMood, setJMood] = useState(4);
@@ -110,33 +125,50 @@ export const MoreView: React.FC<MoreViewProps> = ({
   // Backup feedback
   const [feedback, setFeedback] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
+  const [localVoices, setLocalVoices] = useState<LocalVoiceOption[]>(() => getLocalMaleVoices());
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const sync = () => setLocalVoices(getLocalMaleVoices());
+    sync();
+    return onLocalVoicesChanged(sync);
+  }, []);
 
   const todayKey = toDateKey();
   const totalSeconds = mode.minutes * 60;
 
+  // Drift-proof timestamp ticker for Focus timer
   useEffect(() => {
     if (!running) return;
+    focusEndsAtRef.current = Date.now() + secondsLeft * 1000;
     const id = window.setInterval(() => {
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          window.clearInterval(id);
-          setRunning(false);
-          playSoftChime();
-          onLogFocus({
-            date: todayKey,
-            minutes: mode.minutes,
-            mode: mode.id,
-            taskTitle: sessionTask.trim() || `${mode.label} session`,
-          });
-          setFocusMessage(`Saved ${mode.minutes} min ${mode.label.toLowerCase()} session.`);
-          return mode.minutes * 60;
-        }
-        return prev - 1;
-      });
-    }, 1000);
+      const rem = Math.max(0, Math.ceil((focusEndsAtRef.current - Date.now()) / 1000));
+      setSecondsLeft(rem);
+    }, 250);
     return () => window.clearInterval(id);
-  }, [running, mode, sessionTask, onLogFocus, todayKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [running, mode.id]);
+
+  // Pure completion handler (never inside setState updater)
+  useEffect(() => {
+    if (!running || secondsLeft > 0) return;
+    setRunning(false);
+    setSecondsLeft(mode.minutes * 60);
+    playSoftChime();
+    onLogFocus({
+      date: todayKey,
+      minutes: mode.minutes,
+      mode: mode.id,
+      taskTitle: sessionTask.trim() || `${mode.label} session`,
+    });
+    setFocusMessage(`Saved ${mode.minutes} min ${mode.label.toLowerCase()} session.`);
+  }, [running, secondsLeft, mode, sessionTask, onLogFocus, todayKey]);
+
+  useEffect(() => {
+    return () => {
+      stopAmbientSound();
+    };
+  }, []);
 
   const switchMode = (next: typeof TIMER_MODES[number]) => {
     setRunning(false);
@@ -339,13 +371,50 @@ export const MoreView: React.FC<MoreViewProps> = ({
             {focusMessage && (
               <p className="text-xs font-medium text-teal-700 dark:text-teal-300">{focusMessage}</p>
             )}
+
+            {/* Inline Focus Soundscape */}
+            <div className="w-full pt-4 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-center gap-2">
+              <span className="text-xs text-slate-500 dark:text-slate-400 inline-flex items-center gap-1 mr-1">
+                <Volume2 className="w-3.5 h-3.5 text-teal-500" /> Soundscape:
+              </span>
+              {(
+                [
+                  { id: 'none', label: 'Off' },
+                  { id: 'brown', label: 'Brown Noise' },
+                  { id: 'rain', label: 'Soft Rain' },
+                  { id: 'ocean', label: 'Ocean' },
+                ] as const
+              ).map((snd) => (
+                <button
+                  key={snd.id}
+                  type="button"
+                  onClick={() => {
+                    setAmbient(snd.id);
+                    if (snd.id === 'none') stopAmbientSound();
+                    else startAmbientSound(snd.id, 0.45);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                    ambient === snd.id
+                      ? 'bg-slate-900 text-white dark:bg-teal-500 dark:text-slate-950'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {snd.label}
+                </button>
+              ))}
+            </div>
           </section>
 
           <section className="lg:col-span-5 bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col justify-between gap-4">
             <div>
-              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                Today&apos;s Sessions
-              </h2>
+              <div className="flex items-baseline justify-between gap-2">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                  Today&apos;s Sessions
+                </h2>
+                <span className="text-xs font-mono tabular-nums text-teal-600 dark:text-teal-400">
+                  {todaySessions.reduce((sum, s) => sum + s.minutes, 0)} / {data.settings.focusGoalMinutes}m goal
+                </span>
+              </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Completed sessions automatically update your Focus chart
               </p>
@@ -645,6 +714,40 @@ export const MoreView: React.FC<MoreViewProps> = ({
                 />
               </label>
               <label className="block">
+                <span className="text-xs text-slate-500 dark:text-slate-400">Calorie goal (kcal)</span>
+                <input
+                  type="number"
+                  step={50}
+                  min={1000}
+                  value={data.settings.calorieGoal ?? 2200}
+                  onChange={(e) => onUpdateSettings({ calorieGoal: Number(e.target.value) || 2200 })}
+                  className="mt-1 w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 font-mono"
+                />
+              </label>
+              <label className="block">
+                <span className="text-xs text-slate-500 dark:text-slate-400">Protein goal (grams)</span>
+                <input
+                  type="number"
+                  step={5}
+                  min={40}
+                  value={data.settings.proteinGoalGrams ?? 140}
+                  onChange={(e) => onUpdateSettings({ proteinGoalGrams: Number(e.target.value) || 140 })}
+                  className="mt-1 w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 font-mono"
+                />
+              </label>
+              <label className="block">
+                <span className="text-xs text-slate-500 dark:text-slate-400">Screen-time limit (hrs)</span>
+                <input
+                  type="number"
+                  step={0.5}
+                  min={0.5}
+                  max={12}
+                  value={data.settings.screenTimeLimitHours ?? 3}
+                  onChange={(e) => onUpdateSettings({ screenTimeLimitHours: Number(e.target.value) || 3 })}
+                  className="mt-1 w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 font-mono"
+                />
+              </label>
+              <label className="block">
                 <span className="text-xs text-slate-500 dark:text-slate-400">Wake-up alarm</span>
                 <input
                   type="time"
@@ -662,6 +765,211 @@ export const MoreView: React.FC<MoreViewProps> = ({
                   className="mt-1 w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 font-mono"
                 />
               </label>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                    Screen-Time Overuse Alerts
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Warn with voice & lock screen if active screen time crosses limit
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={data.settings.screenTimeAlertEnabled ?? true}
+                  onClick={() =>
+                    onUpdateSettings({
+                      screenTimeAlertEnabled: !(data.settings.screenTimeAlertEnabled ?? true),
+                    })
+                  }
+                  className={`w-11 h-6 rounded-full transition-colors p-0.5 shrink-0 ${
+                    (data.settings.screenTimeAlertEnabled ?? true)
+                      ? 'bg-teal-600 dark:bg-teal-500'
+                      : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                      (data.settings.screenTimeAlertEnabled ?? true)
+                        ? 'translate-x-5'
+                        : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                    Talkative Motivating AI Coach
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Rich, energetic male mentor conversation vs short crisp coaching
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={data.settings.talkativeCoach ?? true}
+                  onClick={() =>
+                    onUpdateSettings({
+                      talkativeCoach: !(data.settings.talkativeCoach ?? true),
+                    })
+                  }
+                  className={`w-11 h-6 rounded-full transition-colors p-0.5 shrink-0 ${
+                    (data.settings.talkativeCoach ?? true)
+                      ? 'bg-teal-600 dark:bg-teal-500'
+                      : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                      (data.settings.talkativeCoach ?? true) ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* Voice & Phone TTS Engine (Lightweight Local Male TTS for Low-End Phones) */}
+          <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-white inline-flex items-center gap-2">
+                  <Volume2 className="w-4 h-4 text-teal-500" />
+                  Phone Voice &amp; Local Male TTS
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                  Local Phone mode uses your phone&apos;s built-in hardware Google/Apple Speech engine (0 MB extra download, near-zero RAM, works smoothly on budget phones &amp; offline).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  speakCoachSpeech(
+                    `Stay focused ${data.settings.name}. Posture tall, chest proud, one disciplined rep at a time.`,
+                    data.settings,
+                    'Deep, calm, authoritative, grounded male Stoic mentor voice',
+                    { isCue: false }
+                  )
+                }
+                className="px-3.5 h-9 rounded-xl bg-teal-600 text-white text-xs font-semibold shrink-0 hover:bg-teal-700 active:scale-95 transition"
+              >
+                Test Voice
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: 'local' as TTSEngine, label: 'Local Male', sub: '0MB · Budget Phone' },
+                  { id: 'hybrid' as TTSEngine, label: 'Hybrid', sub: 'Local Cues + AI' },
+                  { id: 'gemini' as TTSEngine, label: 'Gemini AI', sub: 'Cloud Male HD' },
+                ] as const
+              ).map((modeOpt) => {
+                const active = (data.settings.ttsEngine || 'local') === modeOpt.id;
+                return (
+                  <button
+                    key={modeOpt.id}
+                    type="button"
+                    onClick={() => onUpdateSettings({ ttsEngine: modeOpt.id })}
+                    className={`p-3 rounded-xl border text-left transition-all ${
+                      active
+                        ? 'bg-teal-50 dark:bg-teal-950/40 border-teal-500 text-teal-900 dark:text-teal-200'
+                        : 'bg-slate-50 dark:bg-[#0D131B] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <p className="text-xs font-bold">{modeOpt.label}</p>
+                    <p className="text-[10px] opacity-80 mt-0.5">{modeOpt.sub}</p>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+              <label className="block">
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  On-Device Male Voice ({localVoices.length} detected)
+                </span>
+                <select
+                  value={data.settings.localVoiceURI || ''}
+                  onChange={(e) => onUpdateSettings({ localVoiceURI: e.target.value })}
+                  className="mt-1 w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 text-xs font-medium"
+                >
+                  <option value="">
+                    Auto Ranked Male ({localVoices[0]?.name || 'Phone Default Male'})
+                  </option>
+                  {localVoices.map((v) => (
+                    <option key={v.voiceURI} value={v.voiceURI}>
+                      {v.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block">
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  Cloud Male Voice Persona (Hybrid / Gemini)
+                </span>
+                <select
+                  value={data.settings.voiceName}
+                  onChange={(e) => onUpdateSettings({ voiceName: e.target.value as VoiceName })}
+                  className="mt-1 w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 text-xs font-medium"
+                >
+                  <option value="Charon">Charon · Deep Stoic Male</option>
+                  <option value="Fenrir">Fenrir · Bold Mentor Male</option>
+                  <option value="Puck">Puck · Crisp Coach Male</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+              <label className="block space-y-1.5">
+                <div className="flex justify-between text-xs text-slate-500 dark:text-slate-400">
+                  <span>Speech Speed</span>
+                  <span className="font-mono">{(data.settings.localVoiceRate ?? 0.98).toFixed(2)}×</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.8}
+                  max={1.2}
+                  step={0.02}
+                  value={data.settings.localVoiceRate ?? 0.98}
+                  onChange={(e) => onUpdateSettings({ localVoiceRate: Number(e.target.value) })}
+                  className="w-full accent-teal-600"
+                />
+              </label>
+
+              <label className="block space-y-1.5">
+                <div className="flex justify-between text-xs text-slate-500 dark:text-slate-400">
+                  <span>Masculine Pitch Tone</span>
+                  <span className="font-mono">{(data.settings.localVoicePitch ?? 0.9).toFixed(2)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.75}
+                  max={1.05}
+                  step={0.02}
+                  value={data.settings.localVoicePitch ?? 0.9}
+                  onChange={(e) => onUpdateSettings({ localVoicePitch: Number(e.target.value) })}
+                  className="w-full accent-teal-600"
+                />
+              </label>
+            </div>
+
+            <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800/80 text-[11px] text-slate-500 dark:text-slate-400">
+              <span>Tip: On Android, Settings → Speech Services by Google → English Male voice gives studio quality offline.</span>
+              <button
+                type="button"
+                onClick={stopActiveSpeech}
+                className="ml-2 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium shrink-0"
+              >
+                Stop
+              </button>
             </div>
           </section>
 

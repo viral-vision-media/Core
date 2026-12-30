@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Bell, Droplets, Minus, RotateCcw, Sparkles } from 'lucide-react';
 import { BarChart } from '../components/Charts';
 import { CoreData, Reminder } from '../types/core';
-import { playTone } from '../utils/audio';
+import { playWaterPourSfx, unlockAudio } from '../utils/audio';
 import { emptyDailyMetrics, formatHHMM12h, formatWeekdayShort, getLastNDays, toDateKey } from '../utils/date';
 
 interface WaterPageProps {
@@ -25,7 +25,7 @@ export const WaterPage: React.FC<WaterPageProps> = ({
   const metrics = data.dailyLogs[todayKey] || emptyDailyMetrics();
   const goal = Math.max(500, data.settings.waterGoalMl);
   const pct = Math.min(100, Math.round((metrics.waterMl / goal) * 100));
-  const waveTopPx = 228 - Math.round((pct / 100) * 208);
+  const waveTopPx = 228 - Math.round((pct / 100) * 212);
 
   const waterReminder: Reminder | undefined = data.reminders.find((r) => r.category === 'Water');
 
@@ -40,11 +40,12 @@ export const WaterPage: React.FC<WaterPageProps> = ({
   const remaining = Math.max(0, goal - metrics.waterMl);
 
   const log = (amt: number) => {
+    unlockAudio();
     onAddWater(todayKey, amt);
     if (amt > 0) {
       setPourKey((k) => k + 1);
-      if (data.settings.soundAlerts) playTone(587, 0.14, 0.04);
-      if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(12);
+      if (data.settings.soundAlerts) playWaterPourSfx(amt);
+      if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate([12, 24, 16]);
     }
   };
 
@@ -57,7 +58,7 @@ export const WaterPage: React.FC<WaterPageProps> = ({
             Water Intake
           </h1>
           <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400 max-w-xl">
-            Stay steady through the day. Tap any quick amount or glass to pour into your vessel.
+            Stay steady through the day. Tap any quick amount or cup to pour with water sound effects.
           </p>
         </div>
 
@@ -78,22 +79,36 @@ export const WaterPage: React.FC<WaterPageProps> = ({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        {/* Centerpiece Animated Wave Vessel */}
+        {/* Centerpiece Fluid Animated Wave Vessel */}
         <section className="lg:col-span-5 bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-8 flex flex-col items-center justify-between gap-7">
           <div
-            className={`relative w-60 h-60 rounded-full border-4 overflow-hidden bg-slate-50 dark:bg-[#0A131F] shadow-inner flex items-center justify-center transition-all ${
+            className={`relative w-60 h-60 rounded-full border-4 overflow-hidden bg-gradient-to-b from-slate-50 to-sky-50/70 dark:from-[#0A131F] dark:to-[#07101A] shadow-inner flex items-center justify-center transition-all ${
               pct >= 100
                 ? 'border-cyan-400 animate-goal-glow'
                 : 'border-sky-200/90 dark:border-sky-900/80'
             }`}
           >
-            {/* Animated Falling Pour Droplets */}
+            {/* Glass Specular Reflection Arcs */}
+            <div className="pointer-events-none absolute top-3 left-6 w-14 h-28 rounded-full bg-white/35 dark:bg-white/10 blur-[2px] -rotate-24 z-20" />
+            <div className="pointer-events-none absolute bottom-4 right-6 w-8 h-16 rounded-full bg-cyan-200/20 blur-[3px] -rotate-20 z-20" />
+
+            {/* Falling Pour Droplets & Splash Crown Ring */}
             {pourKey > 0 && (
-              <div key={`pour-${pourKey}`} className="pointer-events-none absolute inset-x-0 top-0 z-20 flex justify-center gap-5">
-                <span className="h-3.5 w-2.5 rounded-full bg-gradient-to-b from-cyan-200 to-sky-500 animate-droplet-1" />
-                <span className="h-4 w-3 rounded-full bg-gradient-to-b from-white to-sky-400 animate-droplet-2" />
-                <span className="h-3 w-2.5 rounded-full bg-gradient-to-b from-cyan-100 to-sky-500 animate-droplet-3" />
-              </div>
+              <>
+                <div
+                  key={`pour-${pourKey}`}
+                  className="pointer-events-none absolute inset-x-0 top-0 z-20 flex justify-center gap-4"
+                >
+                  <span className="h-3.5 w-2.5 rounded-full bg-gradient-to-b from-cyan-100 to-sky-500 animate-droplet-1" />
+                  <span className="h-5 w-3 rounded-full bg-gradient-to-b from-white to-sky-400 animate-droplet-2" />
+                  <span className="h-3 w-2.5 rounded-full bg-gradient-to-b from-cyan-100 to-sky-500 animate-droplet-3" />
+                </div>
+                <div
+                  key={`splash-${pourKey}`}
+                  className="pointer-events-none absolute left-1/2 -translate-x-1/2 w-24 h-7 rounded-full border-2 border-cyan-200/80 z-20 animate-splash-ring"
+                  style={{ top: `${Math.max(24, waveTopPx - 8)}px` }}
+                />
+              </>
             )}
 
             {/* Rising Wave Liquid */}
@@ -101,10 +116,10 @@ export const WaterPage: React.FC<WaterPageProps> = ({
               className="absolute left-0 right-0 bottom-0 transition-all duration-700 ease-out"
               style={{ top: `${waveTopPx}px` }}
             >
-              {/* Glowing Meniscus Line */}
-              <div className="absolute -top-0.5 inset-x-0 h-1 bg-cyan-200/70 blur-[2px] z-10" />
+              {/* Luminous Meniscus Edge */}
+              <div className="absolute -top-0.5 inset-x-0 h-1.5 bg-gradient-to-r from-cyan-200/60 via-white/80 to-cyan-200/60 blur-[1.5px] z-10" />
               <svg
-                className="absolute -top-5 left-0 w-[200%] h-7 text-cyan-300/70 dark:text-sky-400/50 animate-wave-slow"
+                className="absolute -top-5 left-0 w-[200%] h-7 text-cyan-300/75 dark:text-sky-300/55 animate-wave-slow"
                 viewBox="0 0 1200 120"
                 preserveAspectRatio="none"
               >
@@ -118,10 +133,13 @@ export const WaterPage: React.FC<WaterPageProps> = ({
                 <path fill="currentColor" d="M0,60 C200,0 400,120 600,60 C800,0 1000,120 1200,60 L1200,120 L0,120 Z" />
               </svg>
               <div className="relative w-full h-full bg-gradient-to-b from-sky-500 via-cyan-600 to-blue-700 dark:from-sky-400 dark:via-cyan-500 dark:to-blue-800 overflow-hidden">
+                {/* Underwater Caustic Shimmer */}
+                <div className="pointer-events-none absolute inset-x-0 top-2 h-16 bg-gradient-to-r from-transparent via-cyan-200/35 to-transparent blur-md animate-caustic" />
                 {/* Rising Micro-Bubbles */}
-                <span className="absolute bottom-2 left-[22%] h-2.5 w-2.5 rounded-full bg-white/40 animate-bubble-1" />
-                <span className="absolute bottom-1 left-[58%] h-3.5 w-3.5 rounded-full bg-cyan-100/35 animate-bubble-2" />
-                <span className="absolute bottom-3 left-[78%] h-2 w-2 rounded-full bg-white/45 animate-bubble-3" />
+                <span className="absolute bottom-2 left-[18%] h-2.5 w-2.5 rounded-full bg-white/45 animate-bubble-1" />
+                <span className="absolute bottom-1 left-[45%] h-3.5 w-3.5 rounded-full bg-cyan-100/40 animate-bubble-2" />
+                <span className="absolute bottom-3 left-[72%] h-2 w-2 rounded-full bg-white/50 animate-bubble-3" />
+                <span className="absolute bottom-4 left-[85%] h-1.5 w-1.5 rounded-full bg-cyan-100/55 animate-bubble-1" />
               </div>
             </div>
 
@@ -146,7 +164,7 @@ export const WaterPage: React.FC<WaterPageProps> = ({
                 key={amt}
                 type="button"
                 onClick={() => log(amt)}
-                className="h-12 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-mono font-semibold active:scale-95 transition inline-flex items-center justify-center gap-1"
+                className="h-12 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-mono font-semibold active:scale-95 transition inline-flex items-center justify-center gap-1 shadow-sm shadow-sky-600/20"
               >
                 <Droplets className="w-3.5 h-3.5 opacity-85" /> +{amt} ml
               </button>

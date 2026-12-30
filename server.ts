@@ -1,9 +1,11 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
 import fs from 'fs';
+import { createServer } from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
+import { WebSocketServer, WebSocket } from 'ws';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,7 +17,7 @@ const ai = new GoogleGenAI({
   httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
 });
 
-// Dedicated v1beta client for Gemini TTS and audio transcription
+// Dedicated v1beta client for Gemini Live API, TTS, and transcription
 const audioAi = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   apiVersion: 'v1beta',
@@ -152,15 +154,31 @@ const AGENT_TOOLS = [
       type: 'object',
       properties: {
         minutes: { type: 'number' },
-        workoutType: { type: 'string', description: 'e.g., Strength, Running, Walking, Bodyweight, Yoga.' },
+        workoutType: {
+          type: 'string',
+          description: 'e.g., Incline Push-Ups, Decline Push-Ups, Wall Sit, Bed Workout, Calisthenics, Yoga.',
+        },
       },
       required: ['minutes'],
     },
   },
   {
     type: 'function' as const,
+    name: 'log_screen_time',
+    description: 'Set or log today phone screen time in hours to monitor phone discipline.',
+    parameters: {
+      type: 'object',
+      properties: {
+        hours: { type: 'number', description: 'Total screen time hours today (e.g. 2.5).' },
+      },
+      required: ['hours'],
+    },
+  },
+  {
+    type: 'function' as const,
     name: 'add_reminder',
-    description: 'Create a reminder for water, breathing, gym/exercise, focus, sleep, or custom habit.',
+    description:
+      'Create a reminder for water, breathing, gym/exercise, room/bed making/cleaning, shower/care, focus, sleep, or posture/screen breaks.',
     parameters: {
       type: 'object',
       properties: {
@@ -168,9 +186,25 @@ const AGENT_TOOLS = [
         time: { type: 'string', description: '24-hour time HH:MM, e.g. 08:30 or 18:00.' },
         category: {
           type: 'string',
-          enum: ['Water', 'Breathing', 'Gym', 'Focus', 'Sleep', 'Stoic', 'Meal', 'Care', 'Wake', 'Posture', 'General'],
+          enum: [
+            'Water',
+            'Breathing',
+            'Gym',
+            'Focus',
+            'Sleep',
+            'Stoic',
+            'Meal',
+            'Care',
+            'Room',
+            'Wake',
+            'Posture',
+            'General',
+          ],
         },
-        intervalMinutes: { type: 'number', description: 'Optional repeating interval in minutes (e.g. 60 for hourly). Use 0 for daily at exact time.' },
+        intervalMinutes: {
+          type: 'number',
+          description: 'Optional repeating interval in minutes (e.g. 60 for hourly). Use 0 for daily at exact time.',
+        },
       },
       required: ['title', 'category'],
     },
@@ -214,13 +248,16 @@ const AGENT_TOOLS = [
   {
     type: 'function' as const,
     name: 'log_meal',
-    description: 'Log a meal (Breakfast, Lunch, Dinner, or Snack) eaten today with optional calories.',
+    description: 'Log a meal (Breakfast, Lunch, Dinner, or Snack) eaten today with calories and macros.',
     parameters: {
       type: 'object',
       properties: {
         type: { type: 'string', enum: ['Breakfast', 'Lunch', 'Dinner', 'Snack'] },
         description: { type: 'string', description: 'What was eaten.' },
         calories: { type: 'number', description: 'Optional approximate calories.' },
+        proteinGrams: { type: 'number', description: 'Optional approximate protein in grams.' },
+        carbsGrams: { type: 'number', description: 'Optional approximate carbs in grams.' },
+        fatGrams: { type: 'number', description: 'Optional approximate fat in grams.' },
       },
       required: ['type', 'description'],
     },
@@ -228,11 +265,15 @@ const AGENT_TOOLS = [
   {
     type: 'function' as const,
     name: 'log_care',
-    description: 'Check off daily hygiene & self-care (morning shower/bath, morning skincare, or night skincare).',
+    description:
+      'Check off daily hygiene, grooming & room environment (shower/bath, morning skincare, night skincare, make bed, open windows, clean room).',
     parameters: {
       type: 'object',
       properties: {
-        item: { type: 'string', enum: ['bath', 'skincareAm', 'skincarePm'] },
+        item: {
+          type: 'string',
+          enum: ['bath', 'skincareAm', 'skincarePm', 'makeBed', 'openWindows', 'cleanRoom'],
+        },
         done: { type: 'boolean' },
       },
       required: ['item'],
@@ -294,6 +335,7 @@ const AGENT_TOOLS = [
             'habits',
             'counters',
             'tasks',
+            'routines',
             'goals',
             'water',
             'breathing',
@@ -359,13 +401,158 @@ function formatApiError(err: unknown): { status: number; message: string } {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '12mb' }));
+  app.use(express.json({ limit: '20mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
       ok: true,
       aiConfigured: Boolean(process.env.GEMINI_API_KEY),
     });
+  });
+
+  // Multimodal Photo Calorie & Protein Scanner
+  app.post('/api/nutrition/analyze', async (req: Request, res: Response) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({
+        error: 'Gemini API is not configured yet. Please add GEMINI_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+
+    try {
+      const imageBase64 = String(req.body?.imageBase64 || '').trim();
+      const mimeType = String(req.body?.mimeType || 'image/jpeg').split(';')[0];
+      const mealType = String(req.body?.mealType || 'Meal');
+      const note = String(req.body?.note || '').trim();
+
+      if (!imageBase64) {
+        res.status(400).json({ error: 'Food image is required.' });
+        return;
+      }
+
+      const schema = {
+        type: 'object',
+        properties: {
+          dishName: { type: 'string', description: 'Clear concise meal description.' },
+          calories: { type: 'number', description: 'Estimated total calories (kcal).' },
+          proteinGrams: { type: 'number', description: 'Estimated protein in grams.' },
+          carbsGrams: { type: 'number', description: 'Estimated carbohydrates in grams.' },
+          fatGrams: { type: 'number', description: 'Estimated dietary fat in grams.' },
+          summary: { type: 'string', description: 'Brief portion breakdown in plain English.' },
+          coachTip: { type: 'string', description: 'Direct 1-sentence male discipline coach nutrition tip.' },
+        },
+        required: ['dishName', 'calories', 'proteinGrams', 'carbsGrams', 'fatGrams', 'summary', 'coachTip'],
+      };
+
+      const prompt = [
+        `Analyze this food photo logged for ${mealType}.`,
+        note ? `Extra user context: "${note}".` : '',
+        'Estimate realistic portion sizes, total calories (kcal), protein (g), carbs (g), and fat (g). Return clean strict JSON matching the schema.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: [
+          {
+            type: 'image',
+            data: imageBase64,
+            mime_type: mimeType,
+          },
+          {
+            type: 'text',
+            text: prompt,
+          },
+        ],
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema,
+        },
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      });
+
+      const raw = (interaction.output_text || '').trim();
+      const jsonMatch = raw.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        res.status(502).json({ error: 'Could not parse nutrition estimate from photo.' });
+        return;
+      }
+
+      const parsed = JSON.parse(jsonMatch[0]) as {
+        dishName?: string;
+        calories?: number;
+        proteinGrams?: number;
+        carbsGrams?: number;
+        fatGrams?: number;
+        summary?: string;
+        coachTip?: string;
+      };
+
+      res.json({
+        dishName: String(parsed.dishName || 'Analyzed Meal').trim(),
+        calories: Math.max(0, Math.round(Number(parsed.calories) || 0)),
+        proteinGrams: Math.max(0, Math.round(Number(parsed.proteinGrams) || 0)),
+        carbsGrams: Math.max(0, Math.round(Number(parsed.carbsGrams) || 0)),
+        fatGrams: Math.max(0, Math.round(Number(parsed.fatGrams) || 0)),
+        summary: String(parsed.summary || '').trim(),
+        coachTip: String(parsed.coachTip || '').trim(),
+      });
+    } catch (err) {
+      const { status, message } = formatApiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // Dynamic Real-Time AI Workout Line (replaces static canned strings)
+  app.post('/api/voice/workout-line', async (req: Request, res: Response) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({
+        error: 'Gemini API is not configured yet.',
+      });
+      return;
+    }
+
+    try {
+      const name = String(req.body?.name || 'Buddy').trim();
+      const exercise = String(req.body?.exercise || 'Push-Ups').trim();
+      const discipline = String(req.body?.discipline || 'Calisthenics').trim();
+      const event = String(req.body?.event || 'midpoint').trim();
+      const setNum = Number(req.body?.setNum || 1);
+      const totalSets = Number(req.body?.totalSets || 3);
+      const current = Number(req.body?.current || 0);
+      const target = Number(req.body?.target || 15);
+      const unit = String(req.body?.unit || 'reps');
+
+      const prompt = [
+        `Athlete: ${name}. Discipline: ${discipline}. Exercise: ${exercise}.`,
+        `Event: ${event}. Set ${setNum} of ${totalSets}. Progress: ${current}/${target} ${unit}.`,
+        discipline === 'Bed Workout'
+          ? 'Tone: calm, restorative, grounding male night/morning mobility trainer.'
+          : 'Tone: fierce, motivating, crisp male athletic coach speaking live right beside them.',
+        'Generate 1 to 2 short high-impact spoken sentences (max 28 words). No markdown, no hashtags, no emojis.',
+      ].join('\n');
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: prompt,
+        system_instruction:
+          'You are Core Coach inside a live workout session. Speak naturally like a real gym/mobility trainer right next to the user.',
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      });
+
+      res.json({
+        text:
+          interaction.output_text?.trim() ||
+          `Lock your core on ${exercise}, ${name}. Stay disciplined and finish this set strong.`,
+      });
+    } catch (err) {
+      const { status, message } = formatApiError(err);
+      res.status(status).json({ error: message });
+    }
   });
 
   app.post('/api/agent', async (req: Request, res: Response) => {
@@ -384,31 +571,35 @@ async function startServer() {
       }
 
       const contextSummary = String(req.body?.contextSummary || '');
+      const talkative = req.body?.talkative !== false;
       const history: HistoryMessage[] = Array.isArray(req.body?.history)
-        ? req.body.history.slice(-8)
+        ? req.body.history.slice(-10)
         : [];
 
       const systemInstruction = [
-        'You are Core Coach, a grounded, sharp, masculine, encouraging personal discipline mentor built inside the Core app.',
-        'You have full control over Core: habits, counters, water, sleep, meals, skincare/bath, mood, energy, workouts, tasks, routines, reminders, morning alarm, journal, and screen navigation.',
-        'Analyze BOTH today AND yesterday (especially anything missed yesterday), plus 7-day/30-day momentum, live 12-hour time, and weather when giving advice or motivation.',
-        'Always speak in concise, natural, human sentences (1–3 crisp sentences, zero markdown asterisks, zero robotic clichés) so it sounds great spoken aloud by a calm male voice.',
-        'When the user asks to add, update, log, remove, complete, change the alarm, or open a page, call the matching tool immediately.',
-        'If the user asks you to read other apps\' screen time or control external Android apps, be honest that as a web app Core only tracks what is logged inside Core.',
+        'You are Core Coach — a deeply engaged, charismatic, grounded masculine mentor & tactical accountability partner built inside the Core app.',
+        'You control EVERYTHING in Core via tools: habits, counters, water, calories/protein/meals, sleep, morning/night room habits (making bed, opening windows, cleaning room), shower & skincare, screen time discipline, workouts (Calisthenics, Incline/Decline Push-Ups, Wall Sit, Bed Workout, Yoga, Stretching, Meditation), tasks, routines, reminders, morning alarm, journal, and page navigation.',
+        'Analyze today, yesterday (call out anything missed!), 7-day trends, calories vs protein target, room & hygiene status, live 12-hour time, screen time warnings, and weather.',
+        talkative
+          ? 'The user wants rich, motivating, engaging coaching dialogue! Speak warmly and boldly like a real-life coach sitting across from them (3–5 natural conversational sentences with vivid encouragement, practical next steps, and accountability — zero markdown asterisks, zero bullet formatting, natural cadence when read aloud).'
+          : 'Keep responses crisp and direct (1–3 natural spoken sentences, zero markdown asterisks).',
+        'Whenever the user asks to log food, protein, workouts, room chores, water, screen time, alarms, reminders, or open any screen, invoke the matching tool immediately.',
+        'Be transparent that web browsers only track screen time spent inside Core unless the user logs device totals.',
         contextSummary ? `Live Core Snapshot:\n${contextSummary}` : '',
       ]
         .filter(Boolean)
         .join('\n\n');
 
-      const transcriptInput = history.length > 0
-        ? [
-            ...history.map((h) => ({
-              type: h.role === 'user' ? ('user_input' as const) : ('model_output' as const),
-              content: [{ type: 'text' as const, text: String(h.text || '') }],
-            })),
-            { type: 'user_input' as const, content: [{ type: 'text' as const, text: message }] },
-          ]
-        : message;
+      const transcriptInput =
+        history.length > 0
+          ? [
+              ...history.map((h) => ({
+                type: h.role === 'user' ? ('user_input' as const) : ('model_output' as const),
+                content: [{ type: 'text' as const, text: String(h.text || '') }],
+              })),
+              { type: 'user_input' as const, content: [{ type: 'text' as const, text: message }] },
+            ]
+          : message;
 
       const interaction1 = await ai.interactions.create({
         model: 'gemini-helium',
@@ -452,11 +643,11 @@ async function startServer() {
           store: false,
         });
 
-        reply = interaction2.output_text?.trim() || 'Done! I updated that in Core for you.';
+        reply = interaction2.output_text?.trim() || 'Done! Updated right inside Core — keep pressing forward.';
       }
 
       if (!reply) {
-        reply = 'All set — how else can I help you grow today?';
+        reply = 'Locked in and ready. Tell me what you want to conquer next.';
       }
 
       res.json({ reply, actions: executedActions });
@@ -475,7 +666,7 @@ async function startServer() {
     }
 
     try {
-      const text = String(req.body?.text || '').trim().slice(0, 600);
+      const text = String(req.body?.text || '').trim().slice(0, 800);
       if (!text) {
         res.status(400).json({ error: 'Text is required for speech.' });
         return;
@@ -580,16 +771,19 @@ async function startServer() {
       const occasion = String(req.body?.occasion || 'daily').trim();
       const timeText = String(req.body?.timeText || '').trim();
       const name = String(req.body?.name || 'friend').trim();
-      const battery = req.body?.battery !== undefined && req.body?.battery !== null ? Number(req.body.battery) : null;
+      const battery =
+        req.body?.battery !== undefined && req.body?.battery !== null
+          ? Number(req.body.battery)
+          : null;
       const summary = String(req.body?.summary || '').trim();
 
       const prompt = [
-        `Generate a short, grounded, natural spoken discipline reminder for ${name}.`,
+        `Generate a grounded, human spoken discipline check-in for ${name}.`,
         timeText ? `Current local time: ${timeText}.` : '',
         occasion ? `Moment / trigger: ${occasion}.` : '',
         battery !== null && !Number.isNaN(battery) ? `Device battery: ${battery}%.` : '',
         summary ? `Today's snapshot: ${summary}.` : '',
-        'Rules: 1 to 2 crisp sentences maximum. No markdown, no hashtags, no emojis, no robotic clichés. Blend calm Stoic strength with a direct practical nudge.',
+        'Rules: 1 to 3 crisp, natural human sentences. No markdown, no hashtags, no emojis, no robotic clichés. Sound like a respected male mentor.',
       ]
         .filter(Boolean)
         .join('\n');
@@ -700,11 +894,16 @@ async function startServer() {
 
   const isProd = process.env.NODE_ENV === 'production';
   const distDir = path.resolve(__dirname, 'dist');
+  const server = createServer(app);
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: hmrDisabled ? false : { server },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -715,8 +914,159 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Core server listening on http://localhost:${PORT}`);
+  // Dedicated upgrade handler for Gemini 4 Live Audio (/ws/live) without interfering with Vite/proxy upgrades
+  const wss = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (request, socket, head) => {
+    const rawUrl = request.url || '/';
+    const pathname = rawUrl.split('?')[0];
+    if (pathname === '/ws/live') {
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
+      });
+    }
+  });
+
+  wss.on('connection', (clientWs: WebSocket) => {
+    let liveSession: Awaited<ReturnType<typeof audioAi.live.connect>> | null = null;
+    let closed = false;
+
+    const sendClient = (payload: unknown) => {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        clientWs.send(JSON.stringify(payload));
+      }
+    };
+
+    const closeSession = () => {
+      closed = true;
+      try {
+        liveSession?.close();
+      } catch {
+        // Ignore
+      }
+      liveSession = null;
+    };
+
+    clientWs.on('message', async (raw) => {
+      try {
+        const msg = JSON.parse(String(raw)) as {
+          type?: string;
+          voiceName?: string;
+          systemInstruction?: string;
+          data?: string;
+          text?: string;
+        };
+
+        if (msg.type === 'init') {
+          if (!process.env.GEMINI_API_KEY) {
+            sendClient({ type: 'error', message: 'Gemini API key missing on server.' });
+            return;
+          }
+
+          if (liveSession) {
+            try {
+              liveSession.close();
+            } catch {
+              // Ignore
+            }
+          }
+
+          const rawVoice = String(msg.voiceName || 'Charon');
+          const voiceName = ALLOWED_VOICES.has(rawVoice) ? rawVoice : 'Charon';
+          const systemInstruction =
+            String(msg.systemInstruction || '').trim() ||
+            'You are Core Coach, a real-time grounded masculine personal discipline and workout mentor. Speak naturally like a real human trainer in short encouraging conversational phrases. You help the user lock in their posture, reps, room habits, hydration, protein nutrition, screen discipline, and calm breathing.';
+
+          liveSession = await audioAi.live.connect({
+            model: 'gemini-4-live',
+            config: {
+              responseModalities: [Modality.AUDIO],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName },
+                },
+              },
+              systemInstruction,
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+            },
+            callbacks: {
+              onopen: () => {
+                if (!closed) sendClient({ type: 'ready' });
+              },
+              onmessage: (liveMsg: LiveServerMessage) => {
+                if (closed) return;
+                const sc = liveMsg.serverContent;
+                if (!sc) return;
+
+                if (sc.interrupted) {
+                  sendClient({ type: 'interrupted' });
+                }
+
+                if (sc.inputTranscription?.text) {
+                  sendClient({ type: 'input_text', text: sc.inputTranscription.text });
+                }
+
+                if (sc.outputTranscription?.text) {
+                  sendClient({ type: 'output_text', text: sc.outputTranscription.text });
+                }
+
+                const parts = sc.modelTurn?.parts || [];
+                for (const part of parts) {
+                  if (part.inlineData?.data && part.inlineData?.mimeType?.startsWith('audio/pcm')) {
+                    sendClient({
+                      type: 'audio',
+                      data: part.inlineData.data,
+                      mimeType: part.inlineData.mimeType,
+                    });
+                  }
+                }
+
+                if (sc.turnComplete) {
+                  sendClient({ type: 'turn_complete' });
+                }
+              },
+              onerror: (e: { message?: string }) => {
+                if (!closed) {
+                  sendClient({
+                    type: 'error',
+                    message: e?.message || 'Live voice session encountered a connection error.',
+                  });
+                }
+              },
+              onclose: () => {
+                if (!closed) sendClient({ type: 'closed' });
+              },
+            },
+          });
+          return;
+        }
+
+        if (!liveSession) return;
+
+        if (msg.type === 'audio' && msg.data) {
+          liveSession.sendRealtimeInput({
+            audio: {
+              data: msg.data,
+              mimeType: 'audio/pcm;rate=16000',
+            },
+          });
+        } else if (msg.type === 'text' && msg.text) {
+          liveSession.sendRealtimeInput({ text: msg.text });
+        }
+      } catch (err) {
+        sendClient({
+          type: 'error',
+          message: err instanceof Error ? err.message : 'Live session error.',
+        });
+      }
+    });
+
+    clientWs.on('close', closeSession);
+    clientWs.on('error', closeSession);
+  });
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`Core server + Live Voice WebSocket listening on http://localhost:${PORT}`);
   });
 }
 

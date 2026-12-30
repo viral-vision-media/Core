@@ -2,13 +2,16 @@ import React, { useEffect, useState } from 'react';
 import {
   AlarmClock,
   BatteryWarning,
+  BedDouble,
   Bell,
   BookOpen,
   CheckCircle2,
   Droplets,
   Dumbbell,
+  EyeOff,
   Moon,
   ShieldAlert,
+  Smartphone,
   Sparkles,
   Utensils,
   Volume2,
@@ -18,7 +21,7 @@ import { Reminder } from '../types/core';
 import { formatTime12h } from '../utils/date';
 
 export interface ActiveLockAlert {
-  kind: 'reminder' | 'alarm' | 'night' | 'battery';
+  kind: 'reminder' | 'alarm' | 'night' | 'battery' | 'screentime';
   title: string;
   message: string;
   reminder?: Reminder;
@@ -33,7 +36,7 @@ interface DisciplineLockModalProps {
   onSpeakText: (text: string) => void;
   onComplete: () => void;
   onSnooze: (minutes: number) => void;
-  onQuickAction: (action: 'water' | 'breathing' | 'gym' | 'sleep') => void;
+  onQuickAction: (action: 'water' | 'breathing' | 'gym' | 'sleep' | 'meals') => void;
 }
 
 interface MathChallenge {
@@ -92,6 +95,7 @@ export const DisciplineLockModal: React.FC<DisciplineLockModalProps> = ({
   const isAlarm = alert.kind === 'alarm';
   const isNight = alert.kind === 'night';
   const isBattery = alert.kind === 'battery';
+  const isScreenTime = alert.kind === 'screentime';
   const category = alert.reminder?.category || 'General';
 
   const remainingMs = isAlarm && alert.alarmEndsAt ? Math.max(0, alert.alarmEndsAt - now.getTime()) : 0;
@@ -104,6 +108,8 @@ export const DisciplineLockModal: React.FC<DisciplineLockModalProps> = ({
     ? Moon
     : isBattery
     ? BatteryWarning
+    : isScreenTime
+    ? Smartphone
     : category === 'Water'
     ? Droplets
     : category === 'Breathing'
@@ -112,6 +118,8 @@ export const DisciplineLockModal: React.FC<DisciplineLockModalProps> = ({
     ? Dumbbell
     : category === 'Meal'
     ? Utensils
+    : category === 'Room'
+    ? BedDouble
     : category === 'Care'
     ? Sparkles
     : category === 'Stoic'
@@ -124,6 +132,8 @@ export const DisciplineLockModal: React.FC<DisciplineLockModalProps> = ({
     ? 'from-rose-600 via-orange-600 to-amber-500'
     : isNight
     ? 'from-indigo-600 to-slate-900'
+    : isScreenTime
+    ? 'from-amber-600 via-rose-600 to-rose-700'
     : isBattery
     ? 'from-rose-600 to-amber-600'
     : category === 'Water'
@@ -132,6 +142,8 @@ export const DisciplineLockModal: React.FC<DisciplineLockModalProps> = ({
     ? 'from-teal-500 to-emerald-600'
     : category === 'Gym'
     ? 'from-emerald-500 to-teal-700'
+    : category === 'Room'
+    ? 'from-emerald-600 to-slate-900'
     : category === 'Stoic'
     ? 'from-slate-800 to-slate-950'
     : 'from-teal-600 to-slate-900';
@@ -184,6 +196,8 @@ export const DisciplineLockModal: React.FC<DisciplineLockModalProps> = ({
               ? 'Unstoppable 30-Min Hard Alarm · No Snooze'
               : isNight
               ? 'Night Discipline Guard'
+              : isScreenTime
+              ? 'Screen-Time Overuse Warning'
               : isBattery
               ? 'Low Battery Alert'
               : `${category} · Required Check-In`}
@@ -360,6 +374,27 @@ export const DisciplineLockModal: React.FC<DisciplineLockModalProps> = ({
                 >
                   <Dumbbell className="w-4 h-4" />
                   Start Workout Session
+                </button>
+              ) : isScreenTime ? (
+                <button
+                  type="button"
+                  onClick={onComplete}
+                  className="w-full h-12 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 active:scale-[0.98] transition"
+                >
+                  <EyeOff className="w-4 h-4" />
+                  Putting Phone Down Now
+                </button>
+              ) : category === 'Room' && alert.kind === 'reminder' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onQuickAction('meals');
+                    onComplete();
+                  }}
+                  className="w-full h-12 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 active:scale-[0.98] transition"
+                >
+                  <BedDouble className="w-4 h-4" />
+                  Room Check Complete · Open Tracker
                 </button>
               ) : isBattery ? (
                 <button

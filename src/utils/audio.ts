@@ -1,12 +1,34 @@
-import { VoiceName } from '../types/core';
+import { TTSEngine, UserSettings, VoiceName } from '../types/core';
 
-export function playTone(freq = 528, duration = 0.25, volume = 0.07) {
+let sharedCtx: AudioContext | null = null;
+
+function getSharedAudioCtx(): AudioContext | null {
   try {
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    if (!AudioCtx) return null;
+    if (!sharedCtx || sharedCtx.state === 'closed') {
+      sharedCtx = new AudioCtx();
+    }
+    if (sharedCtx.state === 'suspended') {
+      sharedCtx.resume().catch(() => {});
+    }
+    return sharedCtx;
+  } catch {
+    return null;
+  }
+}
+
+// Unlock Web Audio cleanly on first user interaction so alarms & pours play reliably on mobile
+export function unlockAudio() {
+  getSharedAudioCtx();
+}
+
+export function playTone(freq = 528, duration = 0.25, volume = 0.07) {
+  try {
+    const ctx = getSharedAudioCtx();
+    if (!ctx) return;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
@@ -17,15 +39,95 @@ export function playTone(freq = 528, duration = 0.25, volume = 0.07) {
     gain.connect(ctx.destination);
     osc.start();
     osc.stop(ctx.currentTime + duration);
-    window.setTimeout(() => ctx.close().catch(() => {}), duration * 1000 + 200);
   } catch {
     // Ignore when blocked or unsupported
   }
 }
 
+// Crisp tactile studio metronome tick for fast workout reps
+export function playRepTick(accent = false) {
+  try {
+    const ctx = getSharedAudioCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(accent ? 880 : 620, now);
+    osc.frequency.exponentialRampToValueAtTime(accent ? 440 : 300, now + 0.055);
+    gain.gain.setValueAtTime(accent ? 0.11 : 0.065, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.065);
+  } catch {
+    // Ignore
+  }
+}
+
+// Realistic layered water pour + bubbling droplets + glass splash SFX
+export function playWaterPourSfx(amountMl = 250) {
+  try {
+    const ctx = getSharedAudioCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const pourDur = amountMl >= 500 ? 0.85 : 0.58;
+
+    const bufLen = Math.floor(ctx.sampleRate * pourDur);
+    const buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) {
+      data[i] = (Math.random() * 2 - 1) * 0.6;
+    }
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.value = 2.4;
+    filter.frequency.setValueAtTime(420, now);
+    filter.frequency.exponentialRampToValueAtTime(1450, now + pourDur * 0.82);
+
+    const streamGain = ctx.createGain();
+    streamGain.gain.setValueAtTime(0.001, now);
+    streamGain.gain.linearRampToValueAtTime(0.14, now + 0.08);
+    streamGain.gain.exponentialRampToValueAtTime(0.001, now + pourDur);
+
+    noise.connect(filter);
+    filter.connect(streamGain);
+    streamGain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + pourDur);
+
+    const dropTimes = [0.06, 0.22, 0.39, amountMl >= 500 ? 0.58 : 0.48];
+    dropTimes.forEach((offset, idx) => {
+      const t = now + offset;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      const baseFreq = 520 + idx * 145;
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(baseFreq * 0.65, t);
+      osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.38, t + 0.075);
+
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.09, t + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.1);
+
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.11);
+    });
+  } catch {
+    playTone(620, 0.16, 0.04);
+  }
+}
+
 export function playReminderChime() {
-  playTone(523.25, 0.28, 0.07);
-  window.setTimeout(() => playTone(659.25, 0.4, 0.06), 160);
+  playTone(523.25, 0.28, 0.075);
+  window.setTimeout(() => playTone(659.25, 0.42, 0.065), 160);
 }
 
 export function playHourlyChime() {
@@ -38,27 +140,29 @@ export function playBatteryAlertTone() {
   window.setTimeout(() => playTone(311.13, 0.32, 0.06), 210);
 }
 
-// Unstoppable Morning Alarm loop — escalates slightly in tempo and volume over time
+// Unstoppable Morning Alarm loop — escalates in tempo & volume over 30 minutes
 let alarmIntervalId: number | null = null;
 let alarmStartedAt = 0;
 
 export function startAlarmSound() {
   stopAlarmSound();
+  unlockAudio();
   alarmStartedAt = Date.now();
   const ring = () => {
     const elapsedMin = (Date.now() - alarmStartedAt) / 60000;
-    const boost = Math.min(0.14, elapsedMin * 0.015);
-    const vol = Math.min(0.28, 0.14 + boost);
-    playTone(587.33, 0.25, vol);
-    window.setTimeout(() => playTone(783.99, 0.25, vol), 210);
-    window.setTimeout(() => playTone(1046.5, 0.36, vol), 420);
-    if (elapsedMin >= 2) {
-      window.setTimeout(() => playTone(880, 0.22, vol), 820);
-      window.setTimeout(() => playTone(1174.66, 0.32, vol), 1040);
+    const boost = Math.min(0.16, elapsedMin * 0.018);
+    const vol = Math.min(0.32, 0.16 + boost);
+    playTone(587.33, 0.24, vol);
+    window.setTimeout(() => playTone(783.99, 0.24, vol), 200);
+    window.setTimeout(() => playTone(1046.5, 0.36, vol), 400);
+    window.setTimeout(() => playTone(1174.66, 0.28, vol * 0.9), 640);
+    if (elapsedMin >= 1) {
+      window.setTimeout(() => playTone(880, 0.22, vol), 960);
+      window.setTimeout(() => playTone(1318.5, 0.34, vol), 1180);
     }
   };
   ring();
-  alarmIntervalId = window.setInterval(ring, 1900);
+  alarmIntervalId = window.setInterval(ring, 1850);
 }
 
 export function stopAlarmSound() {
@@ -68,7 +172,7 @@ export function stopAlarmSound() {
   }
 }
 
-// Offline Web Audio Ambient Soundscapes for Sleep & Meditation Zone
+// Offline Web Audio Ambient Soundscapes for Sleep & Focus
 export type AmbientSoundId = 'none' | 'rain' | 'ocean' | 'brown' | 'drone';
 
 let ambientCtx: AudioContext | null = null;
@@ -77,7 +181,11 @@ let ambientGain: GainNode | null = null;
 
 export function setAmbientVolume(volume: number) {
   if (ambientGain && ambientCtx) {
-    ambientGain.gain.setTargetAtTime(Math.max(0, Math.min(1, volume)) * 0.28, ambientCtx.currentTime, 0.15);
+    ambientGain.gain.setTargetAtTime(
+      Math.max(0, Math.min(1, volume)) * 0.28,
+      ambientCtx.currentTime,
+      0.15
+    );
   }
 }
 
@@ -119,7 +227,6 @@ export function startAmbientSound(type: AmbientSoundId, volume = 0.55) {
     ambientNodes.push(master);
 
     if (type === 'drone') {
-      // Warm harmonic meditation chord (108 Hz + 162 Hz + 216 Hz)
       const freqs = [108, 162, 216];
       const lfo = ctx.createOscillator();
       const lfoGain = ctx.createGain();
@@ -144,7 +251,6 @@ export function startAmbientSound(type: AmbientSoundId, volume = 0.55) {
       return;
     }
 
-    // Generate 3s looping noise buffer for rain, ocean, or brown noise
     const bufferSize = ctx.sampleRate * 3;
     const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
     const output = buffer.getChannelData(0);
@@ -172,7 +278,6 @@ export function startAmbientSound(type: AmbientSoundId, volume = 0.55) {
     } else if (type === 'ocean') {
       filter.type = 'lowpass';
       filter.frequency.value = 380;
-      // Slow wave swell LFO
       const waveLfo = ctx.createOscillator();
       const waveDepth = ctx.createGain();
       waveLfo.frequency.value = 0.12;
@@ -195,22 +300,272 @@ export function startAmbientSound(type: AmbientSoundId, volume = 0.55) {
   }
 }
 
-let activeAudio: HTMLAudioElement | null = null;
+// =========================================================================
+// Lightweight On-Device Phone TTS Engine + Optional Hybrid / Gemini Cloud TTS
+// Runs with 0 MB app download & negligible RAM on low-end Android / iOS phones
+// =========================================================================
 
-export function stopActiveSpeech() {
-  if (activeAudio) {
-    activeAudio.pause();
-    activeAudio.currentTime = 0;
-    activeAudio = null;
+export interface LocalVoiceOption {
+  voiceURI: string;
+  name: string;
+  lang: string;
+  localService: boolean;
+  score: number;
+  label: string;
+}
+
+const KNOWN_MALE_PATTERNS = [
+  'iom-local', // Google Android Neural Male US (offline compact)
+  'tpd-local', // Google Android Deep Male US
+  'gbd-local', // Google Android UK Male
+  'rjs-local', // Google Android UK Rich Male
+  'google uk english male',
+  'microsoft guy',
+  'microsoft ryan',
+  'microsoft mark',
+  'microsoft david',
+  'microsoft george',
+  'microsoft prabhat',
+  'daniel',
+  'aaron',
+  'arthur',
+  'alex',
+  'fred',
+  'rishi',
+  'oliver',
+  'thomas',
+  'james',
+  'male',
+];
+
+const KNOWN_FEMALE_PATTERNS = [
+  'female',
+  'samantha',
+  'victoria',
+  'karen',
+  'moira',
+  'tessa',
+  'veena',
+  'zira',
+  'susan',
+  'hazel',
+  'libby',
+  'sonia',
+  'aria',
+  'jenny',
+  'iob-local',
+  'iol-local',
+  'tpf-local',
+  'sfg-local',
+  'gba-local',
+  'gbc-local',
+];
+
+let activeAudio: HTMLAudioElement | null = null;
+let localResumeTimer: number | null = null;
+let activeLocalUtterance: SpeechSynthesisUtterance | null = null;
+const ttsCache = new Map<string, string>();
+const MAX_TTS_CACHE = 48;
+
+function clearLocalResumeTimer() {
+  if (localResumeTimer !== null) {
+    window.clearInterval(localResumeTimer);
+    localResumeTimer = null;
   }
 }
 
-export async function speakWithGemini(
+export function stopActiveSpeech() {
+  if (activeAudio) {
+    try {
+      activeAudio.pause();
+      activeAudio.currentTime = 0;
+    } catch {
+      // Ignore
+    }
+    activeAudio = null;
+  }
+  clearLocalResumeTimer();
+  activeLocalUtterance = null;
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // Ignore unsupported cancel
+    }
+  }
+}
+
+function scoreLocalMaleVoice(v: SpeechSynthesisVoice): number {
+  const n = `${v.name} ${v.voiceURI}`.toLowerCase();
+  const lang = (v.lang || '').toLowerCase();
+  let score = 0;
+
+  // Prefer English local hardware / Google Speech Services voices
+  if (lang.startsWith('en')) score += 40;
+  if (v.localService) score += 32;
+
+  if (KNOWN_MALE_PATTERNS.some((p) => n.includes(p))) score += 75;
+  if (KNOWN_FEMALE_PATTERNS.some((p) => n.includes(p))) score -= 90;
+
+  // Natural / neural packs over legacy robotic formant engines
+  if (n.includes('natural') || n.includes('neural') || n.includes('google') || n.includes('enhanced')) {
+    score += 24;
+  }
+  if (n.includes('espeak') || n.includes('pico')) {
+    score -= 55;
+  }
+
+  return score;
+}
+
+function formatVoiceFriendlyName(v: SpeechSynthesisVoice): string {
+  const clean = v.name
+    .replace(/^(Microsoft|Apple|Google)\s+/i, '')
+    .replace(/\s*\(Natural\)/i, '')
+    .trim();
+  const tag = v.localService ? 'Offline' : 'System';
+  return `${clean} (${v.lang} · ${tag})`;
+}
+
+export function getLocalMaleVoices(): LocalVoiceOption[] {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
+  try {
+    const raw = window.speechSynthesis.getVoices() || [];
+    const options: LocalVoiceOption[] = raw
+      .filter((v) => (v.lang || '').toLowerCase().startsWith('en') || raw.length <= 6)
+      .map((v) => ({
+        voiceURI: v.voiceURI,
+        name: v.name,
+        lang: v.lang,
+        localService: Boolean(v.localService),
+        score: scoreLocalMaleVoice(v),
+        label: formatVoiceFriendlyName(v),
+      }))
+      .sort((a, b) => b.score - a.score);
+
+    // Filter out clearly female entries if at least 1 non-female candidate exists
+    const nonFemale = options.filter((o) => {
+      const hay = `${o.name} ${o.voiceURI}`.toLowerCase();
+      return !KNOWN_FEMALE_PATTERNS.some((p) => hay.includes(p));
+    });
+    return nonFemale.length > 0 ? nonFemale : options;
+  } catch {
+    return [];
+  }
+}
+
+export function onLocalVoicesChanged(cb: () => void): () => void {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return () => {};
+  const synth = window.speechSynthesis;
+  const handler = () => cb();
+  if (typeof synth.addEventListener === 'function') {
+    synth.addEventListener('voiceschanged', handler);
+    return () => synth.removeEventListener('voiceschanged', handler);
+  }
+  return () => {};
+}
+
+export function pickBestLocalMaleVoice(preferredURI?: string): SpeechSynthesisVoice | null {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+  const raw = window.speechSynthesis.getVoices() || [];
+  if (raw.length === 0) return null;
+
+  if (preferredURI) {
+    const exact = raw.find((v) => v.voiceURI === preferredURI || v.name === preferredURI);
+    if (exact) return exact;
+  }
+
+  const ranked = [...raw].sort((a, b) => scoreLocalMaleVoice(b) - scoreLocalMaleVoice(a));
+  return ranked[0] || null;
+}
+
+export interface LocalSpeakOptions {
+  voiceURI?: string;
+  rate?: number;
+  pitch?: number;
+  onStart?: () => void;
+  onEnd?: () => void;
+}
+
+export function speakLocalMale(text: string, opts: LocalSpeakOptions = {}): Promise<void> {
+  return new Promise((resolve) => {
+    const clean = text.replace(/[*_`#]/g, '').trim();
+    if (!clean || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      opts.onEnd?.();
+      resolve();
+      return;
+    }
+
+    stopActiveSpeech();
+
+    const speakNow = () => {
+      try {
+        const synth = window.speechSynthesis;
+        const utter = new SpeechSynthesisUtterance(clean);
+        activeLocalUtterance = utter;
+
+        const chosen = pickBestLocalMaleVoice(opts.voiceURI);
+        if (chosen) {
+          utter.voice = chosen;
+          utter.lang = chosen.lang || 'en-US';
+        } else {
+          utter.lang = 'en-US';
+        }
+
+        // Grounded masculine tone calibration even on generic Android/iOS system voices
+        utter.rate = Math.max(0.75, Math.min(1.25, opts.rate ?? 0.98));
+        utter.pitch = Math.max(0.72, Math.min(1.12, opts.pitch ?? 0.9));
+        utter.volume = 1;
+
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearLocalResumeTimer();
+          if (activeLocalUtterance === utter) activeLocalUtterance = null;
+          opts.onEnd?.();
+          resolve();
+        };
+
+        utter.onstart = () => opts.onStart?.();
+        utter.onend = finish;
+        utter.onerror = finish;
+
+        // Android Chrome workaround: keep long phrases from silently stalling after 12s
+        clearLocalResumeTimer();
+        localResumeTimer = window.setInterval(() => {
+          try {
+            if (synth.paused) synth.resume();
+          } catch {
+            clearLocalResumeTimer();
+          }
+        }, 4500);
+
+        // Fallback safety timeout so promises never hang on buggy WebView drivers
+        const maxMs = Math.max(5000, clean.length * 115);
+        window.setTimeout(finish, maxMs);
+
+        synth.speak(utter);
+      } catch {
+        opts.onEnd?.();
+        resolve();
+      }
+    };
+
+    // 25ms settle delay after cancel() fixes Android Chrome skipping utterances
+    window.setTimeout(speakNow, 25);
+  });
+}
+
+async function fetchGeminiAudioDataUrl(
   text: string,
   voice: VoiceName = 'Charon',
   style = 'Deep, calm, authoritative, grounded male Stoic mentor voice'
-): Promise<HTMLAudioElement> {
-  stopActiveSpeech();
+): Promise<string> {
+  const key = `${voice}::${style}::${text}`;
+  const cached = ttsCache.get(key);
+  if (cached) return cached;
+
   const res = await fetch('/api/voice/speak', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -223,7 +578,39 @@ export async function speakWithGemini(
   }
 
   const data = (await res.json()) as { audioBase64: string; mimeType?: string };
-  const audio = new Audio(`data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`);
+  const dataUrl = `data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`;
+
+  if (ttsCache.size >= MAX_TTS_CACHE) {
+    const firstKey = ttsCache.keys().next().value;
+    if (firstKey) ttsCache.delete(firstKey);
+  }
+  ttsCache.set(key, dataUrl);
+  return dataUrl;
+}
+
+// Pre-warm Gemini TTS clips ONLY when using cloud TTS so low-end phones save battery & RAM in Local mode
+export async function preloadGeminiSpeech(
+  phrases: string[],
+  voice: VoiceName = 'Charon',
+  style = 'Soft, warm, steady male breathing & mobility coach voice',
+  engine: TTSEngine = 'local'
+): Promise<void> {
+  if (engine === 'local') return;
+  await Promise.all(
+    phrases.map((phrase) =>
+      fetchGeminiAudioDataUrl(phrase, voice, style).catch(() => null)
+    )
+  );
+}
+
+export async function speakWithGemini(
+  text: string,
+  voice: VoiceName = 'Charon',
+  style = 'Deep, calm, authoritative, grounded male Stoic mentor voice'
+): Promise<HTMLAudioElement> {
+  stopActiveSpeech();
+  const dataUrl = await fetchGeminiAudioDataUrl(text, voice, style);
+  const audio = new Audio(dataUrl);
   activeAudio = audio;
   audio.onended = () => {
     if (activeAudio === audio) activeAudio = null;
@@ -232,34 +619,66 @@ export async function speakWithGemini(
   return audio;
 }
 
-// Instant ZERO-TOKEN local male voice cue for live rep counting (1, 2, 3, Hold, Finish)
-export function stopCoachCue() {
+export interface UnifiedSpeakOptions {
+  isCue?: boolean;
+  onStart?: () => void;
+  onEnd?: () => void;
+}
+
+/**
+ * Unified lightweight coach voice router:
+ * - 'local' (default): 100% on-device male TTS (instant, offline, ~0 MB RAM — ideal for budget phones)
+ * - 'hybrid': Local phone male voice for fast workout/breathing cues, Gemini Cloud Male for AI Coach
+ * - 'gemini': Gemini Cloud Male TTS with seamless local male fallback when offline
+ */
+export async function speakCoachSpeech(
+  text: string,
+  settings: Partial<UserSettings>,
+  style = 'Deep, calm, authoritative, grounded male Stoic mentor voice',
+  opts: UnifiedSpeakOptions = {}
+): Promise<void> {
+  const clean = text.trim();
+  if (!clean) {
+    opts.onEnd?.();
+    return;
+  }
+
+  const engine: TTSEngine = settings.ttsEngine || 'local';
+  const useLocalOnly =
+    engine === 'local' ||
+    (engine === 'hybrid' && opts.isCue) ||
+    (typeof navigator !== 'undefined' && navigator.onLine === false);
+
+  const localFallback = () =>
+    speakLocalMale(clean, {
+      voiceURI: settings.localVoiceURI,
+      rate: settings.localVoiceRate ?? 0.98,
+      pitch: settings.localVoicePitch ?? 0.9,
+      onStart: opts.onStart,
+      onEnd: opts.onEnd,
+    });
+
+  if (useLocalOnly) {
+    await localFallback();
+    return;
+  }
+
   try {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
+    opts.onStart?.();
+    const audio = await speakWithGemini(clean, settings.voiceName || 'Charon', style);
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        opts.onEnd?.();
+        resolve();
+      };
+      audio.onended = () => {
+        if (activeAudio === audio) activeAudio = null;
+        done();
+      };
+      audio.onerror = done;
+    });
   } catch {
-    // Ignore
+    await localFallback();
   }
 }
 
-export function speakCoachCue(text: string, rate = 1.04, pitch = 0.86) {
-  try {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = 'en-US';
-    utter.rate = rate;
-    utter.pitch = pitch;
-    const voices = window.speechSynthesis.getVoices();
-    const maleHint = /(david|mark|george|daniel|ryan|guy|alex|fred|matt|james|male|aaron|oliver)/i;
-    const picked =
-      voices.find((v) => v.lang.startsWith('en') && maleHint.test(v.name)) ||
-      voices.find((v) => v.lang.startsWith('en-US')) ||
-      voices.find((v) => v.lang.startsWith('en'));
-    if (picked) utter.voice = picked;
-    window.speechSynthesis.speak(utter);
-  } catch {
-    // Ignore when blocked
-  }
-}
