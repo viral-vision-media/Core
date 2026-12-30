@@ -74,12 +74,12 @@ const VOICES: Array<{ id: VoiceName; label: string; style: string }> = [
 ];
 
 const QUICK_PROMPTS = [
+  'Compare my push-ups today vs 10 days ago',
+  'Did I brush teeth, wash face & check shampoo?',
+  'Give me a weather & time action plan',
   'Help me get out of bed right now',
   'I feel a smoking / scroll urge',
   'Log raw garlic & fresh ginger',
-  'How much money & time have I saved?',
-  'Check my room, screen time & water',
-  'Lock my 3 Must-Wins for today',
 ];
 
 export const AgentView: React.FC<AgentViewProps> = ({
@@ -187,15 +187,50 @@ export const AgentView: React.FC<AgentViewProps> = ({
       ? `Bed-Loop Breaker: ${bed.inBedNow ? 'CURRENTLY IN BED' : 'OUT of bed'} | Escapes today: ${bed.escapesToday?.[today] || 0} | Out-of-bed mins: ${bed.minutesOutToday?.[today] || 0}m | Streak: ${bed.bedEscapeStreak}d`
       : 'Bed-Loop Breaker: not initialized';
 
+    const logs = data.workoutLogs || [];
+    const tenDaysAgo = addDays(today, -10);
+    const isPush = (id: string, nm: string) =>
+      id === 'pushups' ||
+      id === 'incline_pushups' ||
+      id === 'decline_pushups' ||
+      nm.toLowerCase().includes('push');
+    const pushToday = logs
+      .filter((w) => w.date === today && isPush(w.exerciseId, w.exerciseName))
+      .reduce((s, w) => s + w.amount, 0);
+    const pushYesterday = logs
+      .filter((w) => w.date === yesterday && isPush(w.exerciseId, w.exerciseName))
+      .reduce((s, w) => s + w.amount, 0);
+    const push10Ago = logs
+      .filter((w) => w.date === tenDaysAgo && isPush(w.exerciseId, w.exerciseName))
+      .reduce((s, w) => s + w.amount, 0);
+
+    const shampoo = data.shampoo || { washDates: [], targetEveryDays: 3 };
+    const lastWash = shampoo.washDates[0] || '';
+    const washesLast7d = shampoo.washDates.filter((d) => d >= addDays(today, -6)).length;
+    const nextWashDue = lastWash ? addDays(lastWash, shampoo.targetEveryDays) : today;
+
+    const books = data.books || [];
+    const activeBook = books.find((b) => !b.completed) || books[0];
+    const bookSummary = activeBook
+      ? `${activeBook.title} (${activeBook.currentPage}/${activeBook.totalPages} pages), Today read: ${metrics.pagesRead || 0}p`
+      : `Today read: ${metrics.pagesRead || 0}p`;
+
+    const proofs = data.proofs || [];
+    const verifiedProofs = proofs.filter((p) => p.aiVerified).length;
+
     return [
       `Time now: ${formatTime12h(new Date())} | Date: ${today} | User: ${data.settings.name}`,
       `Live weather: ${weatherLine}`,
-      `Morning alarm: ${data.settings.alarmEnabled ? `ON at ${formatHHMM12h(data.settings.wakeTime)} (30m hard math alarm)` : 'OFF'} | Bedtime: ${formatHHMM12h(data.settings.bedTime)}`,
+      `Alarms: Primary ${data.settings.alarmEnabled ? `ON at ${formatHHMM12h(data.settings.wakeTime)}` : 'OFF'} | Extra alarms: ${(data.customAlarms || []).filter((a) => a.enabled).length} active | Bedtime: ${formatHHMM12h(data.settings.bedTime)}`,
       `Today habits: ${doneHabits}/${data.habits.length} [${habitTitles.join(', ')}]`,
       `Today body: Water ${Math.min(6000, metrics.waterMl)}/${Math.min(6000, data.settings.waterGoalMl)}ml (HARD 6.0L SAFETY CAP), Sleep ${metrics.sleepHours}h, Mood ${metrics.mood}/5, Energy ${metrics.energy}/5, Workout ${metrics.workoutMinutes}m`,
+      `10-Day Push-Ups & Workout Archive: Push-Ups today=${pushToday}, yesterday=${pushYesterday}, 10 days ago=${push10Ago} (delta ${pushToday - push10Ago >= 0 ? '+' : ''}${pushToday - push10Ago}) | Total saved sets: ${logs.length}`,
       `Nutrition today: ${todayCalories}/${calGoal} kcal, Protein ${todayProtein}g/${protGoal}g | Meals: [${todayMeals.length > 0 ? todayMeals.join('; ') : 'none logged yet'}]`,
       `Screen time today: ${metrics.screenTimeHours || 0}h logged vs ${screenLimit}h limit (${metrics.screenTimeHours >= screenLimit ? 'OVER LIMIT' : 'within target'})`,
-      `Room & Hygiene today: MakeBed=${care.makeBed ? 'done' : 'pending'}, OpenWindows=${care.openWindows ? 'done' : 'pending'}, CleanRoom=${care.cleanRoom ? 'done' : 'pending'}, Shower=${care.bath ? 'done' : 'pending'}, AM Skincare=${care.skincareAm ? 'done' : 'pending'}, PM Skincare=${care.skincarePm ? 'done' : 'pending'}`,
+      `Room & Hygiene today: MakeBed=${care.makeBed ? 'done' : 'pending'}, OpenWindows=${care.openWindows ? 'done' : 'pending'}, CleanRoom=${care.cleanRoom ? 'done' : 'pending'}, Shower=${care.bath ? 'done' : 'pending'} | Brush Teeth AM=${care.brushAm ? 'done' : 'pending'}, Eve=${care.brushEve ? 'done' : 'pending'}, Night=${care.brushNight ? 'done' : 'pending'} | Face Wash AM=${care.faceWashAm ? 'done' : 'pending'}, Eve=${care.faceWashEve ? 'done' : 'pending'}, Night=${care.faceWashNight ? 'done' : 'pending'}`,
+      `Weekly Shampoo: ${washesLast7d} washes in 7 days (every ${shampoo.targetEveryDays}d) | Last wash: ${lastWash || 'none'} | Next due: ${nextWashDue <= today ? 'TODAY' : nextWashDue}`,
+      `Book & Reading: ${bookSummary}`,
+      `100-Day Photo Proof Vault: ${proofs.length} stored (${verifiedProofs} AI-verified)`,
       `Quit Addictions: [${quitList.length > 0 ? quitList.join(' | ') : 'none yet'}]`,
       `Natural Boosters today: [${boosterSummary || 'none yet'}]`,
       bedLine,

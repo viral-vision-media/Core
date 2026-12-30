@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -30,14 +30,14 @@ import {
 } from '../types/core';
 import { speakCoachSpeech } from '../utils/audio';
 import { emptyDailyMetrics, toDateKey } from '../utils/date';
+import { BookTrackerCard } from '../components/BookTrackerCard';
+import { ProofVaultSection } from '../components/ProofVaultSection';
 import {
   buildVoiceBriefingText,
   calculateDisciplineScore,
-  compressProofImage,
   DEFAULT_CHALLENGE_PRESETS,
   getMissedYesterdayHabits,
   getWeeklyBossReview,
-  PROOF_CATEGORIES,
 } from '../utils/discipline';
 
 interface DisciplinePageProps {
@@ -53,7 +53,17 @@ interface DisciplinePageProps {
   }) => void;
   onAddTrigger: (trigger: { reason: TriggerReason; note: string; kind: 'urge' | 'defeated' | 'relapse' }) => void;
   onDeleteTrigger: (id: string) => void;
-  onAddProof: (dateKey: string, category: ProofCategory, dataUrl: string, note: string) => void;
+  onAddProof: (
+    dateKey: string,
+    category: ProofCategory,
+    dataUrl: string,
+    note: string,
+    aiResult?: { verified?: boolean; score?: number; verdict?: string; coachComment?: string }
+  ) => string;
+  onUpdateProofVerification?: (
+    id: string,
+    result: { verified: boolean; score: number; verdict: string; coachComment: string }
+  ) => void;
   onDeleteProof: (id: string) => void;
   onAddExpense: (entry: { date: string; amount: number; label: string; category: ExpenseEntry['category'] }) => void;
   onDeleteExpense: (id: string) => void;
@@ -66,6 +76,9 @@ interface DisciplinePageProps {
   onStartChallenge: (title: string, targetDays: 7 | 30 | 75, rules: string[]) => void;
   onCheckInChallenge: (dateKey: string) => void;
   onResetChallenge: () => void;
+  onAddBook: (title: string, author: string, totalPages: number) => void;
+  onLogBookPages: (bookId: string, pages: number, dateKey?: string) => void;
+  onDeleteBook: (bookId: string) => void;
 }
 
 type Section = 'command' | 'challenge' | 'pillars' | 'proof';
@@ -81,6 +94,7 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
   onAddTrigger,
   onDeleteTrigger,
   onAddProof,
+  onUpdateProofVerification,
   onDeleteProof,
   onAddExpense,
   onDeleteExpense,
@@ -93,6 +107,9 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
   onStartChallenge,
   onCheckInChallenge,
   onResetChallenge,
+  onAddBook,
+  onLogBookPages,
+  onDeleteBook,
 }) => {
   const today = toDateKey();
   const todayMetrics = data.dailyLogs[today] || emptyDailyMetrics();
@@ -138,81 +155,6 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
   const [trigReason, setTrigReason] = useState<TriggerReason>('Bored');
   const [trigNote, setTrigNote] = useState('');
 
-  // Proof photo state
-  const [proofCat, setProofCat] = useState<ProofCategory>('Make Bed');
-  const [proofNote, setProofNote] = useState('');
-  const [proofStatus, setProofStatus] = useState<string | null>(null);
-  const fileRef = useRef<HTMLInputElement | null>(null);
-
-  const scoreRes = useMemo(() => calculateDisciplineScore(data, today), [data, today]);
-  const weekly = useMemo(() => getWeeklyBossReview(data, today), [data, today]);
-  const missedYesterday = useMemo(() => getMissedYesterdayHabits(data, today), [data, today]);
-
-  const speakBriefing = (slot: 'morning' | 'midday' | 'night') => {
-    setSpeakingSlot(slot);
-    const text = buildVoiceBriefingText(data, slot);
-    speakCoachSpeech(text, data.settings, undefined, {
-      isCue: true,
-      onEnd: () => setSpeakingSlot(null),
-    }).catch(() => setSpeakingSlot(null));
-  };
-
-  const handleLockContract = (e: React.FormEvent) => {
-    e.preventDefault();
-    const wins = [win1, win2, win3].map((w) => w.trim()).filter(Boolean);
-    if (wins.length === 0) return;
-    onSaveContract(today, wins, true);
-    speakCoachSpeech(
-      `Morning contract locked. Your must-win missions today are: ${wins.join('. ')}. Execute without excuses.`,
-      data.settings,
-      undefined,
-      { isCue: true }
-    ).catch(() => {});
-  };
-
-  const handleAuditSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    onSaveNightAudit({
-      date: today,
-      keptWord,
-      distraction: distraction.trim() || 'Minor focus drift',
-      tomorrowWin: tomorrowWin.trim() || win1.trim() || 'Protect morning focus hour',
-      score: scoreRes.score,
-    });
-    setAuditSavedMsg(true);
-    window.setTimeout(() => setAuditSavedMsg(false), 2500);
-  };
-
-  const startResetCountdown = () => {
-    if (resetCooldown !== null) return;
-    setResetCooldown(delaySec);
-    const timer = window.setInterval(() => {
-      setResetCooldown((prev) => {
-        if (prev === null || prev <= 1) {
-          window.clearInterval(timer);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-  };
-
-  const handleProofUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setProofStatus('Compressing privately…');
-    try {
-      const dataUrl = await compressProofImage(file);
-      onAddProof(today, proofCat, dataUrl, proofNote);
-      setProofNote('');
-      setProofStatus('Proof saved locally.');
-      window.setTimeout(() => setProofStatus(null), 2200);
-    } catch {
-      setProofStatus('Could not process that image.');
-    }
-    e.target.value = '';
-  };
-
   const todayExpenses = (data.expenses || []).filter((e) => e.date === today);
   const dailyBudget = Math.max(1, data.settings.dailyBudget ?? 25);
   const spentToday = todayMetrics.spentAmount || 0;
@@ -246,6 +188,61 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
     latestWeight !== undefined && prevWeight !== undefined
       ? Math.round((latestWeight - prevWeight) * 10) / 10
       : null;
+
+  const scoreRes = useMemo(() => calculateDisciplineScore(data, today), [data, today]);
+  const weekly = useMemo(() => getWeeklyBossReview(data, today), [data, today]);
+  const missedYesterday = useMemo(() => getMissedYesterdayHabits(data, today), [data, today]);
+
+  const speakBriefing = async (slot: 'morning' | 'midday' | 'night') => {
+    setSpeakingSlot(slot);
+    try {
+      const text = buildVoiceBriefingText(data, slot);
+      await speakCoachSpeech(text, data.settings, 'Grounded calm mentor voice', { isCue: true });
+    } catch {
+      // Ignore speech failure
+    } finally {
+      setSpeakingSlot(null);
+    }
+  };
+
+  const handleLockContract = (e: React.FormEvent) => {
+    e.preventDefault();
+    const wins = [win1.trim(), win2.trim(), win3.trim()].filter(Boolean);
+    if (wins.length === 0) return;
+    onSaveContract(today, wins, true);
+    const readText = `Morning contract locked for today. Priority wins: ${wins.join('. ')}. Keep your word.`;
+    speakCoachSpeech(readText, data.settings, 'Focused morning accountability voice', { isCue: true }).catch(() => {});
+  };
+
+  const handleAuditSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSaveNightAudit({
+      date: today,
+      keptWord,
+      distraction: distraction.trim(),
+      tomorrowWin: tomorrowWin.trim(),
+      score: scoreRes.score,
+    });
+    setAuditSavedMsg(true);
+    window.setTimeout(() => setAuditSavedMsg(false), 3000);
+  };
+
+  const startResetCountdown = () => {
+    setResetCooldown(delaySec);
+    const timer = window.setInterval(() => {
+      setResetCooldown((prev) => {
+        if (prev === null) {
+          window.clearInterval(timer);
+          return null;
+        }
+        if (prev <= 1) {
+          window.clearInterval(timer);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+  };
 
   const rankAccent =
     scoreRes.rank === 'S'
@@ -818,6 +815,15 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
             </div>
           </section>
 
+          <BookTrackerCard
+            books={data.books || []}
+            dailyGoalPages={data.settings.readingGoalPages ?? 20}
+            onAddBook={onAddBook}
+            onLogPages={onLogBookPages}
+            onDeleteBook={onDeleteBook}
+            onSnapBookProof={() => setSection('proof')}
+          />
+
           {/* Money & No-Spend Discipline */}
           <section className="rounded-3xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1064,105 +1070,17 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
       )}
 
       {/* ======================================================= */}
-      {/* TRIGGERS & PROOF SNAPS                                  */}
+      {/* TRIGGERS & 100-DAY AI PROOF VAULT                       */}
       {/* ======================================================= */}
       {section === 'proof' && (
         <div className="space-y-4">
-          {/* Proof Photo Snap */}
-          <section className="rounded-3xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 p-5 space-y-4">
-            <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Camera className="w-4 h-4 text-teal-500" />
-                Room & Workout Proof Snap
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Compressed privately on your phone (never uploaded). Keeps last 14 proofs.
-              </p>
-            </div>
-
-            <div className="flex flex-wrap gap-2">
-              {PROOF_CATEGORIES.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => setProofCat(c)}
-                  className={`h-9 px-3.5 rounded-xl text-xs font-semibold border transition ${
-                    proofCat === c
-                      ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950 border-slate-900 dark:border-white'
-                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  {c}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="text"
-                value={proofNote}
-                onChange={(e) => setProofNote(e.target.value)}
-                placeholder="Optional caption (e.g. tight corners, 4 sets done)…"
-                className="flex-1 h-11 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm text-slate-900 dark:text-white"
-              />
-              <input
-                ref={fileRef}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={handleProofUpload}
-                className="hidden"
-              />
-              <button
-                type="button"
-                onClick={() => fileRef.current?.click()}
-                className="h-11 px-5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
-              >
-                <Camera className="w-4 h-4" />
-                Snap / Upload Proof
-              </button>
-            </div>
-            {proofStatus && (
-              <p className="text-xs font-medium text-teal-600 dark:text-teal-400">{proofStatus}</p>
-            )}
-
-            {(data.proofs || []).length > 0 && (
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-1">
-                {(data.proofs || []).map((p) => (
-                  <div
-                    key={p.id}
-                    className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex flex-col"
-                  >
-                    <img
-                      src={p.dataUrl}
-                      alt={`${p.category} proof ${p.date}`}
-                      referrerPolicy="no-referrer"
-                      className="h-32 w-full object-cover"
-                    />
-                    <div className="p-2.5 flex items-center justify-between gap-2 text-[11px]">
-                      <div className="min-w-0">
-                        <p className="font-semibold text-slate-800 dark:text-slate-100 truncate">
-                          {p.category}
-                        </p>
-                        <p className="font-mono text-slate-400 truncate">
-                          {p.date}
-                          {p.note ? ` · ${p.note}` : ''}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteProof(p.id)}
-                        className="text-slate-400 hover:text-rose-500 p-1 shrink-0"
-                        aria-label="Delete proof photo"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
+          <ProofVaultSection
+            proofs={data.proofs || []}
+            settings={data.settings}
+            onAddProof={onAddProof}
+            onUpdateProofVerification={onUpdateProofVerification}
+            onDeleteProof={onDeleteProof}
+          />
 
           {/* Dopamine / Bad-Habit Trigger Log */}
           <section className="rounded-3xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 p-5 space-y-4">

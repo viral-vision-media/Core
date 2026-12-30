@@ -17,8 +17,8 @@ import {
   Wind,
   Zap,
 } from 'lucide-react';
-import { DailyChecklist, MealEntry, MealType } from '../types/core';
-import { formatHHMM12h, toDateKey } from '../utils/date';
+import { DailyChecklist, MealEntry, MealType, ShampooTracker } from '../types/core';
+import { addDays, formatHHMM12h, toDateKey } from '../utils/date';
 
 export type CareField =
   | 'bath'
@@ -26,16 +26,27 @@ export type CareField =
   | 'skincarePm'
   | 'makeBed'
   | 'openWindows'
-  | 'cleanRoom';
+  | 'cleanRoom'
+  | 'brushAm'
+  | 'brushEve'
+  | 'brushNight'
+  | 'faceWashAm'
+  | 'faceWashEve'
+  | 'faceWashNight';
 
 interface MealsPageProps {
   meals: MealEntry[];
   checklist: DailyChecklist;
   calorieGoal?: number;
   proteinGoalGrams?: number;
+  shampoo?: ShampooTracker;
   onAddMeal: (meal: Omit<MealEntry, 'id'>) => void;
   onDeleteMeal: (id: string) => void;
   onToggleCare: (field: CareField) => void;
+  onLogShampoo?: (dateKey?: string) => void;
+  onRemoveShampoo?: (dateKey: string) => void;
+  onSetShampooCadence?: (days: number) => void;
+  onOpenProof?: () => void;
 }
 
 interface NutritionScanResult {
@@ -137,9 +148,14 @@ export const MealsPage: React.FC<MealsPageProps> = ({
   checklist,
   calorieGoal = 2200,
   proteinGoalGrams = 140,
+  shampoo,
   onAddMeal,
   onDeleteMeal,
   onToggleCare,
+  onLogShampoo,
+  onRemoveShampoo,
+  onSetShampooCadence,
+  onOpenProof,
 }) => {
   const today = toDateKey();
   const [type, setType] = useState<MealType>(() => {
@@ -699,6 +715,168 @@ export const MealsPage: React.FC<MealsPageProps> = ({
           })}
         </div>
       </section>
+
+      {/* Morning · Evening · Night Brush Teeth & Face Wash + Shampoo Cadence */}
+      {(() => {
+        const washDates = shampoo?.washDates || [];
+        const everyDays = Math.max(1, shampoo?.targetEveryDays || 3);
+        const lastWash = washDates[0] || '';
+        const nextWashDate = lastWash ? addDays(lastWash, everyDays) : today;
+        const washesLast7 = washDates.filter((d) => d >= addDays(today, -6)).length;
+        const washedToday = washDates.includes(today);
+        const isShampooDue = !lastWash || nextWashDate <= today;
+        const hygieneSlots: Array<{
+          slot: string;
+          time: string;
+          brushKey: CareField;
+          faceKey: CareField;
+        }> = [
+          { slot: 'Morning', time: '6:08 AM', brushKey: 'brushAm', faceKey: 'faceWashAm' },
+          { slot: 'Evening', time: '5:45 PM', brushKey: 'brushEve', faceKey: 'faceWashEve' },
+          { slot: 'Night', time: '10:05 PM', brushKey: 'brushNight', faceKey: 'faceWashNight' },
+        ];
+        const oralFaceDone = hygieneSlots.reduce(
+          (acc, s) => acc + (checklist[s.brushKey] ? 1 : 0) + (checklist[s.faceKey] ? 1 : 0),
+          0
+        );
+
+        return (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            {/* Brush Teeth + Face Wash 3x Daily */}
+            <section className="lg:col-span-7 bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                    Brush Teeth & Face Wash (Morning · Evening · Night)
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Never miss morning, evening, or pre-sleep cleanups · {oralFaceDone}/6 done
+                  </p>
+                </div>
+                {onOpenProof && (
+                  <button
+                    type="button"
+                    onClick={onOpenProof}
+                    className="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-teal-600 dark:text-teal-400 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    <Camera className="w-3.5 h-3.5" /> Snap Proof
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {hygieneSlots.map((item) => {
+                  const brushOk = Boolean(checklist[item.brushKey]);
+                  const faceOk = Boolean(checklist[item.faceKey]);
+                  return (
+                    <div
+                      key={item.slot}
+                      className="rounded-2xl bg-slate-50 dark:bg-[#0D131B] border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-bold text-slate-900 dark:text-white">
+                          {item.slot}
+                        </span>
+                        <span className="text-[11px] font-mono text-slate-400">{item.time}</span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => onToggleCare(item.brushKey)}
+                        className={`w-full h-11 px-3 rounded-xl border text-xs font-semibold flex items-center justify-between transition ${
+                          brushOk
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                            : 'bg-white dark:bg-[#121820] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        <span>Brush Teeth</span>
+                        {brushOk ? <CheckCircle2 className="w-4 h-4" /> : <Circle className="w-4 h-4 opacity-40" />}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onToggleCare(item.faceKey)}
+                        className={`w-full h-11 px-3 rounded-xl border text-xs font-semibold flex items-center justify-between transition ${
+                          faceOk
+                            ? 'bg-sky-600 border-sky-600 text-white'
+                            : 'bg-white dark:bg-[#121820] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        <span>Face Wash</span>
+                        {faceOk ? <CheckCircle2 className="w-4 h-4" /> : <Circle className="w-4 h-4 opacity-40" />}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Shampoo Weekly Tracker + Next Wash Day */}
+            <section className="lg:col-span-5 bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 flex flex-col justify-between gap-4">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <Droplets className="w-4 h-4 text-sky-500" />
+                    Weekly Shampoo Planner
+                  </h2>
+                  <span className="text-xs font-mono tabular-nums text-sky-600 dark:text-sky-400 font-semibold">
+                    {washesLast7}× this week
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Last wash: <strong className="text-slate-800 dark:text-slate-200 font-mono">{lastWash || 'Not logged'}</strong>
+                  {' · '}
+                  Next due:{' '}
+                  <strong className={isShampooDue ? 'text-amber-600 dark:text-amber-400 font-mono' : 'text-emerald-600 dark:text-emerald-400 font-mono'}>
+                    {isShampooDue ? 'TODAY' : nextWashDate}
+                  </strong>
+                </p>
+
+                <div className="flex items-center gap-1.5 pt-1">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 mr-1">Cadence:</span>
+                  {[2, 3, 4, 7].map((days) => (
+                    <button
+                      key={days}
+                      type="button"
+                      onClick={() => onSetShampooCadence?.(days)}
+                      className={`h-8 px-2.5 rounded-lg text-[11px] font-mono font-semibold border transition ${
+                        everyDays === days
+                          ? 'bg-slate-900 dark:bg-teal-500 text-white dark:text-slate-950 border-slate-900 dark:border-teal-500'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      Every {days}d
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    washedToday ? onRemoveShampoo?.(today) : onLogShampoo?.(today)
+                  }
+                  className={`w-full h-11 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition ${
+                    washedToday
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-sky-600 hover:bg-sky-700 text-white'
+                  }`}
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  {washedToday ? 'Shampoo Logged Today ✓ (Tap to Undo)' : 'Log Shampoo Wash Today'}
+                </button>
+
+                {washDates.length > 0 && (
+                  <p className="text-[11px] font-mono text-slate-400 truncate">
+                    History: {washDates.slice(0, 5).join(' · ')}
+                  </p>
+                )}
+              </div>
+            </section>
+          </div>
+        );
+      })()}
 
       {/* Log a Meal Form */}
       <form

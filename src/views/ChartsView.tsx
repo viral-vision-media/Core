@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, Dumbbell } from 'lucide-react';
 import {
   ActivityHeatmap,
   AreaLineChart,
@@ -9,7 +9,7 @@ import {
   RadarChart,
 } from '../components/Charts';
 import { CoreData, HabitCategory } from '../types/core';
-import { formatShortDate, getLastNDays, isHabitComplete, toDateKey } from '../utils/date';
+import { addDays, formatShortDate, getLastNDays, isHabitComplete, toDateKey } from '../utils/date';
 
 interface ChartsViewProps {
   data: CoreData;
@@ -18,6 +18,7 @@ interface ChartsViewProps {
 export const ChartsView: React.FC<ChartsViewProps> = ({ data }) => {
   const [range, setRange] = useState<7 | 14 | 30 | 84>(30);
   const [copied, setCopied] = useState(false);
+  const [logScope, setLogScope] = useState<'all' | 'pushups'>('all');
   const todayKey = toDateKey();
 
   const rangeDays = useMemo(() => getLastNDays(todayKey, range), [todayKey, range]);
@@ -80,6 +81,45 @@ export const ChartsView: React.FC<ChartsViewProps> = ({ data }) => {
       })),
     [rangeDays, data.dailyLogs]
   );
+
+  const isPushUp = (id: string, name: string) => {
+    const lowId = id.toLowerCase();
+    const lowNm = name.toLowerCase();
+    return (
+      lowId === 'pushups' ||
+      lowId === 'incline_pushups' ||
+      lowId === 'decline_pushups' ||
+      lowNm.includes('push-up') ||
+      lowNm.includes('pushup') ||
+      lowNm.includes('push up')
+    );
+  };
+
+  const pushUpJourney = useMemo(() => {
+    const logs = data.workoutLogs || [];
+    const last10Days = getLastNDays(todayKey, 10);
+    const points = last10Days.map((k) => ({
+      label: formatShortDate(k).split(' ')[1] || k.slice(-2),
+      value: logs
+        .filter((w) => w.date === k && isPushUp(w.exerciseId, w.exerciseName))
+        .reduce((s, w) => s + w.amount, 0),
+    }));
+    const todayPushups = points[points.length - 1]?.value || 0;
+    const tenDaysAgoKey = addDays(todayKey, -10);
+    const tenDaysAgoPushups = logs
+      .filter((w) => w.date === tenDaysAgoKey && isPushUp(w.exerciseId, w.exerciseName))
+      .reduce((s, w) => s + w.amount, 0);
+    const filteredLogs = logs.filter((w) =>
+      logScope === 'pushups' ? isPushUp(w.exerciseId, w.exerciseName) : true
+    );
+    return {
+      points,
+      todayPushups,
+      tenDaysAgoPushups,
+      delta: todayPushups - tenDaysAgoPushups,
+      filteredLogs: filteredLogs.slice(0, 30),
+    };
+  }, [data.workoutLogs, logScope, todayKey]);
 
   const stats = useMemo(() => {
     const avgConsistency =
@@ -356,6 +396,61 @@ export const ChartsView: React.FC<ChartsViewProps> = ({ data }) => {
           />
         </section>
       </div>
+
+      {/* 10-Day Push-Up Progression & 100-Day Workout Archive */}
+      <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white inline-flex items-center gap-2">
+              <Dumbbell className="w-4 h-4 text-teal-500" />
+              Push-Ups & Exercise Journey (10–100 Days)
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Today: <strong className="font-mono text-emerald-600 dark:text-emerald-400">{pushUpJourney.todayPushups}</strong> push-ups · 10 days ago:{' '}
+              <strong className="font-mono text-slate-800 dark:text-slate-100">{pushUpJourney.tenDaysAgoPushups}</strong> ({pushUpJourney.delta >= 0 ? `+${pushUpJourney.delta}` : pushUpJourney.delta})
+            </p>
+          </div>
+          <div className="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
+            {(['all', 'pushups'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setLogScope(m)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold ${
+                  logScope === m
+                    ? 'bg-white dark:bg-[#121820] text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {m === 'all' ? 'All Moves' : 'Push-Ups'}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <BarChart
+          points={pushUpJourney.points}
+          goal={Math.max(40, pushUpJourney.tenDaysAgoPushups || 40)}
+          unit="r"
+          colorClass="fill-emerald-500 dark:fill-emerald-400"
+        />
+
+        {pushUpJourney.filteredLogs.length > 0 && (
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 max-h-60 overflow-y-auto">
+            {pushUpJourney.filteredLogs.map((w) => (
+              <div key={w.id} className="py-2 flex items-center justify-between text-xs gap-2">
+                <div className="min-w-0">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">{w.exerciseName}</span>
+                  <span className="text-slate-400 font-mono"> · {w.date} · {w.category}</span>
+                </div>
+                <span className="font-mono font-bold tabular-nums text-teal-600 dark:text-teal-400 shrink-0">
+                  {w.amount} {w.unit}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Category breakdown */}
       {categoryBreakdown.length > 0 && (

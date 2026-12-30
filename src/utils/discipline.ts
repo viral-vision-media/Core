@@ -45,7 +45,7 @@ export function calculateDisciplineScore(data: CoreData, dateKey = toDateKey()):
   }
   const habitPts = Math.round(habitRatio * 20);
 
-  // 2. Room, Morning & Hygiene (15 pts)
+  // 2. Room, Morning & Hygiene (15 pts — includes Brush Teeth & Face Wash AM/Eve/Night)
   const roomChecks = [
     care.makeBed,
     care.openWindows,
@@ -53,6 +53,12 @@ export function calculateDisciplineScore(data: CoreData, dateKey = toDateKey()):
     care.bath,
     care.sunlight,
     care.coldShower,
+    care.brushAm,
+    care.brushEve,
+    care.brushNight,
+    care.faceWashAm,
+    care.faceWashEve,
+    care.faceWashNight,
   ];
   const roomDone = roomChecks.filter(Boolean).length;
   const roomPts = Math.round((roomDone / roomChecks.length) * 15);
@@ -307,4 +313,14 @@ export const DEFAULT_CHALLENGE_PRESETS: Array<{
   },
 ];
 
-export const PROOF_CATEGORIES: ProofCategory[] = ['Make Bed', 'Clean Room', 'Workout'];
+export const PROOF_CATEGORIES: ProofCategory[] = [
+  'Wake Up',
+  'Make Bed',
+  'Meal',
+  'Workout',
+  'Brush Teeth',
+  'Face Wash',
+  'Book Reading',
+  'Clean Room',
+  'Shampoo',
+];

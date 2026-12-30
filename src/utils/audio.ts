@@ -140,35 +140,147 @@ export function playBatteryAlertTone() {
   window.setTimeout(() => playTone(311.13, 0.32, 0.06), 210);
 }
 
-// Unstoppable Morning Alarm loop — escalates in tempo & volume over 30 minutes
+// Unstoppable Boosted Alarm Engine — uses Web Audio GainNode (up to 2.8x) + DynamicsCompressorNode maximizer
+// so uploaded songs & alarm tones sound punchier and louder than default phone playback without clipping
 let alarmIntervalId: number | null = null;
 let alarmStartedAt = 0;
+let alarmAudioEl: HTMLAudioElement | null = null;
+let alarmAudioCtx: AudioContext | null = null;
+let alarmAudioSource: MediaElementAudioSourceNode | null = null;
+let alarmBufferSource: AudioBufferSourceNode | null = null;
 
-export function startAlarmSound() {
+export function startAlarmSound(customAudioDataUrl?: string, boostGain = 2.4) {
   stopAlarmSound();
   unlockAudio();
   alarmStartedAt = Date.now();
+  const safeBoost = Math.max(1, Math.min(2.8, boostGain || 2.4));
+
+  if (customAudioDataUrl) {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+
+      const audio = new Audio(customAudioDataUrl);
+      audio.loop = true;
+      audio.volume = 1;
+      alarmAudioEl = audio;
+
+      if (AudioCtx) {
+        const ctx = new AudioCtx();
+        alarmAudioCtx = ctx;
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+        const source = ctx.createMediaElementSource(audio);
+        alarmAudioSource = source;
+
+        const gainNode = ctx.createGain();
+        gainNode.gain.setValueAtTime(safeBoost, ctx.currentTime);
+
+        const compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.setValueAtTime(-16, ctx.currentTime);
+        compressor.knee.setValueAtTime(8, ctx.currentTime);
+        compressor.ratio.setValueAtTime(12, ctx.currentTime);
+        compressor.attack.setValueAtTime(0.002, ctx.currentTime);
+        compressor.release.setValueAtTime(0.14, ctx.currentTime);
+
+        source.connect(gainNode);
+        gainNode.connect(compressor);
+        compressor.connect(ctx.destination);
+      }
+
+      audio.play().catch(() => {
+        // If custom track fails to autoplay, fall back immediately to boosted oscillator siren
+        playSynthAlarmLoop(safeBoost);
+      });
+      return;
+    } catch {
+      // Fallback below
+    }
+  }
+
+  playSynthAlarmLoop(safeBoost);
+}
+
+function playSynthAlarmLoop(boostMultiplier = 2.4) {
+  const playBoostedBeep = (freq: number, dur: number, baseVol: number) => {
+    try {
+      const ctx = getSharedAudioCtx();
+      if (!ctx) return;
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.setValueAtTime(-14, now);
+      comp.ratio.setValueAtTime(12, now);
+
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, now);
+      const effectiveVol = Math.min(0.95, baseVol * boostMultiplier);
+      gain.gain.setValueAtTime(effectiveVol, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+      osc.connect(gain);
+      gain.connect(comp);
+      comp.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + dur);
+    } catch {
+      playTone(freq, dur, 0.25);
+    }
+  };
+
   const ring = () => {
     const elapsedMin = (Date.now() - alarmStartedAt) / 60000;
-    const boost = Math.min(0.16, elapsedMin * 0.018);
-    const vol = Math.min(0.32, 0.16 + boost);
-    playTone(587.33, 0.24, vol);
-    window.setTimeout(() => playTone(783.99, 0.24, vol), 200);
-    window.setTimeout(() => playTone(1046.5, 0.36, vol), 400);
-    window.setTimeout(() => playTone(1174.66, 0.28, vol * 0.9), 640);
-    if (elapsedMin >= 1) {
-      window.setTimeout(() => playTone(880, 0.22, vol), 960);
-      window.setTimeout(() => playTone(1318.5, 0.34, vol), 1180);
+    const baseVol = Math.min(0.38, 0.24 + elapsedMin * 0.025);
+    playBoostedBeep(587.33, 0.24, baseVol);
+    window.setTimeout(() => playBoostedBeep(783.99, 0.24, baseVol), 190);
+    window.setTimeout(() => playBoostedBeep(1046.5, 0.36, baseVol), 380);
+    window.setTimeout(() => playBoostedBeep(1174.66, 0.28, baseVol * 0.92), 620);
+    if (elapsedMin >= 0.5) {
+      window.setTimeout(() => playBoostedBeep(880, 0.22, baseVol), 940);
+      window.setTimeout(() => playBoostedBeep(1318.5, 0.34, baseVol), 1150);
     }
   };
   ring();
-  alarmIntervalId = window.setInterval(ring, 1850);
+  alarmIntervalId = window.setInterval(ring, 1750);
 }
 
 export function stopAlarmSound() {
   if (alarmIntervalId !== null) {
     window.clearInterval(alarmIntervalId);
     alarmIntervalId = null;
+  }
+  if (alarmBufferSource) {
+    try {
+      alarmBufferSource.stop();
+      alarmBufferSource.disconnect();
+    } catch {
+      // Ignore
+    }
+    alarmBufferSource = null;
+  }
+  if (alarmAudioSource) {
+    try {
+      alarmAudioSource.disconnect();
+    } catch {
+      // Ignore
+    }
+    alarmAudioSource = null;
+  }
+  if (alarmAudioEl) {
+    try {
+      alarmAudioEl.pause();
+      alarmAudioEl.currentTime = 0;
+    } catch {
+      // Ignore
+    }
+    alarmAudioEl = null;
+  }
+  if (alarmAudioCtx) {
+    alarmAudioCtx.close().catch(() => {});
+    alarmAudioCtx = null;
   }
 }
 

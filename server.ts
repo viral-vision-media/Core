@@ -266,17 +266,66 @@ const AGENT_TOOLS = [
     type: 'function' as const,
     name: 'log_care',
     description:
-      'Check off daily hygiene, grooming & room environment (shower/bath, morning skincare, night skincare, make bed, open windows, clean room).',
+      'Check off daily hygiene, oral/face care, & room environment (bath/shower, skincareAm, skincarePm, makeBed, openWindows, cleanRoom, brushAm, brushEve, brushNight, faceWashAm, faceWashEve, faceWashNight).',
     parameters: {
       type: 'object',
       properties: {
         item: {
           type: 'string',
-          enum: ['bath', 'skincareAm', 'skincarePm', 'makeBed', 'openWindows', 'cleanRoom'],
+          enum: [
+            'bath',
+            'skincareAm',
+            'skincarePm',
+            'makeBed',
+            'openWindows',
+            'cleanRoom',
+            'brushAm',
+            'brushEve',
+            'brushNight',
+            'faceWashAm',
+            'faceWashEve',
+            'faceWashNight',
+          ],
         },
         done: { type: 'boolean' },
       },
       required: ['item'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'log_shampoo',
+    description: 'Log a hair wash / shampoo session today and update the weekly shampoo cadence.',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'log_book_pages',
+    description: 'Log pages read today in a book (or create a new book if none exists).',
+    parameters: {
+      type: 'object',
+      properties: {
+        pages: { type: 'number' },
+        bookTitle: { type: 'string' },
+      },
+      required: ['pages'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'add_custom_alarm',
+    description: 'Create an additional custom alarm at a 24-hour HH:MM time with a clear label.',
+    parameters: {
+      type: 'object',
+      properties: {
+        time: { type: 'string', description: '24-hour HH:MM time, e.g. 05:45 or 14:30.' },
+        label: { type: 'string' },
+        hardUnlock: { type: 'boolean' },
+      },
+      required: ['time', 'label'],
     },
   },
   {
@@ -891,6 +940,235 @@ async function startServer() {
         `It is ${timeText || 'time to reset'}. Breathe deep, drink water, and command the next hour with calm focus.`;
 
       res.json({ text });
+    } catch (err) {
+      const { status, message } = formatApiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // Multimodal AI Proof Photo Judge (verifies Wake Up, Make Bed, Meal, Workout, Brush Teeth, Face Wash, Book, Clean Room, Shampoo)
+  app.post('/api/proof/verify', async (req: Request, res: Response) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({
+        error: 'Gemini API is not configured yet. Please add GEMINI_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+
+    try {
+      const imageBase64 = String(req.body?.imageBase64 || '').trim();
+      const mimeType = String(req.body?.mimeType || 'image/jpeg').split(';')[0];
+      const category = String(req.body?.category || 'Task').trim();
+      const note = String(req.body?.note || '').trim();
+      const name = String(req.body?.name || 'Buddy').trim();
+
+      if (!imageBase64) {
+        res.status(400).json({ error: 'Proof image is required.' });
+        return;
+      }
+
+      const schema = {
+        type: 'object',
+        properties: {
+          verified: {
+            type: 'boolean',
+            description: 'True if the photo genuinely shows reasonable effort or completion of the claimed task.',
+          },
+          score: {
+            type: 'number',
+            description: '0-100 quality/discipline rating for the proof.',
+          },
+          verdict: {
+            type: 'string',
+            description: 'Short 2-5 word judgment (e.g. Crisp Made Bed, Real Meal Verified, Clear Book Page).',
+          },
+          coachComment: {
+            type: 'string',
+            description: '1-2 natural spoken sentences from a respected male mentor praising or challenging the user.',
+          },
+        },
+        required: ['verified', 'score', 'verdict', 'coachComment'],
+      };
+
+      const prompt = [
+        `Athlete: ${name}. Claimed task category: "${category}".`,
+        note ? `User note: "${note}".` : '',
+        'Inspect this photo honestly as a strict yet supportive male discipline coach.',
+        'Return JSON confirming whether the photo actually matches the task (for example: neatly made bed for Make Bed, opened book/pages for Book Reading, healthy food for Meal, toothbrush/sink/face for hygiene, gym/mat/sweat for Workout, daylight/up for Wake Up). If clearly unrelated/blank/dark blur, set verified=false.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: [
+          { type: 'image', data: imageBase64, mime_type: mimeType },
+          { type: 'text', text: prompt },
+        ],
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema,
+        },
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      });
+
+      const raw = (interaction.output_text || '').trim();
+      const jsonMatch = raw.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        res.status(502).json({ error: 'Could not parse AI proof verification.' });
+        return;
+      }
+
+      const parsed = JSON.parse(jsonMatch[0]) as {
+        verified?: boolean;
+        score?: number;
+        verdict?: string;
+        coachComment?: string;
+      };
+
+      res.json({
+        verified: Boolean(parsed.verified),
+        score: Math.max(0, Math.min(100, Math.round(Number(parsed.score) || 70))),
+        verdict: String(parsed.verdict || 'Proof Reviewed').trim(),
+        coachComment: String(
+          parsed.coachComment || `Good execution logging your ${category} proof, ${name}.`
+        ).trim(),
+      });
+    } catch (err) {
+      const { status, message } = formatApiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // Fresh Dynamic AI Reminder Speech (unique natural male coaching line every trigger)
+  app.post('/api/coach/dynamic-reminder', async (req: Request, res: Response) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({ error: 'Gemini API is not configured.' });
+      return;
+    }
+
+    try {
+      const name = String(req.body?.name || 'Buddy').trim();
+      const title = String(req.body?.title || 'Discipline check-in').trim();
+      const category = String(req.body?.category || 'General').trim();
+      const timeText = String(req.body?.timeText || '').trim();
+      const weatherSummary = String(req.body?.weatherSummary || '').trim();
+      const snapshot = String(req.body?.snapshot || '').trim();
+      const seedHint = Math.floor(Math.random() * 10000);
+
+      const prompt = [
+        `Generate a brand-new, non-repetitive spoken reminder line for ${name} (variation #${seedHint}).`,
+        `Reminder category: ${category}. Task: "${title}".`,
+        timeText ? `Exact local time right now: ${timeText}.` : '',
+        weatherSummary ? `Current weather: ${weatherSummary}.` : '',
+        snapshot ? `Live progress & 10-day context:\n${snapshot}` : '',
+        'Rules: 1 to 2 natural, grounded, energetic male coach sentences meant to be read aloud cleanly. Mention time or weather/progress naturally if relevant. Never sound canned. Plain text only — zero markdown or emojis.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: prompt,
+        system_instruction:
+          'You are Core Coach — a real male discipline mentor speaking aloud to your athlete right on schedule. Keep every reminder fresh, observant, urgent, and encouraging.',
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      });
+
+      const text =
+        interaction.output_text?.trim() ||
+        `It is ${timeText || 'go time'}, ${name}. ${title} — move right now and keep your standard.`;
+      res.json({ text });
+    } catch (err) {
+      const { status, message } = formatApiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // Autonomous Always-On AI Decision & Pattern Engine (Weather + Live Time + 10-Day Push-up/Hygiene/Sleep Analysis)
+  app.post('/api/coach/autopilot', async (req: Request, res: Response) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({ error: 'Gemini API is not configured.' });
+      return;
+    }
+
+    try {
+      const name = String(req.body?.name || 'Buddy').trim();
+      const timeText = String(req.body?.timeText || '').trim();
+      const weatherSummary = String(req.body?.weatherSummary || 'Unknown weather').trim();
+      const journeySummary = String(req.body?.journeySummary || '').trim();
+
+      const schema = {
+        type: 'object',
+        properties: {
+          headline: {
+            type: 'string',
+            description: 'Crisp 4-7 word command headline based on time, weather & 10-day momentum.',
+          },
+          decision: {
+            type: 'string',
+            description: 'Specific smart decision taking weather, time of day, 10-day progression, hygiene & habits into account (1-2 sentences).',
+          },
+          spokenBrief: {
+            type: 'string',
+            description: '2-3 vivid natural spoken male mentor sentences mentioning push-ups/progress, time/weather, and clear immediate action.',
+          },
+          nextBestAction: {
+            type: 'string',
+            description: 'Concrete immediate action button label (3-6 words).',
+          },
+          urgency: {
+            type: 'string',
+            enum: ['push', 'steady', 'recover'],
+          },
+        },
+        required: ['headline', 'decision', 'spokenBrief', 'nextBestAction', 'urgency'],
+      };
+
+      const prompt = [
+        `Athlete: ${name} | Live Time: ${timeText} | Weather: ${weatherSummary}`,
+        `Complete 10-to-100 Day Journey & Today State:\n${journeySummary}`,
+        'Analyze whether he is improving or slipping compared to 10 days ago (including push-ups today vs 10 days ago, hygiene AM/Eve/Night, shampoo schedule, reading, wake/sleep, weather outdoor/indoor workout adaptation, and proof photos). Make one sharp autonomous coaching decision.',
+      ].join('\n\n');
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: prompt,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema,
+        },
+        system_instruction:
+          'You are Core Autopilot — an attentive, always-aware male Stoic mentor monitoring live time, weather, 10-day & 100-day logs, and habits to guide the user to real life discipline.',
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      });
+
+      const raw = (interaction.output_text || '').trim();
+      const jsonMatch = raw.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        res.status(502).json({ error: 'Could not parse autopilot briefing.' });
+        return;
+      }
+      const parsed = JSON.parse(jsonMatch[0]) as {
+        headline?: string;
+        decision?: string;
+        spokenBrief?: string;
+        nextBestAction?: string;
+        urgency?: 'push' | 'steady' | 'recover';
+      };
+
+      res.json({
+        headline: String(parsed.headline || 'Command This Hour').trim(),
+        decision: String(parsed.decision || '').trim(),
+        spokenBrief: String(parsed.spokenBrief || '').trim(),
+        nextBestAction: String(parsed.nextBestAction || 'Execute Now').trim(),
+        urgency: parsed.urgency === 'recover' || parsed.urgency === 'steady' ? parsed.urgency : 'push',
+      });
     } catch (err) {
       const { status, message } = formatApiError(err);
       res.status(status).json({ error: message });

@@ -28,7 +28,14 @@ import {
   ExerciseSpec,
 } from '../components/ExerciseAnimation';
 import { useGeminiLiveCoach } from '../hooks/useGeminiLiveCoach';
-import { CoreData, TrainingDiscipline, TrainingSlot, UserSettings } from '../types/core';
+import {
+  CoreData,
+  ProofCategory,
+  TrainingDiscipline,
+  TrainingSlot,
+  UserSettings,
+  WorkoutLogEntry,
+} from '../types/core';
 import {
   playReminderChime,
   playRepTick,
@@ -37,10 +44,10 @@ import {
   speakCoachSpeech,
   stopActiveSpeech,
 } from '../utils/audio';
-import { formatHHMM12h, formatTime12h, toDateKey } from '../utils/date';
+import { addDays, formatHHMM12h, formatTime12h, toDateKey } from '../utils/date';
 import { parseQuickLocalCommand, parseWorkoutVoiceCommand } from '../utils/quickCommand';
 
-import { Camera } from 'lucide-react';
+import { Camera, History, Trash2, TrendingUp } from 'lucide-react';
 import { compressProofImage } from '../utils/discipline';
 
 interface GymPageProps {
@@ -49,7 +56,14 @@ interface GymPageProps {
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
   onOpenTimers: () => void;
   onRecordOverload?: (exerciseId: string, stepBonus?: number, reset?: boolean) => void;
-  onAddProof?: (dateKey: string, category: 'Make Bed' | 'Clean Room' | 'Workout', dataUrl: string, note: string) => void;
+  onAddProof?: (
+    dateKey: string,
+    category: ProofCategory,
+    dataUrl: string,
+    note: string
+  ) => string | void;
+  onRecordWorkoutSetLog?: (entry: Omit<WorkoutLogEntry, 'id' | 'timestamp'>) => void;
+  onDeleteWorkoutLog?: (id: string) => void;
 }
 
 const DISCIPLINES: Array<{
@@ -122,6 +136,8 @@ export const GymPage: React.FC<GymPageProps> = ({
   onOpenTimers,
   onRecordOverload,
   onAddProof,
+  onRecordWorkoutSetLog,
+  onDeleteWorkoutLog,
 }) => {
   const [discipline, setDiscipline] = useState<TrainingDiscipline>('Calisthenics');
   const [selected, setSelected] = useState<ExerciseSpec>(EXERCISES[0]);
@@ -129,6 +145,8 @@ export const GymPage: React.FC<GymPageProps> = ({
   const [flowLabel, setFlowLabel] = useState<string | null>(null);
   const proofInputRef = useRef<HTMLInputElement | null>(null);
   const [proofSaved, setProofSaved] = useState(false);
+  const [historyRange, setHistoryRange] = useState<'today' | '10d' | '30d' | '100d'>('10d');
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'pushups'>('all');
 
   // Challenge & rep state
   const [targetSets, setTargetSets] = useState(EXERCISES[0].defaultSets);
@@ -391,6 +409,16 @@ export const GymPage: React.FC<GymPageProps> = ({
         ...prev,
       ]);
       onAddWorkoutMinutes(todayKey, estMin, selected.name);
+      onRecordWorkoutSetLog?.({
+        date: todayKey,
+        exerciseId: selected.id,
+        exerciseName: selected.name,
+        category: selected.category,
+        amount: loggedAmount,
+        unit: selected.unit,
+        sets: setRef.current,
+        calories: selected.caloriesPerSet,
+      });
       if (loggedAmount > (prs[selected.id] || 0)) {
         setPrs((prev) => ({ ...prev, [selected.id]: loggedAmount }));
         setNewPrFlash(true);
@@ -439,7 +467,9 @@ export const GymPage: React.FC<GymPageProps> = ({
       flowQueue,
       onAddWorkoutMinutes,
       onRecordOverload,
+      onRecordWorkoutSetLog,
       pickExercise,
+      prs,
       selected,
       speakDynamicMotivation,
       speakRealAI,
@@ -604,6 +634,16 @@ export const GymPage: React.FC<GymPageProps> = ({
       ...prev,
     ]);
     onAddWorkoutMinutes(todayKey, mins, selected.name);
+    onRecordWorkoutSetLog?.({
+      date: todayKey,
+      exerciseId: selected.id,
+      exerciseName: `${selected.name} (Timed)`,
+      category: selected.category,
+      amount: secs,
+      unit: 'sec',
+      sets: 1,
+      calories: Math.max(4, Math.round(secs / 6)),
+    });
     speakRealAI(`Logged ${secs} seconds on stop timer. Strong work.`);
     resetStopwatch();
   };
@@ -663,6 +703,16 @@ export const GymPage: React.FC<GymPageProps> = ({
         ...prev,
       ]);
       onAddWorkoutMinutes(todayKey, qCmd.estimatedMinutes, qCmd.exercise.name);
+      onRecordWorkoutSetLog?.({
+        date: todayKey,
+        exerciseId: qCmd.exercise.id,
+        exerciseName: qCmd.exercise.name,
+        category: qCmd.exercise.category,
+        amount: qCmd.count,
+        unit: qCmd.exercise.unit,
+        sets: 1,
+        calories: qCmd.exercise.caloriesPerSet,
+      });
       speakRealAI(qCmd.reply);
       return;
     }
@@ -699,6 +749,57 @@ export const GymPage: React.FC<GymPageProps> = ({
     () => EXERCISES.filter((e) => e.category === discipline),
     [discipline]
   );
+
+  const persistentLogs = useMemo(() => data.workoutLogs || [], [data.workoutLogs]);
+  const isPushUpLog = useCallback((w: WorkoutLogEntry) => {
+    const id = w.exerciseId.toLowerCase();
+    const nm = w.exerciseName.toLowerCase();
+    return (
+      id === 'pushups' ||
+      id === 'incline_pushups' ||
+      id === 'decline_pushups' ||
+      nm.includes('push-up') ||
+      nm.includes('push up') ||
+      nm.includes('pushup')
+    );
+  }, []);
+
+  const tenDayStats = useMemo(() => {
+    const tenDaysAgoKey = addDays(todayKey, -10);
+    const pushupsToday = persistentLogs
+      .filter((w) => w.date === todayKey && isPushUpLog(w))
+      .reduce((s, w) => s + w.amount, 0);
+    const pushups10DaysAgo = persistentLogs
+      .filter((w) => w.date === tenDaysAgoKey && isPushUpLog(w))
+      .reduce((s, w) => s + w.amount, 0);
+    const total10dReps = persistentLogs
+      .filter((w) => w.date >= tenDaysAgoKey && w.unit === 'reps')
+      .reduce((s, w) => s + w.amount, 0);
+    const totalSets100d = persistentLogs.filter((w) => w.date >= addDays(todayKey, -100)).length;
+    return {
+      pushupsToday,
+      pushups10DaysAgo,
+      pushupDelta: pushupsToday - pushups10DaysAgo,
+      total10dReps,
+      totalSets100d,
+    };
+  }, [isPushUpLog, persistentLogs, todayKey]);
+
+  const filteredPersistentLogs = useMemo(() => {
+    const cutoff =
+      historyRange === 'today'
+        ? todayKey
+        : historyRange === '10d'
+        ? addDays(todayKey, -10)
+        : historyRange === '30d'
+        ? addDays(todayKey, -30)
+        : addDays(todayKey, -100);
+    return persistentLogs.filter((w) => {
+      if (w.date < cutoff) return false;
+      if (historyFilter === 'pushups' && !isPushUpLog(w)) return false;
+      return true;
+    });
+  }, [historyFilter, historyRange, isPushUpLog, persistentLogs, todayKey]);
 
   const totalCalories = log.reduce((acc, l) => acc + l.cal, 0);
   const currentValue = selected.unit === 'sec' ? holdSec : reps;
@@ -770,7 +871,7 @@ export const GymPage: React.FC<GymPageProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs sm:text-sm font-bold truncate">{d.label}</span>
                 <span
-                  className={`text-[10px] font-mono px-1.5 py-0.5 rounded-full ${
+                  className={`text-[10px] font-mono px-1.5 py-0.5 rounded-md ${
                     active
                       ? 'bg-white/15 dark:bg-slate-950/15'
                       : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
@@ -1452,7 +1553,7 @@ export const GymPage: React.FC<GymPageProps> = ({
                 <button
                   type="button"
                   onClick={() => updateSlot(slot.id, { enabled: !slot.enabled })}
-                  className={`px-2.5 py-1 rounded-full text-[10px] font-mono font-bold ${
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold ${
                     slot.enabled
                       ? 'bg-teal-600 text-white'
                       : 'bg-slate-200 dark:bg-slate-800 text-slate-500'
@@ -1490,10 +1591,135 @@ export const GymPage: React.FC<GymPageProps> = ({
         </div>
       </section>
 
+      {/* Today vs 10 Days Ago Push-Ups & 100-Day Full Workout Archive */}
+      <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <p className="text-[11px] font-mono uppercase tracking-widest text-teal-600 dark:text-teal-400 inline-flex items-center gap-1.5">
+              <TrendingUp className="w-3.5 h-3.5" />
+              10-to-100 Day Training Journey
+            </p>
+            <h2 className="mt-0.5 text-lg font-bold text-slate-900 dark:text-white">
+              Total Push-Ups Today & Saved Set Archive
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                ['today', 'Today'],
+                ['10d', '10 Days'],
+                ['30d', '30 Days'],
+                ['100d', '100 Days'],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setHistoryRange(id)}
+                className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold transition ${
+                  historyRange === id
+                    ? 'bg-slate-900 dark:bg-teal-500 text-white dark:text-slate-950'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setHistoryFilter((f) => (f === 'all' ? 'pushups' : 'all'))}
+              className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold border transition ${
+                historyFilter === 'pushups'
+                  ? 'bg-emerald-600 border-emerald-600 text-white'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              {historyFilter === 'pushups' ? 'Push-Ups Only' : 'All Exercises'}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="rounded-2xl bg-slate-50 dark:bg-[#0D131B] border border-slate-200/70 dark:border-slate-800 p-3.5">
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">Push-Ups Today</p>
+            <p className="mt-1 text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+              {tenDayStats.pushupsToday}
+            </p>
+          </div>
+          <div className="rounded-2xl bg-slate-50 dark:bg-[#0D131B] border border-slate-200/70 dark:border-slate-800 p-3.5">
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">10 Days Ago</p>
+            <p className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+              {tenDayStats.pushups10DaysAgo}
+            </p>
+          </div>
+          <div className="rounded-2xl bg-slate-50 dark:bg-[#0D131B] border border-slate-200/70 dark:border-slate-800 p-3.5">
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">10-Day Delta</p>
+            <p
+              className={`mt-1 text-2xl font-bold font-mono tabular-nums ${
+                tenDayStats.pushupDelta >= 0
+                  ? 'text-teal-600 dark:text-teal-400'
+                  : 'text-amber-600 dark:text-amber-400'
+              }`}
+            >
+              {tenDayStats.pushupDelta >= 0 ? `+${tenDayStats.pushupDelta}` : tenDayStats.pushupDelta}
+            </p>
+          </div>
+          <div className="rounded-2xl bg-slate-50 dark:bg-[#0D131B] border border-slate-200/70 dark:border-slate-800 p-3.5">
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">10D Total Reps</p>
+            <p className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+              {tenDayStats.total10dReps}
+            </p>
+          </div>
+        </div>
+
+        {filteredPersistentLogs.length === 0 ? (
+          <p className="text-xs text-slate-500 dark:text-slate-400 py-3">
+            Complete a set above and it will permanently save here across 100+ days so your AI coach tracks real progression.
+          </p>
+        ) : (
+          <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-80 overflow-y-auto pr-1">
+            {filteredPersistentLogs.slice(0, 40).map((item) => (
+              <div
+                key={item.id}
+                className="py-2.5 flex items-center justify-between gap-2 text-xs sm:text-sm"
+              >
+                <div className="min-w-0">
+                  <span className="font-semibold text-slate-900 dark:text-white truncate block">
+                    {item.exerciseName}
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-400">
+                    {item.date} · {item.category} · Set #{item.sets}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="font-mono font-bold tabular-nums text-teal-600 dark:text-teal-400">
+                    {item.amount} {item.unit}
+                  </span>
+                  {onDeleteWorkoutLog && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteWorkoutLog(item.id)}
+                      aria-label="Delete workout log"
+                      className="p-1 text-slate-400 hover:text-rose-500"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
       {log.length > 0 && (
         <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-6">
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-white">Session Log</h2>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white inline-flex items-center gap-2">
+              <History className="w-4 h-4 text-teal-500" />
+              Live Session Log
+            </h2>
             <button
               type="button"
               onClick={() => {

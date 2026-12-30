@@ -1,24 +1,31 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlarmClock,
   CloudRain,
   Moon,
+  Music,
   Pause,
   Play,
+  Plus,
   Radio,
   Sparkles,
+  Trash2,
+  Upload,
   Volume2,
   Waves,
   Wind,
 } from 'lucide-react';
-import { CoreData, DailyMetrics, UserSettings } from '../types/core';
+import { CoreData, CustomAlarm, DailyMetrics, UserSettings } from '../types/core';
 import {
   AmbientSoundId,
   setAmbientVolume,
+  startAlarmSound,
   startAmbientSound,
+  stopAlarmSound,
   stopAmbientSound,
 } from '../utils/audio';
 import {
+  addDays,
   emptyDailyMetrics,
   formatDurationHm,
   formatHHMM12h,
@@ -28,6 +35,7 @@ import {
   minutesUntilHHMM,
   toDateKey,
 } from '../utils/date';
+import { deleteAlarmAudio, getAlarmAudio, saveAlarmAudio } from '../utils/mediaDb';
 
 interface SleepPageProps {
   data: CoreData;
@@ -35,6 +43,9 @@ interface SleepPageProps {
   onUpdateDaily: (dateKey: string, patch: Partial<DailyMetrics>) => void;
   onTestAlarm: () => void;
   onOpenBreathing: () => void;
+  onAddAlarm?: (alarm: Omit<CustomAlarm, 'id'>) => void;
+  onUpdateAlarm?: (id: string, patch: Partial<CustomAlarm>) => void;
+  onDeleteAlarm?: (id: string) => void;
 }
 
 const SOUNDS: Array<{ id: AmbientSoundId; label: string; desc: string; icon: typeof CloudRain }> = [
@@ -50,12 +61,22 @@ export const SleepPage: React.FC<SleepPageProps> = ({
   onUpdateDaily,
   onTestAlarm,
   onOpenBreathing,
+  onAddAlarm,
+  onUpdateAlarm,
+  onDeleteAlarm,
 }) => {
   const [now, setNow] = useState(() => new Date());
   const [sound, setSound] = useState<AmbientSoundId>('none');
   const [volume, setVolume] = useState(0.55);
   const [sleepTimerMin, setSleepTimerMin] = useState<number>(0);
   const [timerSecLeft, setTimerSecLeft] = useState<number>(0);
+  const [uploadingSong, setUploadingSong] = useState(false);
+  const [previewingAlarm, setPreviewingAlarm] = useState(false);
+  const [songStatus, setSongStatus] = useState('');
+  const [newAlarmTime, setNewAlarmTime] = useState('07:00');
+  const [newAlarmLabel, setNewAlarmLabel] = useState('');
+  const [newAlarmHard, setNewAlarmHard] = useState(true);
+  const songInputRef = useRef<HTMLInputElement | null>(null);
 
   const todayKey = toDateKey();
   const metrics = data.dailyLogs[todayKey] || emptyDailyMetrics();
@@ -63,16 +84,31 @@ export const SleepPage: React.FC<SleepPageProps> = ({
   const minsToBed = minutesUntilHHMM(now, data.settings.bedTime);
   const minsToWake = minutesUntilHHMM(now, data.settings.wakeTime);
   const optimalBeds = getOptimalBedtimes(data.settings.wakeTime);
+  const boostGain = data.settings.alarmBoostGain ?? 2.4;
+  const alarms = data.customAlarms || [];
+
+  const sleep10Avg = useMemo(() => {
+    let total = 0;
+    let count = 0;
+    for (let i = 0; i < 10; i++) {
+      const h = data.dailyLogs[addDays(todayKey, -i)]?.sleepHours || 0;
+      if (h > 0) {
+        total += h;
+        count++;
+      }
+    }
+    return count > 0 ? (total / count).toFixed(1) : '—';
+  }, [data.dailyLogs, todayKey]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(id);
   }, []);
 
-  // Auto-stop ambient sound when leaving Sleep Zone? Actually keep playing while sleeping timer runs, clean up on unmount
   useEffect(() => {
     return () => {
       stopAmbientSound();
+      stopAlarmSound();
     };
   }, []);
 
@@ -113,6 +149,52 @@ export const SleepPage: React.FC<SleepPageProps> = ({
   const pickTimer = (mins: number) => {
     setSleepTimerMin(mins);
     setTimerSecLeft(mins * 60);
+  };
+
+  const handleSongUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingSong(true);
+    setSongStatus('Saving custom alarm song to phone storage…');
+    try {
+      const songId = `song_primary`;
+      const saved = await saveAlarmAudio(songId, file);
+      onUpdateSettings({ alarmSoundId: saved.id, alarmSoundName: saved.name });
+      setSongStatus(`Loaded "${saved.name}" with ${Math.round(boostGain * 100)}% boost!`);
+    } catch {
+      setSongStatus('Could not load audio file. Try MP3, WAV, M4A, or OGG.');
+    } finally {
+      setUploadingSong(false);
+    }
+  };
+
+  const togglePreviewBoostedAlarm = async () => {
+    if (previewingAlarm) {
+      stopAlarmSound();
+      setPreviewingAlarm(false);
+      return;
+    }
+    const stored = data.settings.alarmSoundId
+      ? await getAlarmAudio(data.settings.alarmSoundId)
+      : null;
+    startAlarmSound(stored?.dataUrl, boostGain);
+    setPreviewingAlarm(true);
+  };
+
+  const handleAddCustomAlarm = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onAddAlarm) return;
+    onAddAlarm({
+      label: newAlarmLabel.trim() || 'Discipline Alarm',
+      time: newAlarmTime || '07:00',
+      enabled: true,
+      soundId: data.settings.alarmSoundId,
+      soundName: data.settings.alarmSoundName,
+      boostGain,
+      hardUnlock: newAlarmHard,
+    });
+    setNewAlarmLabel('');
   };
 
   return (
@@ -229,9 +311,14 @@ export const SleepPage: React.FC<SleepPageProps> = ({
           </label>
 
           <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Ideal bedtimes for {formatHHMM12h(data.settings.wakeTime)} wake-up (90-min cycles)
-            </p>
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Ideal bedtimes for {formatHHMM12h(data.settings.wakeTime)} wake-up (90-min cycles)
+              </p>
+              <span className="text-[11px] font-mono text-indigo-500 font-semibold">
+                10d Avg: {sleep10Avg}h
+              </span>
+            </div>
             <div className="grid grid-cols-3 gap-2">
               {optimalBeds.map((opt) => (
                 <div
@@ -246,6 +333,91 @@ export const SleepPage: React.FC<SleepPageProps> = ({
                   </p>
                 </div>
               ))}
+            </div>
+          </div>
+
+          {/* Custom Alarm Song Upload + Overdrive Volume Boost */}
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Music className="w-3.5 h-3.5 text-amber-500" />
+                  Custom Alarm Song & Overdrive Volume
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[260px]">
+                  Track: {data.settings.alarmSoundName || 'Built-in High-Power Siren'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <input
+                  ref={songInputRef}
+                  type="file"
+                  accept="audio/*"
+                  onChange={handleSongUpload}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={uploadingSong}
+                  onClick={() => songInputRef.current?.click()}
+                  className="h-9 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  {uploadingSong ? 'Saving…' : 'Upload Song'}
+                </button>
+                {data.settings.alarmSoundId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void deleteAlarmAudio(data.settings.alarmSoundId || '');
+                      onUpdateSettings({ alarmSoundId: undefined, alarmSoundName: undefined });
+                      setSongStatus('Reverted to built-in siren.');
+                    }}
+                    className="h-9 w-9 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-rose-500 flex items-center justify-center shrink-0"
+                    aria-label="Remove custom alarm song"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
+                <span>Overdrive Amplifier (Compressor + Gain Boost)</span>
+                <span className="font-mono font-bold text-amber-600 dark:text-amber-400 tabular-nums">
+                  {Math.round(boostGain * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={1}
+                max={2.8}
+                step={0.1}
+                value={boostGain}
+                onChange={(e) => onUpdateSettings({ alarmBoostGain: Number(e.target.value) })}
+                className="w-full accent-amber-500"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={togglePreviewBoostedAlarm}
+                className={`h-10 px-4 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition ${
+                  previewingAlarm
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-slate-900 dark:bg-slate-800 text-white hover:bg-slate-800'
+                }`}
+              >
+                {previewingAlarm ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                {previewingAlarm ? 'Stop Preview' : `Preview ${Math.round(boostGain * 100)}% Boost`}
+              </button>
+              {songStatus && (
+                <span className="text-[11px] font-medium text-teal-600 dark:text-teal-400">
+                  {songStatus}
+                </span>
+              )}
             </div>
           </div>
         </section>
@@ -438,6 +610,107 @@ export const SleepPage: React.FC<SleepPageProps> = ({
           </div>
         </section>
       </div>
+
+      {/* Multi-Alarm Schedule Manager */}
+      <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+              <AlarmClock className="w-5 h-5 text-amber-500" />
+              All Scheduled Alarms ({alarms.filter((a) => a.enabled).length} active)
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Add as many wake-up, nap reset, or bedtime alarms as needed — each rings with your uploaded song + overdrive boost.
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleAddCustomAlarm} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+          <input
+            type="time"
+            value={newAlarmTime}
+            onChange={(e) => setNewAlarmTime(e.target.value)}
+            className="sm:col-span-3 h-11 px-3 rounded-xl bg-slate-50 dark:bg-[#0D131B] border border-slate-200 dark:border-slate-700 font-mono text-sm text-slate-900 dark:text-white"
+          />
+          <input
+            type="text"
+            value={newAlarmLabel}
+            onChange={(e) => setNewAlarmLabel(e.target.value)}
+            placeholder="Alarm label (e.g., 5:45 AM Out of Bed + Brush)…"
+            className="sm:col-span-5 h-11 px-3.5 rounded-xl bg-slate-50 dark:bg-[#0D131B] border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white"
+          />
+          <label className="sm:col-span-2 h-11 px-3 rounded-xl bg-slate-50 dark:bg-[#0D131B] border border-slate-200 dark:border-slate-700 flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={newAlarmHard}
+              onChange={(e) => setNewAlarmHard(e.target.checked)}
+              className="accent-amber-500"
+            />
+            Math Lock
+          </label>
+          <button
+            type="submit"
+            className="sm:col-span-2 h-11 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1"
+          >
+            <Plus className="w-4 h-4" /> Add Alarm
+          </button>
+        </form>
+
+        {alarms.length > 0 && (
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {alarms.map((alm) => (
+              <div
+                key={alm.id}
+                className="py-3 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <input
+                    type="time"
+                    value={alm.time}
+                    onChange={(e) => onUpdateAlarm?.(alm.id, { time: e.target.value })}
+                    className="h-9 px-2.5 rounded-lg bg-slate-50 dark:bg-[#0D131B] border border-slate-200 dark:border-slate-700 font-mono text-xs text-slate-900 dark:text-white"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                      {alm.label}
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-400">
+                      {formatHHMM12h(alm.time)} · {Math.round((alm.boostGain ?? boostGain) * 100)}% boost
+                      {alm.hardUnlock ? ' · Math Lock' : ''}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={alm.enabled}
+                    onClick={() => onUpdateAlarm?.(alm.id, { enabled: !alm.enabled })}
+                    className={`w-11 h-6 rounded-full transition-colors p-0.5 ${
+                      alm.enabled ? 'bg-amber-500' : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                        alm.enabled ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteAlarm?.(alm.id)}
+                    aria-label="Delete alarm"
+                    className="p-2 text-slate-400 hover:text-rose-500"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 };

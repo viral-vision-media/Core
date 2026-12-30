@@ -37,6 +37,8 @@ import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
 import { useWeather } from './hooks/useWeather';
 import { useCoreStore } from './store/useCoreStore';
 import {
+  CustomAlarm,
+  DailyChecklist,
   HabitCategory,
   MealType,
   NavTab,
@@ -55,12 +57,14 @@ import {
   unlockAudio,
 } from './utils/audio';
 import {
+  addDays,
   emptyDailyMetrics,
   formatTime12h,
   isHabitComplete,
   isWithinSleepWindow,
   toDateKey,
 } from './utils/date';
+import { getAlarmAudio } from './utils/mediaDb';
 import { buildVoiceBriefingText } from './utils/discipline';
 import { AddictionPage } from './views/AddictionPage';
 import { AgentAction, AgentView } from './views/AgentView';
@@ -167,6 +171,7 @@ export default function App() {
   const isOnline = useOnlineStatus();
 
   const lastAlarmDateRef = useRef('');
+  const firedCustomAlarmsRef = useRef<Set<string>>(new Set());
   const lastHourChimeRef = useRef('');
   const lastTrainingSlotRef = useRef('');
   const batteryLastAlertMsRef = useRef(0);
@@ -296,30 +301,103 @@ export default function App() {
       }
 
       if (data.settings.stoicAutoVoice && rem.speakAI) {
-        requestStoicAI(`${rem.category} reminder: ${rem.title}`).then((line) => {
-          speakText(line || `${rem.title}. ${q.text}`);
+        const todayKey = toDateKey();
+        const metrics = data.dailyLogs[todayKey] || emptyDailyMetrics();
+        const care = metrics.dailyChecklist || {};
+        const logs = data.workoutLogs || [];
+        const pushToday = logs
+          .filter((w) => w.date === todayKey && w.exerciseName.toLowerCase().includes('push'))
+          .reduce((s, w) => s + w.amount, 0);
+        const push10Ago = logs
+          .filter((w) => w.date === addDays(todayKey, -10) && w.exerciseName.toLowerCase().includes('push'))
+          .reduce((s, w) => s + w.amount, 0);
+        const weatherSummary =
+          weather.tempC !== null ? `${weather.tempC}°C ${weather.condition}` : 'Not available';
+        const snapshot = [
+          `Water: ${metrics.waterMl}/${data.settings.waterGoalMl}ml, Workout: ${metrics.workoutMinutes}m`,
+          `Push-Ups today: ${pushToday} vs 10 days ago: ${push10Ago}`,
+          `Brush AM/Eve/Night: ${care.brushAm ? 'Y' : 'N'}/${care.brushEve ? 'Y' : 'N'}/${care.brushNight ? 'Y' : 'N'}, Face Wash AM/Eve/Night: ${care.faceWashAm ? 'Y' : 'N'}/${care.faceWashEve ? 'Y' : 'N'}/${care.faceWashNight ? 'Y' : 'N'}`,
+          `Pages read today: ${metrics.pagesRead || 0}, Proof photos: ${(data.proofs || []).length}`,
+        ].join(' | ');
+
+        fetch('/api/coach/dynamic-reminder', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: data.settings.name,
+            title: rem.title,
+            category: rem.category,
+            timeText: formatTime12h(new Date()),
+            weatherSummary,
+            snapshot,
+          }),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((json: { text?: string } | null) => {
+            const spoken = json?.text?.trim();
+            if (spoken) {
+              return speakText(spoken);
+            }
+            return requestStoicAI(`${rem.category} reminder: ${rem.title}`).then((line) =>
+              speakText(line || `${rem.title}. ${q.text}`)
+            );
+          })
+          .catch(() => {
+            speakText(`${rem.title}. ${q.text}`);
+          });
+      }
+    },
+    [
+      data.dailyLogs,
+      data.proofs,
+      data.settings.name,
+      data.settings.soundAlerts,
+      data.settings.stoicAutoVoice,
+      data.settings.strictCheckIn,
+      data.settings.waterGoalMl,
+      data.workoutLogs,
+      requestStoicAI,
+      speakText,
+      weather.condition,
+      weather.tempC,
+    ]
+  );
+
+  const triggerAlarm = useCallback(
+    async (customAlarm?: CustomAlarm) => {
+      if (data.settings.soundAlerts) {
+        const songId = customAlarm?.soundId || data.settings.alarmSoundId;
+        const boost = customAlarm?.boostGain ?? data.settings.alarmBoostGain ?? 2.4;
+        const storedSong = songId ? await getAlarmAudio(songId).catch(() => null) : null;
+        startAlarmSound(storedSong?.dataUrl, boost);
+      }
+      const q = getRandomStoicQuote();
+      setLockAlert({
+        kind: 'alarm',
+        title: customAlarm?.label || data.settings.alarmLabel || 'Rise & win the morning',
+        message:
+          'This boosted alarm rings with overdrive loudness and no snooze. Solve 3 math checks or type I AM AWAKE to silence it.',
+        quote: `${q.text} — ${q.author}`,
+        alarmEndsAt: Date.now() + 30 * 60 * 1000,
+      });
+      if (data.settings.stoicAutoVoice) {
+        requestStoicAI(
+          `strong alarm wake-up briefing (${customAlarm?.label || 'morning wake-up'}) urging the man to get out of bed right now`
+        ).then((line) => {
+          if (line) speakText(line);
         });
       }
     },
-    [data.settings.soundAlerts, data.settings.stoicAutoVoice, data.settings.strictCheckIn, requestStoicAI, speakText]
+    [
+      data.settings.alarmBoostGain,
+      data.settings.alarmLabel,
+      data.settings.alarmSoundId,
+      data.settings.soundAlerts,
+      data.settings.stoicAutoVoice,
+      requestStoicAI,
+      speakText,
+    ]
   );
-
-  const triggerAlarm = useCallback(() => {
-    if (data.settings.soundAlerts) startAlarmSound();
-    const q = getRandomStoicQuote();
-    setLockAlert({
-      kind: 'alarm',
-      title: data.settings.alarmLabel || 'Rise & win the morning',
-      message: 'This alarm rings for 30 minutes with no snooze. Solve 3 math checks or type I AM AWAKE to silence it.',
-      quote: `${q.text} — ${q.author}`,
-      alarmEndsAt: Date.now() + 30 * 60 * 1000,
-    });
-    if (data.settings.stoicAutoVoice) {
-      requestStoicAI('strong morning wake-up alarm briefing urging the man to get out of bed now').then((line) => {
-        if (line) speakText(line);
-      });
-    }
-  }, [data.settings.alarmLabel, data.settings.soundAlerts, data.settings.stoicAutoVoice, requestStoicAI, speakText]);
 
   // Auto-stop unstoppable alarm after full 30-minute ring window
   useEffect(() => {
@@ -454,14 +532,25 @@ export default function App() {
       const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
       const todayKey = toDateKey(d);
 
-      // Morning Alarm
+      // Primary Morning Alarm
       if (
         data.settings.alarmEnabled &&
         hhmm === data.settings.wakeTime &&
         lastAlarmDateRef.current !== todayKey
       ) {
         lastAlarmDateRef.current = todayKey;
-        triggerAlarm();
+        void triggerAlarm();
+      }
+
+      // Multi-Alarm Custom Schedule (Boosted Custom Song Support)
+      for (const alm of data.customAlarms || []) {
+        if (!alm.enabled) continue;
+        const stamp = `${todayKey}_${alm.id}_${alm.time}`;
+        if (alm.time === hhmm && !firedCustomAlarmsRef.current.has(stamp)) {
+          firedCustomAlarmsRef.current.add(stamp);
+          void triggerAlarm(alm);
+          break;
+        }
       }
 
       // Optional Hourly Chime
@@ -752,22 +841,69 @@ export default function App() {
             break;
           }
           case 'log_care': {
-            const item = String(a.item || '') as
-              | 'bath'
-              | 'skincareAm'
-              | 'skincarePm'
-              | 'makeBed'
-              | 'openWindows'
-              | 'cleanRoom';
-            if (
-              ['bath', 'skincareAm', 'skincarePm', 'makeBed', 'openWindows', 'cleanRoom'].includes(
-                item
-              )
-            ) {
+            const item = String(a.item || '') as keyof DailyChecklist;
+            const allowedCare: Array<keyof DailyChecklist> = [
+              'bath',
+              'skincareAm',
+              'skincarePm',
+              'makeBed',
+              'openWindows',
+              'cleanRoom',
+              'sunlight',
+              'coldShower',
+              'stepsDone',
+              'brushAm',
+              'brushEve',
+              'brushNight',
+              'faceWashAm',
+              'faceWashEve',
+              'faceWashNight',
+            ];
+            if (allowedCare.includes(item)) {
               const done = a.done === undefined ? true : Boolean(a.done);
               store.toggleCareCheck(today, item, done);
               labels.push(`Updated ${item}: ${done ? 'done' : 'pending'}`);
             }
+            break;
+          }
+          case 'log_shampoo': {
+            const washDate = String(a.date || today);
+            store.logShampooWash(washDate);
+            labels.push(`Logged shampoo wash (${washDate})`);
+            break;
+          }
+          case 'log_book_pages': {
+            const pages = Math.max(1, Number(a.pages) || 10);
+            const titleMatch = String(a.bookTitle || '').toLowerCase();
+            const books = data.books || [];
+            const targetBook =
+              (titleMatch ? books.find((b) => b.title.toLowerCase().includes(titleMatch)) : undefined) ||
+              books.find((b) => !b.completed) ||
+              books[0];
+            if (targetBook) {
+              store.logBookPages(targetBook.id, pages, today);
+              labels.push(`Logged +${pages} pages in ${targetBook.title}`);
+            } else {
+              const prevPages = data.dailyLogs[today]?.pagesRead || 0;
+              store.updateDailyMetrics(today, { pagesRead: prevPages + pages });
+              labels.push(`Logged +${pages} pages read`);
+            }
+            break;
+          }
+          case 'add_custom_alarm': {
+            const label = String(a.label || 'Custom Alarm').trim();
+            const time = String(a.time || '07:00').trim();
+            const boostGain = Math.max(1, Math.min(2.8, Number(a.boostGain) || 2.4));
+            store.addCustomAlarm({
+              label,
+              time,
+              enabled: true,
+              soundId: data.settings.alarmSoundId,
+              soundName: data.settings.alarmSoundName,
+              boostGain,
+              hardUnlock: true,
+            });
+            labels.push(`Added ${label} at ${time}`);
             break;
           }
           case 'set_alarm': {
@@ -886,7 +1022,21 @@ export default function App() {
       }
       return labels;
     },
-    [data.counters, data.habits, data.healthBoosters, data.quitHabits, data.reminders, data.routines, data.tasks, navigate, store]
+    [
+      data.books,
+      data.counters,
+      data.dailyLogs,
+      data.habits,
+      data.healthBoosters,
+      data.quitHabits,
+      data.reminders,
+      data.routines,
+      data.settings.alarmSoundId,
+      data.settings.alarmSoundName,
+      data.tasks,
+      navigate,
+      store,
+    ]
   );
 
   const handleInstallButton = async () => {
@@ -1113,6 +1263,7 @@ export default function App() {
               }}
               onOpenPanic={() => setShowPanicModal(true)}
               onToggleBooster={store.toggleBooster}
+              onToggleCare={store.toggleCareCheck}
               onSetBedStatus={store.setBedStatus}
               onOpenBedEscape={() => setShowBedEscapeModal(true)}
             />
@@ -1246,6 +1397,7 @@ export default function App() {
               onAddTrigger={store.addTriggerLog}
               onDeleteTrigger={store.deleteTriggerLog}
               onAddProof={store.addProofPhoto}
+              onUpdateProofVerification={store.updateProofVerification}
               onDeleteProof={store.deleteProofPhoto}
               onAddExpense={store.addExpense}
               onDeleteExpense={store.deleteExpense}
@@ -1258,6 +1410,9 @@ export default function App() {
               onStartChallenge={store.startChallenge}
               onCheckInChallenge={store.checkInChallengeDay}
               onResetChallenge={store.resetChallenge}
+              onAddBook={store.addBook}
+              onLogBookPages={store.logBookPages}
+              onDeleteBook={store.deleteBook}
             />
           )}
 
@@ -1287,6 +1442,8 @@ export default function App() {
               onOpenTimers={() => navigate('timers')}
               onRecordOverload={store.recordExerciseOverload}
               onAddProof={store.addProofPhoto}
+              onRecordWorkoutSetLog={store.recordWorkoutSetLog}
+              onDeleteWorkoutLog={store.deleteWorkoutLog}
             />
           )}
 
@@ -1295,8 +1452,11 @@ export default function App() {
               data={data}
               onUpdateSettings={store.updateSettings}
               onUpdateDaily={store.updateDailyMetrics}
-              onTestAlarm={triggerAlarm}
+              onTestAlarm={() => void triggerAlarm()}
               onOpenBreathing={() => navigate('breathing')}
+              onAddAlarm={store.addCustomAlarm}
+              onUpdateAlarm={store.updateCustomAlarm}
+              onDeleteAlarm={store.deleteCustomAlarm}
             />
           )}
 
@@ -1322,9 +1482,14 @@ export default function App() {
               checklist={data.dailyLogs[selectedDate]?.dailyChecklist || {}}
               calorieGoal={data.settings.calorieGoal ?? 2200}
               proteinGoalGrams={data.settings.proteinGoalGrams ?? 140}
+              shampoo={data.shampoo}
               onAddMeal={store.addMeal}
               onDeleteMeal={store.deleteMeal}
               onToggleCare={(field) => store.toggleCareCheck(selectedDate, field)}
+              onLogShampoo={store.logShampooWash}
+              onRemoveShampoo={store.removeShampooWash}
+              onSetShampooCadence={store.setShampooCadence}
+              onOpenProof={() => navigate('discipline')}
             />
           )}
 

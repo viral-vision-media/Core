@@ -39,7 +39,7 @@ import { LifeWidgets } from '../components/LifeWidgets';
 import { getDailyStoicQuote, getRandomStoicQuote } from '../data/stoic';
 import { BatteryState } from '../hooks/useBattery';
 import { WeatherState } from '../hooks/useWeather';
-import { CoreData, DailyMetrics, Habit, NavTab } from '../types/core';
+import { CoreData, DailyChecklist, DailyMetrics, Habit, NavTab } from '../types/core';
 import {
   addDays,
   emptyDailyMetrics,
@@ -88,6 +88,7 @@ interface TodayViewProps {
   onTestCheckIn: () => void;
   onOpenPanic?: () => void;
   onToggleBooster?: (dateKey: string, boosterId: string) => void;
+  onToggleCare?: (dateKey: string, field: keyof DailyChecklist) => void;
   onSetBedStatus?: (inBedNow: boolean) => void;
   onOpenBedEscape?: () => void;
 }
@@ -114,6 +115,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
   onTestCheckIn,
   onOpenPanic,
   onToggleBooster,
+  onToggleCare,
   onSetBedStatus,
   onOpenBedEscape,
 }) => {
@@ -139,6 +141,14 @@ export const TodayView: React.FC<TodayViewProps> = ({
   });
   const [loadingNews, setLoadingNews] = useState(false);
   const [newsError, setNewsError] = useState<string | null>(null);
+  const [autopilot, setAutopilot] = useState<{
+    headline: string;
+    decision: string;
+    spokenBrief: string;
+    nextBestAction: string;
+    urgency: 'push' | 'steady' | 'recover';
+  } | null>(null);
+  const [loadingAutopilot, setLoadingAutopilot] = useState(false);
 
   const loadNews = async () => {
     setLoadingNews(true);
@@ -259,7 +269,79 @@ export const TodayView: React.FC<TodayViewProps> = ({
     careCheck.bath,
     careCheck.skincareAm,
     careCheck.skincarePm,
+    careCheck.brushAm,
+    careCheck.brushEve,
+    careCheck.brushNight,
+    careCheck.faceWashAm,
+    careCheck.faceWashEve,
+    careCheck.faceWashNight,
   ].filter(Boolean).length;
+
+  const runAutopilot = async (speakAfter = false) => {
+    setLoadingAutopilot(true);
+    try {
+      const logs = data.workoutLogs || [];
+      const tenAgoKey = addDays(todayKey, -10);
+      const isPush = (id: string, nm: string) =>
+        id === 'pushups' ||
+        id === 'incline_pushups' ||
+        id === 'decline_pushups' ||
+        nm.toLowerCase().includes('push');
+      const pushToday = logs
+        .filter((w) => w.date === todayKey && isPush(w.exerciseId, w.exerciseName))
+        .reduce((s, w) => s + w.amount, 0);
+      const push10Ago = logs
+        .filter((w) => w.date === tenAgoKey && isPush(w.exerciseId, w.exerciseName))
+        .reduce((s, w) => s + w.amount, 0);
+
+      const shampoo = data.shampoo || { washDates: [], targetEveryDays: 3 };
+      const lastWash = shampoo.washDates[0] || '';
+      const nextWash = lastWash ? addDays(lastWash, shampoo.targetEveryDays) : todayKey;
+
+      const weatherSummary =
+        weather.tempC !== null
+          ? `${weather.tempC}°C ${weather.condition}, Humidity ${weather.humidity}%`
+          : 'Weather pending';
+      const journeySummary = [
+        `Discipline score: ${disciplineScore}/100 (Rank ${disciplineResult.rank})`,
+        `Push-Ups today: ${pushToday} vs 10 days ago: ${push10Ago}`,
+        `Brush AM/Eve/Night: ${careCheck.brushAm ? 'Y' : 'N'}/${careCheck.brushEve ? 'Y' : 'N'}/${careCheck.brushNight ? 'Y' : 'N'}`,
+        `Face Wash AM/Eve/Night: ${careCheck.faceWashAm ? 'Y' : 'N'}/${careCheck.faceWashEve ? 'Y' : 'N'}/${careCheck.faceWashNight ? 'Y' : 'N'}`,
+        `Shampoo next due: ${nextWash <= todayKey ? 'TODAY' : nextWash}`,
+        `Pages read today: ${metrics.pagesRead || 0}`,
+        `Proof photos saved: ${(data.proofs || []).length}`,
+        `Water: ${metrics.waterMl}/${data.settings.waterGoalMl}ml, Sleep: ${metrics.sleepHours}h, Protein: ${totalProtein}g`,
+      ].join('\n');
+
+      const res = await fetch('/api/coach/autopilot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: data.settings.name,
+          timeText: `${clock.time} ${clock.period}`,
+          weatherSummary,
+          journeySummary,
+        }),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          headline: string;
+          decision: string;
+          spokenBrief: string;
+          nextBestAction: string;
+          urgency: 'push' | 'steady' | 'recover';
+        };
+        setAutopilot(json);
+        if (speakAfter && json.spokenBrief) {
+          onSpeakBriefing(json.spokenBrief);
+        }
+      }
+    } catch {
+      // Offline fallback remains clean
+    } finally {
+      setLoadingAutopilot(false);
+    }
+  };
   const screenTimeHrs = metrics.screenTimeHours || 0;
   const screenLimitHrs = data.settings.screenTimeLimitHours ?? 3;
   const routineStepsDone = data.routines.reduce((sum, r) => sum + r.steps.filter((s) => s.done).length, 0);
@@ -534,9 +616,9 @@ export const TodayView: React.FC<TodayViewProps> = ({
               </dd>
             </div>
             <div className="py-2 flex items-center justify-between">
-              <dt className="text-slate-500 dark:text-slate-400">Room & Care</dt>
+              <dt className="text-slate-500 dark:text-slate-400">Room & Hygiene</dt>
               <dd className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
-                {careDone} / 6 checked
+                {careDone} / 12 checked
               </dd>
             </div>
             <div className="pt-2 flex items-center justify-between">
@@ -555,11 +637,51 @@ export const TodayView: React.FC<TodayViewProps> = ({
         </section>
       </div>
 
-      {/* Creative Life-Change Widgets: Bed-Loop Breaker, Quit Clocks, Garlic/Ginger Boosters, 6L Cap */}
+      {/* Autonomous Smart AI Decision Bar (Time + Weather + 10-Day Progression) */}
+      <section className="rounded-3xl bg-white dark:bg-[#101722] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1 min-w-0">
+          <p className="text-[11px] font-mono uppercase tracking-widest text-teal-600 dark:text-teal-400 inline-flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5" />
+            AI Autopilot · Time + Weather + 10-Day Pattern Judge
+          </p>
+          <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+            {autopilot
+              ? autopilot.headline
+              : `Live ${clock.time} ${clock.period}${weather.tempC !== null ? ` · ${weather.tempC}°C ${weather.condition}` : ''} — Ready to analyze your day`}
+          </h2>
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            {autopilot
+              ? autopilot.decision
+              : 'Tap Run AI Decision to compare today vs 10 days ago (push-ups, hygiene, shampoo, books, weather & sleep) and hear spoken male mentor guidance.'}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={loadingAutopilot}
+            onClick={() => runAutopilot(true)}
+            className="h-11 px-4 rounded-2xl bg-slate-900 dark:bg-teal-500 text-white dark:text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition disabled:opacity-60"
+          >
+            <Volume2 className="w-4 h-4" />
+            {loadingAutopilot ? 'Analyzing…' : autopilot ? 'Refresh & Speak' : 'Run AI Decision'}
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('discipline')}
+            className="h-11 px-4 rounded-2xl border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold hover:border-teal-500/60 whitespace-nowrap shrink-0"
+          >
+            Snap Proof Vault
+          </button>
+        </div>
+      </section>
+
+      {/* Creative Life-Change Widgets: Bed-Loop Breaker, Quit Clocks, Garlic/Ginger Boosters, Hygiene, Push-Ups, 6L Cap */}
       <LifeWidgets
         data={data}
         onNavigate={onNavigate}
         onToggleBooster={onToggleBooster}
+        onToggleCare={onToggleCare}
         onSetBedStatus={onSetBedStatus}
         onOpenBedEscape={onOpenBedEscape}
         onOpenPanic={onOpenPanic}

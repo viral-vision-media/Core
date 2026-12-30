@@ -152,6 +152,12 @@ export interface DailyChecklist {
   sunlight?: boolean;
   coldShower?: boolean;
   stepsDone?: boolean;
+  brushAm?: boolean;
+  brushEve?: boolean;
+  brushNight?: boolean;
+  faceWashAm?: boolean;
+  faceWashEve?: boolean;
+  faceWashNight?: boolean;
 }
 
 export interface DailyMetrics {
@@ -200,15 +206,74 @@ export interface TriggerLog {
   kind: 'urge' | 'defeated' | 'relapse';
 }
 
-export type ProofCategory = 'Make Bed' | 'Clean Room' | 'Workout';
+export type ProofCategory =
+  | 'Wake Up'
+  | 'Make Bed'
+  | 'Workout'
+  | 'Meal'
+  | 'Brush Teeth'
+  | 'Face Wash'
+  | 'Book Reading'
+  | 'Clean Room'
+  | 'Shampoo';
 
 export interface ProofPhoto {
   id: string;
   date: string; // YYYY-MM-DD
   category: ProofCategory;
-  dataUrl: string; // compressed JPEG data URL
+  mediaId?: string; // Stored inside IndexedDB for 100+ days without bloating localStorage
+  dataUrl?: string; // Optional inline fallback thumbnail
   note: string;
   createdAt: string; // ISO
+  aiVerified?: boolean;
+  aiScore?: number;
+  aiVerdict?: string;
+  aiFeedback?: string;
+}
+
+export interface ShampooTracker {
+  washDates: string[]; // YYYY-MM-DD sorted desc
+  targetEveryDays: number; // e.g., 2, 3, or 4 days
+}
+
+export interface BookReadingLog {
+  date: string; // YYYY-MM-DD
+  pages: number;
+}
+
+export interface BookEntry {
+  id: string;
+  title: string;
+  author: string;
+  currentPage: number;
+  totalPages: number;
+  completed: boolean;
+  startedAt: string;
+  logs: BookReadingLog[];
+}
+
+export interface CustomAlarm {
+  id: string;
+  label: string;
+  time: string; // HH:MM 24h storage
+  enabled: boolean;
+  soundId?: string; // IndexedDB song key
+  soundName?: string;
+  boostGain?: number; // 1.0 - 2.8 Web Audio overdrive multiplier
+  hardUnlock?: boolean;
+}
+
+export interface WorkoutLogEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  exerciseId: string;
+  exerciseName: string;
+  category: string;
+  amount: number; // reps or seconds
+  unit: 'reps' | 'sec';
+  sets: number;
+  calories: number;
+  timestamp: string; // ISO
 }
 
 export interface ExpenseEntry {
@@ -349,6 +414,9 @@ export interface UserSettings {
   bedTime: string; // HH:MM 24h storage
   alarmEnabled: boolean;
   alarmLabel: string;
+  alarmBoostGain?: number; // 1.0 - 2.8 loudness overdrive
+  alarmSoundId?: string;
+  alarmSoundName?: string;
   strictCheckIn: boolean;
   batteryAlerts: boolean;
   nightGuard: boolean;
@@ -392,4 +460,8 @@ export interface CoreData {
   healthBoosters?: HealthBooster[];
   boosterLogs?: Record<string, Record<string, boolean>>;
   bedEscape?: BedEscapeState;
+  shampoo?: ShampooTracker;
+  books?: BookEntry[];
+  customAlarms?: CustomAlarm[];
+  workoutLogs?: WorkoutLogEntry[];
 }

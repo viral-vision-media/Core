@@ -3,9 +3,11 @@ import { createEmptyData, createSeedData } from '../data/seed';
 import {
   BedEscapeState,
   BodyMeasurement,
+  BookEntry,
   ChallengeState,
   CoreData,
   Counter,
+  CustomAlarm,
   DailyChecklist,
   DailyMetrics,
   ExpenseEntry,
@@ -19,15 +21,19 @@ import {
   ModuleToggles,
   NightAudit,
   ProofCategory,
+  ProofPhoto,
   QuitHabit,
   Reminder,
   Routine,
+  ShampooTracker,
   Task,
   TriggerLog,
   UserSettings,
   VoiceName,
+  WorkoutLogEntry,
 } from '../types/core';
 import { createId, emptyDailyMetrics, toDateKey } from '../utils/date';
+import { deleteProofImage, saveProofImage } from '../utils/mediaDb';
 
 const VALID_MALE_VOICES = new Set<VoiceName>(['Charon', 'Fenrir', 'Puck']);
 
@@ -124,6 +130,30 @@ function loadInitialData(): CoreData {
               bedAlertIntervalMin: parsed.bedEscape.bedAlertIntervalMin || 45,
             }
           : createEmptyData().bedEscape,
+      shampoo:
+        parsed.shampoo && typeof parsed.shampoo === 'object'
+          ? {
+              washDates: Array.isArray(parsed.shampoo.washDates) ? parsed.shampoo.washDates : [],
+              targetEveryDays: Math.max(1, Number(parsed.shampoo.targetEveryDays) || 3),
+            }
+          : { washDates: [], targetEveryDays: 3 },
+      books: Array.isArray(parsed.books) ? parsed.books : [],
+      customAlarms:
+        Array.isArray(parsed.customAlarms) && parsed.customAlarms.length > 0
+          ? parsed.customAlarms
+          : [
+              {
+                id: 'alm_wake',
+                label: parsed.settings?.alarmLabel || 'Rise & Win the Morning',
+                time: parsed.settings?.wakeTime || '06:00',
+                enabled: parsed.settings?.alarmEnabled ?? true,
+                soundId: parsed.settings?.alarmSoundId,
+                soundName: parsed.settings?.alarmSoundName,
+                boostGain: parsed.settings?.alarmBoostGain ?? 2.4,
+                hardUnlock: true,
+              },
+            ],
+      workoutLogs: Array.isArray(parsed.workoutLogs) ? parsed.workoutLogs : [],
     };
   } catch {
     return createSeedData();
@@ -739,29 +769,90 @@ export function useCoreStore() {
   }, []);
 
   const addProofPhoto = useCallback(
-    (dateKey: string, category: ProofCategory, dataUrl: string, note = '') => {
-      const next = {
-        id: createId('prf'),
+    (
+      dateKey: string,
+      category: ProofCategory,
+      dataUrl: string,
+      note = '',
+      aiResult?: { verified?: boolean; score?: number; verdict?: string; coachComment?: string }
+    ): string => {
+      const id = createId('prf');
+      const mediaId = `media_${id}`;
+      const createdAt = new Date().toISOString();
+
+      // Store binary image into high-capacity IndexedDB so user can inspect 100+ days without bloating localStorage
+      void saveProofImage({
+        id: mediaId,
+        dataUrl,
         date: dateKey,
         category,
-        dataUrl,
+        createdAt,
+      }).then((savedInIdb) => {
+        if (!savedInIdb) {
+          // Fallback: attach inline dataUrl only if IndexedDB is blocked
+          setData((prev) => ({
+            ...prev,
+            proofs: (prev.proofs || []).map((p) => (p.id === id ? { ...p, dataUrl } : p)),
+          }));
+        }
+      });
+
+      const next: ProofPhoto = {
+        id,
+        date: dateKey,
+        category,
+        mediaId,
         note: note.trim(),
-        createdAt: new Date().toISOString(),
+        createdAt,
+        aiVerified: aiResult?.verified,
+        aiScore: aiResult?.score,
+        aiVerdict: aiResult?.verdict,
+        aiFeedback: aiResult?.coachComment,
       };
       setData((prev) => ({
         ...prev,
-        // Cap gallery at 14 compressed photos to keep localStorage fast & safe
-        proofs: [next, ...(prev.proofs || [])].slice(0, 14),
+        // Keep up to 1,200 metadata records across 100+ days while binaries live in IndexedDB
+        proofs: [next, ...(prev.proofs || [])].slice(0, 1200),
+      }));
+      return id;
+    },
+    []
+  );
+
+  const updateProofVerification = useCallback(
+    (
+      id: string,
+      result: { verified: boolean; score: number; verdict: string; coachComment: string }
+    ) => {
+      setData((prev) => ({
+        ...prev,
+        proofs: (prev.proofs || []).map((p) =>
+          p.id === id
+            ? {
+                ...p,
+                aiVerified: result.verified,
+                aiScore: result.score,
+                aiVerdict: result.verdict,
+                aiFeedback: result.coachComment,
+              }
+            : p
+        ),
       }));
     },
     []
   );
 
   const deleteProofPhoto = useCallback((id: string) => {
-    setData((prev) => ({
-      ...prev,
-      proofs: (prev.proofs || []).filter((p) => p.id !== id),
-    }));
+    setData((prev) => {
+      const target = (prev.proofs || []).find((p) => p.id === id);
+      if (target?.mediaId) {
+        void deleteProofImage(target.mediaId);
+      }
+      return {
+        ...prev,
+        proofs: (prev.proofs || []).filter((p) => p.id !== id),
+      };
+    });
   }, []);
 
   const addExpense = useCallback((entry: Omit<ExpenseEntry, 'id' | 'createdAt'>) => {
@@ -1079,6 +1170,152 @@ export function useCoreStore() {
     });
   }, []);
 
+  // Shampoo / Hair Wash Weekly Cadence Tracker
+  const logShampooWash = useCallback((dateKey = toDateKey()) => {
+    setData((prev) => {
+      const cur: ShampooTracker = prev.shampoo || { washDates: [], targetEveryDays: 3 };
+      const nextDates = Array.from(new Set([dateKey, ...cur.washDates])).sort((a, b) =>
+        b.localeCompare(a)
+      );
+      return {
+        ...prev,
+        shampoo: { ...cur, washDates: nextDates.slice(0, 180) },
+      };
+    });
+  }, []);
+
+  const removeShampooWash = useCallback((dateKey: string) => {
+    setData((prev) => {
+      const cur: ShampooTracker = prev.shampoo || { washDates: [], targetEveryDays: 3 };
+      return {
+        ...prev,
+        shampoo: { ...cur, washDates: cur.washDates.filter((d) => d !== dateKey) },
+      };
+    });
+  }, []);
+
+  const setShampooCadence = useCallback((days: number) => {
+    setData((prev) => {
+      const cur: ShampooTracker = prev.shampoo || { washDates: [], targetEveryDays: 3 };
+      return {
+        ...prev,
+        shampoo: { ...cur, targetEveryDays: Math.max(1, Math.min(14, Math.round(days))) },
+      };
+    });
+  }, []);
+
+  // Book Reading Tracker
+  const addBook = useCallback((title: string, author: string, totalPages: number) => {
+    const cleanTitle = title.trim();
+    if (!cleanTitle) return;
+    const next: BookEntry = {
+      id: createId('bk'),
+      title: cleanTitle,
+      author: author.trim() || 'Author',
+      currentPage: 0,
+      totalPages: Math.max(10, Math.round(totalPages) || 200),
+      completed: false,
+      startedAt: toDateKey(),
+      logs: [],
+    };
+    setData((prev) => ({
+      ...prev,
+      books: [next, ...(prev.books || [])],
+    }));
+  }, []);
+
+  const logBookPages = useCallback((bookId: string, pages: number, dateKey = toDateKey()) => {
+    const delta = Math.max(1, Math.round(pages));
+    setData((prev) => {
+      const updatedBooks = (prev.books || []).map((b) => {
+        if (b.id !== bookId) return b;
+        const nextPage = Math.min(b.totalPages, b.currentPage + delta);
+        const existingLog = b.logs.find((l) => l.date === dateKey);
+        const nextLogs = existingLog
+          ? b.logs.map((l) => (l.date === dateKey ? { ...l, pages: l.pages + delta } : l))
+          : [{ date: dateKey, pages: delta }, ...b.logs].slice(0, 200);
+        return {
+          ...b,
+          currentPage: nextPage,
+          completed: nextPage >= b.totalPages,
+          logs: nextLogs,
+        };
+      });
+      const currentDay = prev.dailyLogs[dateKey] || emptyDailyMetrics();
+      return {
+        ...prev,
+        books: updatedBooks,
+        dailyLogs: {
+          ...prev.dailyLogs,
+          [dateKey]: {
+            ...currentDay,
+            pagesRead: (currentDay.pagesRead || 0) + delta,
+          },
+        },
+      };
+    });
+  }, []);
+
+  const deleteBook = useCallback((bookId: string) => {
+    setData((prev) => ({
+      ...prev,
+      books: (prev.books || []).filter((b) => b.id !== bookId),
+    }));
+  }, []);
+
+  // Multi-Alarm System with Custom Song + Loudness Overdrive
+  const addCustomAlarm = useCallback(
+    (alarm: Omit<CustomAlarm, 'id'>) => {
+      const next: CustomAlarm = {
+        ...alarm,
+        id: createId('alm'),
+        boostGain: Math.max(1, Math.min(2.8, alarm.boostGain ?? 2.4)),
+      };
+      setData((prev) => ({
+        ...prev,
+        customAlarms: [...(prev.customAlarms || []), next],
+      }));
+    },
+    []
+  );
+
+  const updateCustomAlarm = useCallback((id: string, patch: Partial<CustomAlarm>) => {
+    setData((prev) => ({
+      ...prev,
+      customAlarms: (prev.customAlarms || []).map((a) => (a.id === id ? { ...a, ...patch } : a)),
+    }));
+  }, []);
+
+  const deleteCustomAlarm = useCallback((id: string) => {
+    setData((prev) => ({
+      ...prev,
+      customAlarms: (prev.customAlarms || []).filter((a) => a.id !== id),
+    }));
+  }, []);
+
+  // Full Persistent Workout Set Logs (100+ days)
+  const recordWorkoutSetLog = useCallback(
+    (entry: Omit<WorkoutLogEntry, 'id' | 'timestamp'>) => {
+      const next: WorkoutLogEntry = {
+        ...entry,
+        id: createId('wl'),
+        timestamp: new Date().toISOString(),
+      };
+      setData((prev) => ({
+        ...prev,
+        workoutLogs: [next, ...(prev.workoutLogs || [])].slice(0, 2000),
+      }));
+    },
+    []
+  );
+
+  const deleteWorkoutLog = useCallback((id: string) => {
+    setData((prev) => ({
+      ...prev,
+      workoutLogs: (prev.workoutLogs || []).filter((w) => w.id !== id),
+    }));
+  }, []);
+
   return {
     data,
     updateSettings,
@@ -1130,6 +1367,7 @@ export function useCoreStore() {
     addTriggerLog,
     deleteTriggerLog,
     addProofPhoto,
+    updateProofVerification,
     deleteProofPhoto,
     addExpense,
     deleteExpense,
@@ -1152,5 +1390,16 @@ export function useCoreStore() {
     recordBedEscape,
     updateBedEscapeSettings,
     addOutOfBedMinutes,
+    logShampooWash,
+    removeShampooWash,
+    setShampooCadence,
+    addBook,
+    logBookPages,
+    deleteBook,
+    addCustomAlarm,
+    updateCustomAlarm,
+    deleteCustomAlarm,
+    recordWorkoutSetLog,
+    deleteWorkoutLog,
   };
 }
