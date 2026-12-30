@@ -50,6 +50,7 @@ import { parseQuickLocalCommand, parseWorkoutVoiceCommand } from '../utils/quick
 import { Camera, History, Trash2, TrendingUp } from 'lucide-react';
 import { compressProofImage } from '../utils/discipline';
 import { aiRequest } from '../services/ai';
+import { assetUrl } from '../utils/assetUrl';
 
 interface GymPageProps {
   data: CoreData;
@@ -1531,7 +1532,7 @@ export const GymPage: React.FC<GymPageProps> = ({
               >
                 <div className="aspect-[16/10] w-full overflow-hidden bg-[#0f172a] relative">
                   <img
-                    src={ex.image}
+                    src={assetUrl(ex.image)}
                     alt={ex.name}
                     referrerPolicy="no-referrer"
                     className="w-[205%] max-w-none h-full object-cover object-left group-hover:scale-[1.03] transition-transform duration-300"

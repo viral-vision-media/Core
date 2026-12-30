@@ -25,7 +25,7 @@
 1. Open the **[latest release](https://github.com/viral-vision-media/Core/releases/latest)**.
 2. Download **`Core-vX.Y.Z.apk`**.
 3. Open the file on your phone and tap **Install**. If asked, allow *Install from this source*.
-4. Open Core. Done — Android 7.0+ (API 23), about 6 MB.
+4. Open Core. Done — Android 7.0+, about 4.5 MB.
 
 Every release is signed with the same release key, so a new version **installs as an update over the old one** — your history, photos and settings stay intact. Each release also publishes a `.sha256` file so you can verify the download.
 
