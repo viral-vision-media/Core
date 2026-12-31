@@ -2,6 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Ban,
   BarChart3,
+  Music,
+  Pill,
+  ScrollText,
   Bell,
   BookOpen,
   CheckSquare,
@@ -26,7 +29,7 @@ import {
 } from 'lucide-react';
 import { CoreData, NavTab } from '../types/core';
 import { emptyDailyMetrics, isHabitComplete, toDateKey } from '../utils/date';
-import { EXERCISES } from './ExerciseAnimation';
+import { EXERCISES } from '../data/exercises';
 
 interface PagesHubModalProps {
   open: boolean;
@@ -193,6 +196,13 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
           tint: 'text-indigo-500',
         },
         {
+          id: 'medicines',
+          label: 'Medicines',
+          subtitle: `${(data.medicines || []).length} scheduled · AI analysis`,
+          icon: Pill,
+          tint: 'text-rose-500',
+        },
+        {
           id: 'timers',
           label: 'Timers & HIIT',
           subtitle: 'HIIT · Stopwatch',
@@ -211,6 +221,20 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
     {
       title: 'Insights & Controls',
       items: [
+        {
+          id: 'music',
+          label: 'Music',
+          subtitle: `${(data.musicTracks || []).length} tracks · procedural mixes`,
+          icon: Music,
+          tint: 'text-fuchsia-500',
+        },
+        {
+          id: 'scripts',
+          label: 'AI Scripts',
+          subtitle: `${(data.scripts || []).length} to read aloud`,
+          icon: ScrollText,
+          tint: 'text-teal-600 dark:text-teal-400',
+        },
         {
           id: 'charts',
           label: 'Charts & Growth',

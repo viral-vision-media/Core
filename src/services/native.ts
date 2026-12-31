@@ -48,6 +48,34 @@ export async function ensureNotificationPermission(): Promise<boolean> {
   }
 }
 
+/** Always re-asks (Settings → Permissions Center); returns true if notifications may be posted. */
+export async function requestNotificationPermission(): Promise<boolean> {
+  if (!isNativeApp()) return typeof Notification !== 'undefined' && Notification.permission === 'granted';
+  const mod = await loadLocalNotifications();
+  if (!mod) return false;
+  try {
+    const req = await mod.LocalNotifications.requestPermissions().catch(() => null);
+    return req?.display === 'granted';
+  } catch {
+    return false;
+  }
+}
+
+/** Current notification permission without prompting ('granted' | 'denied' | 'prompt' | 'unsupported'). */
+export async function getNotificationPermission(): Promise<string> {
+  if (!isNativeApp()) {
+    return typeof Notification !== 'undefined' && Notification.permission ? Notification.permission : 'unsupported';
+  }
+  const mod = await loadLocalNotifications();
+  if (!mod) return 'unsupported';
+  try {
+    const cur = await mod.LocalNotifications.checkPermissions().catch(() => null);
+    return cur?.display || 'unsupported';
+  } catch {
+    return 'unsupported';
+  }
+}
+
 function hashId(str: string): number {
   let h = 2166136261;
   for (let i = 0; i < str.length; i++) {

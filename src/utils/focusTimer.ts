@@ -184,6 +184,30 @@ export const focusActions = {
     emit();
   },
 
+  /** v2: start a Focus block with a custom length (agent `start_focus`). */
+  startCustom(minutes: number, task?: string) {
+    if (state.running && state.deepLock && state.secondsLeft > 0) {
+      state = { ...state, message: 'Turn off Commitment Lock before starting a new block.' };
+      lockWarnHandler?.('Finish the locked block first, then start a new one.');
+      emit();
+      return;
+    }
+    const mins = Math.max(5, Math.min(180, Math.round(minutes) || 25));
+    const now = Date.now();
+    state = {
+      ...state,
+      modeId: 'Focus',
+      secondsLeft: mins * 60,
+      running: true,
+      message: '',
+      task: task?.trim() || state.task,
+      sessionStartedAt: now,
+      endsAt: now + mins * 60 * 1000,
+    };
+    ensureTicker();
+    emit();
+  },
+
   setDeepLock(on: boolean) {
     state = { ...state, deepLock: on };
     emit();

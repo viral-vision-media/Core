@@ -22,7 +22,8 @@ import {
   Volume2,
   Wind,
 } from 'lucide-react';
-import { BedEscapeState, CoreData, HealthBooster, NavTab, QuitHabit } from '../types/core';
+import { BedEscapeState, CoreData, HealthBooster, NavTab, QuitHabit, UserSettings } from '../types/core';
+import { QuitPlanCard } from '../components/QuitPlanCard';
 import { playTone, speakCoachSpeech, unlockAudio } from '../utils/audio';
 import { toDateKey } from '../utils/date';
 
@@ -40,6 +41,9 @@ interface AddictionPageProps {
   onOpenBedEscape: () => void;
   onOpenPanicReset: () => void;
   onNavigate: (tab: NavTab) => void;
+  /** v2 */
+  onSetQuitPlan?: (id: string, plan: { protocol?: string[]; commitment?: string; recoveryPlan?: string; dailyLimitMinutes?: number }) => void;
+  onUpdateSettings?: (patch: Partial<UserSettings>) => void;
 }
 
 const SMOKING_MILESTONES = [
@@ -59,6 +63,50 @@ const BORED_SWAPS: Array<{ label: string; meta: string; tab?: NavTab; action?: '
   { label: '10m Deep Focus Sprint', meta: 'Steal your attention back', tab: 'focus' },
   { label: 'Get Out of Bed (60s)', meta: 'Physical pattern interrupt', action: 'escape' },
 ];
+
+/** v2: real phone usage (Android Usage stats) with per-app limits — the "phone reality" of digital habits. */
+const PhoneRealityCard: React.FC<{ data: CoreData; onUpdateSettings?: (patch: Partial<UserSettings>) => void }> = ({ data, onUpdateSettings }) => {
+  const today = toDateKey();
+  const usage = data.appUsage?.[today] || {};
+  const top = Object.entries(usage).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const total = Object.values(usage).reduce((s, m) => s + m, 0);
+  const limits = data.settings.phoneRealityPerAppLimits || {};
+  return (
+    <div className="rounded-3xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 p-5 space-y-3">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-xs font-mono text-sky-600 dark:text-sky-400 uppercase tracking-wider">Phone reality</p>
+          <h3 className="text-lg font-bold text-slate-900 dark:text-white">Other apps today</h3>
+        </div>
+        <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+          <input type="checkbox" checked={Boolean(data.settings.phoneRealityEnabled)} onChange={(e) => onUpdateSettings?.({ phoneRealityEnabled: e.target.checked })} className="accent-teal-600" />
+          measure
+        </label>
+      </div>
+      {top.length === 0 ? (
+        <p className="text-xs text-slate-500 dark:text-slate-400">No other-app usage yet. On Android, turn on “measure” and grant Usage access in Settings → Permissions Center — or log it manually with the AI coach (“I spent 40 minutes on TikTok”).</p>
+      ) : (
+        <>
+          <p className="text-sm font-semibold text-slate-900 dark:text-white">{Math.floor(total / 60)}h {total % 60}m other apps</p>
+          <ul className="space-y-1.5">
+            {top.map(([app, min]) => {
+              const limit = limits[app];
+              const over = limit && min >= limit;
+              const pct = limit ? Math.min(100, (min / limit) * 100) : 0;
+              return (
+                <li key={app} className="text-xs">
+                  <div className="flex justify-between"><span className="truncate">{app}</span><span className={`font-mono tabular-nums ${over ? 'text-rose-600 dark:text-rose-300 font-semibold' : 'text-slate-500'}`}>{min}m{limit ? ` / ${limit}m` : ''}</span></div>
+                  {limit && <div className="h-1 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden mt-0.5"><div className={`h-full ${over ? 'bg-rose-500' : 'bg-teal-500'}`} style={{ width: `${pct}%` }} /></div>}
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+      <p className="text-[10px] text-slate-400">Digital habits only change when the real numbers are in front of you. Ask the coach to set a limit: “limit YouTube to 30 minutes a day”.</p>
+    </div>
+  );
+};
 
 function formatElapsedClock(ms: number) {
   const sec = Math.max(0, Math.floor(ms / 1000));
@@ -90,6 +138,8 @@ export const AddictionPage: React.FC<AddictionPageProps> = ({
   onOpenBedEscape,
   onOpenPanicReset,
   onNavigate,
+  onSetQuitPlan,
+  onUpdateSettings,
 }) => {
   const [section, setSection] = useState<'bed' | 'quit' | 'boosters'>('bed');
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -748,6 +798,15 @@ export const AddictionPage: React.FC<AddictionPageProps> = ({
       )}
 
       {/* SECTION 3: NATURAL HEALTH BOOSTERS */}
+      {section === 'quit' && quitHabits.length > 0 && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {quitHabits.map((q) => (
+            <QuitPlanCard key={q.id} habit={q} data={data} onSetPlan={(id, plan) => onSetQuitPlan?.(id, plan)} onOpenPanic={onOpenPanicReset} />
+          ))}
+          <PhoneRealityCard data={data} onUpdateSettings={onUpdateSettings} />
+        </div>
+      )}
+
       {section === 'boosters' && (
         <div className="space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-3">

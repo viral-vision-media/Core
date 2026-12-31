@@ -28,7 +28,10 @@ export type NavTab =
   | 'charts'
   | 'focus'
   | 'journal'
-  | 'settings';
+  | 'settings'
+  | 'medicines'
+  | 'music'
+  | 'scripts';
 
 export type StudioSection = 'water' | 'breathing' | 'gym' | 'reps' | 'reminders';
 
@@ -44,6 +47,8 @@ export type ReminderCategory =
   | 'Room'
   | 'Wake'
   | 'Posture'
+  | 'Medicine'
+  | 'Activity'
   | 'General';
 
 // Male-only grounded coach voices
@@ -61,6 +66,16 @@ export interface Reminder {
   speakAI?: boolean; // Speaks an AI-generated / TTS Stoic or coaching line when triggered
   lastTriggeredAt?: string; // ISO string
   snoozedUntil?: string; // ISO string
+  /** v2: weekdays this reminder is active on (0 = Sunday … 6 = Saturday). Empty/undefined = every day. */
+  repeatDays?: number[];
+  /** v2: AI-written coaching line shown/spoken with this reminder ("AI makes reminders by itself"). */
+  aiNote?: string;
+  /** v2: the AI agent created this reminder (shown with an AI badge; user can delete anytime). */
+  createdByAi?: boolean;
+  /** v2: one-off date for a reminder that should fire once (YYYY-MM-DD). */
+  oneOffDate?: string;
+  /** v2: when the reminder was created by a medicine schedule, the medicine it belongs to. */
+  medicineId?: string;
 }
 
 export interface Habit {
@@ -321,6 +336,120 @@ export interface QuitHabit {
   resets: number;
   why: string; // personal oath read aloud during cravings
   replacement: string; // immediate replacement behavior
+  /** v2: longest clean streak ever reached (days). */
+  bestStreak?: number;
+  /** v2: milestones (1, 3, 7, 14, 30, 60, 90 days) already celebrated. */
+  milestonesHit?: number[];
+  /** v2: step-by-step urge protocol the user follows when a craving hits. */
+  protocol?: string[];
+  /** v2: for digital habits — daily allowed minutes before the app warns. */
+  dailyLimitMinutes?: number;
+  /** v2: daily commitment text re-read each morning ("I will not … today because …"). */
+  commitment?: string;
+  /** v2: what to do in the first 24h after a slip (recovery plan). */
+  recoveryPlan?: string;
+}
+
+/** v2 medicines: which food rule a dose follows. */
+export type FoodTiming = 'before' | 'after' | 'with' | 'any';
+
+export interface Medicine {
+  id: string;
+  name: string;
+  dose: string; // e.g. "1 tablet (500 mg)"
+  purpose?: string; // why it is taken (shown to the AI for analysis)
+  times: string[]; // HH:MM, 24-hour
+  foodTiming: FoodTiming;
+  /** Minutes before/after food (used for `before` / `after`). */
+  foodOffsetMinutes: number;
+  /** Weekdays (0 = Sunday … 6 = Saturday). Empty = every day. */
+  weekdays?: number[];
+  startDate: string; // YYYY-MM-DD
+  endDate?: string; // YYYY-MM-DD (open-ended when missing)
+  /** Units left in the pack (tablets / capsules). Optional stock tracking. */
+  stock?: number;
+  /** Units consumed per dose (default 1). */
+  stockPerDose?: number;
+  notes?: string;
+  enabled: boolean;
+  createdAt: string; // ISO
+}
+
+export type DoseStatus = 'taken' | 'skipped';
+
+/** medicationLogs[dateKey][`${medicineId}@${HH:MM}`] = taken | skipped */
+export type MedicationLog = Record<string, Record<string, DoseStatus>>;
+
+/** v2 music scopes — an uploaded track "only stays" in the sections it belongs to. */
+export type MusicScope = 'workout' | 'meditation' | 'focus' | 'sleep' | 'general';
+
+export interface MusicTrack {
+  id: string;
+  name: string;
+  scope: MusicScope;
+  mediaId: string; // IndexedDB key (binary never lives in localStorage)
+  mimeType: string;
+  sizeBytes: number;
+  durationSec?: number;
+  addedAt: string; // ISO
+  /** Optional AI tag the agent can match ("hype", "calm", "lofi", "nature"). */
+  tags?: string[];
+}
+
+export type ScriptKind =
+  | 'motivation'
+  | 'morning'
+  | 'night'
+  | 'bedtime'
+  | 'workout'
+  | 'meditation'
+  | 'breathing'
+  | 'habit'
+  | 'custom';
+
+export interface ScriptSection {
+  label: string;
+  text: string;
+  /** Extra pause after this section while the TTS reader plays it. */
+  pauseAfterSec?: number;
+}
+
+/** v2 AI Script Library: the agent writes a script, the TTS reads it aloud like a coach. */
+export interface Script {
+  id: string;
+  title: string;
+  kind: ScriptKind;
+  text: string;
+  sections?: ScriptSection[];
+  voiceStyle?: string;
+  durationMin: number;
+  createdAt: string; // ISO
+  source: 'ai' | 'user';
+  favorite?: boolean;
+  playCount?: number;
+  lastPlayedAt?: string; // ISO
+}
+
+export type ActivityVerdict = 'good' | 'neutral' | 'bad' | 'unclear';
+
+/** v2 "What are you doing right now?" sample written by the coach's check-ins. */
+export interface ActivitySample {
+  id: string;
+  at: string; // ISO
+  date: string; // YYYY-MM-DD
+  hour: number; // 0-23
+  activity: string;
+  verdict: ActivityVerdict;
+  note?: string;
+  /** Short coach reaction saved with the sample. */
+  coachReply?: string;
+  source: 'user' | 'ai';
+}
+
+/** v2 cached AI coaching lines so the coach speaks even when offline / over budget. */
+export interface AiLineCache {
+  /** `${dateKey}` -> lines keyed by `${kind}:${key}` */
+  days: Record<string, Record<string, string>>;
 }
 
 export interface HealthBooster {
@@ -372,7 +501,75 @@ export interface ModuleToggles {
   routines: boolean;
   focus: boolean;
   journal: boolean;
+  medicines?: boolean;
+  music?: boolean;
+  scripts?: boolean;
 }
+
+/** v2 AI gateway: what a profile is allowed to serve. Routing picks the best profile per capability. */
+export type AiCapability = 'chat' | 'vision' | 'tts' | 'stt';
+
+/** `gemini` uses the native Google SDK; `openai` speaks the OpenAI-compatible REST protocol (GLM, Groq, OpenRouter, …). */
+export type AiProviderKind = 'gemini' | 'openai';
+
+export interface AiProfile {
+  id: string;
+  label: string;
+  provider: AiProviderKind;
+  /** OpenAI-compatible base URL (…/v1). Ignored for Gemini. */
+  baseUrl: string;
+  apiKey: string;
+  /** Chat + vision model id. */
+  model: string;
+  /** Text-to-speech model for OpenAI-compatible providers (e.g. playai-tts, tts-1). */
+  ttsModel?: string;
+  /** Voice name for the TTS model. */
+  ttsVoice?: string;
+  /** Speech-to-text model (e.g. whisper-large-v3-turbo). */
+  sttModel?: string;
+  /** Vision model override when the chat model cannot see images (e.g. glm-4v-flash). */
+  visionModel?: string;
+  caps: AiCapability[];
+  enabled: boolean;
+  /** Lower is tried first inside the same tier. */
+  priority: number;
+  tier: 'free' | 'paid';
+  /** Optional per-profile daily token cap. */
+  maxTokensPerDay?: number;
+  notes?: string;
+}
+
+export interface AiProfileUsage {
+  requests: number;
+  errors: number;
+  inputTokens: number;
+  outputTokens: number;
+  lastUsedAt?: string; // ISO
+  lastError?: string;
+  lastErrorAt?: string; // ISO
+  /** Timestamp until which the router skips this profile (quota / bad key cooldown). */
+  cooldownUntil?: number;
+  /** ISO date of the daily counters below (reset when the day changes). */
+  day?: string;
+  todayTokens?: number;
+  todayRequests?: number;
+}
+
+export interface AiDailyUsage {
+  date: string; // YYYY-MM-DD
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+export type AiRouterSettings = {
+  /** Rotate to the next profile when one hits its quota or errors (default true). */
+  aiAutoRotate?: boolean;
+  /** Daily total token budget across profiles (default 150k). Background coaching stops above it. */
+  aiDailyTokenBudget?: number;
+  /** Compact prompts, short histories and max-token limits (default true). */
+  aiSmartTokens?: boolean;
+};
 
 export type TrainingDiscipline =
   | 'Calisthenics'
@@ -430,10 +627,38 @@ export interface UserSettings {
   skillGoalMinutes?: number;
   frictionDelaySeconds?: number;
   trainingSchedule?: TrainingSlot[];
-  /** User's own Gemini API key — used when the app runs without the Express server (APK / static hosting). */
+  /** User's own Gemini API key — used when the app runs without the Express server (APK / static hosting). v2 migrates it into an AI profile. */
   geminiApiKey?: string;
   /** Set once the user has seen the one-time AI setup prompt. */
   aiSetupDismissed?: boolean;
+  /** v2: migration of geminiApiKey into the multi-provider profile list is done. */
+  aiProfilesMigrated?: boolean;
+  // ---- v2 AI router ----
+  aiAutoRotate?: boolean;
+  aiDailyTokenBudget?: number;
+  aiSmartTokens?: boolean;
+  /** Local phone TTS volume 0..1 (default 1). */
+  localVoiceVolume?: number;
+  /** Speak long texts in chunks so Android never stalls mid-sentence (default true). */
+  localVoiceChunking?: boolean;
+  // ---- v2 music ----
+  musicVolume?: number; // 0..1, default 0.7
+  autoWorkoutMusic?: boolean; // start workout-scope music when a set starts (default true)
+  coachDucksMusic?: boolean; // lower music while the coach speaks (default true)
+  // ---- v2 activity check-ins ("What are you doing now?") ----
+  activityCheckinEnabled?: boolean; // default true
+  activityCheckinMinutes?: number; // interval while app is open (default 90; 0 = off)
+  activityCheckinVoice?: boolean; // ask out loud (default true)
+  activityCheckinQuietHours?: boolean; // never ask inside the sleep window (default true)
+  // ---- v2 background coach ----
+  backgroundCoachEnabled?: boolean; // pre-generate AI lines for notifications (default true)
+  nudgeEveryMinutes?: number; // 0 = off; 60 / 120 / 180 = proactive "what now" notification
+  aiNudgesOnlyWhenCharging?: boolean; // default false
+  // ---- v2 place mode (manual, no GPS tracking) ----
+  placeMode?: 'Home' | 'Gym' | 'Office' | 'School' | 'Outside' | 'Other';
+  // ---- v2 screen reality (Android usage stats) ----
+  phoneRealityEnabled?: boolean; // default false — needs Usage Access
+  phoneRealityPerAppLimits?: Record<string, number>; // package -> minutes/day
   modules: ModuleToggles;
 }
 
@@ -468,4 +693,13 @@ export interface CoreData {
   books?: BookEntry[];
   customAlarms?: CustomAlarm[];
   workoutLogs?: WorkoutLogEntry[];
+  // ---- v2 ----
+  medicines?: Medicine[];
+  medicationLogs?: MedicationLog;
+  musicTracks?: MusicTrack[];
+  scripts?: Script[];
+  activitySamples?: ActivitySample[];
+  aiLines?: AiLineCache;
+  /** v2 app-usage snapshots (per-day, per-package foreground minutes) when Phone Reality is on. */
+  appUsage?: Record<string, Record<string, number>>;
 }

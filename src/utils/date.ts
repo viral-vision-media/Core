@@ -31,18 +31,25 @@ export function formatShortDate(key: string): string {
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
+/** Bengali weekday names — the only weekday labels shown anywhere in Core (v2). */
+export const BANGLA_WEEKDAYS_SHORT = ['রবি', 'সোম', 'মঙ্গল', 'বুধ', 'বৃহঃ', 'শুক্র', 'শনি'] as const;
+export const BANGLA_WEEKDAYS = ['রবিবার', 'সোমবার', 'মঙ্গলবার', 'বুধবার', 'বৃহস্পতিবার', 'শুক্রবার', 'শনিবার'] as const;
+
+/** Day-of-week label for a date key (e.g. "সোম" for Monday). */
 export function formatWeekdayShort(key: string): string {
   const d = fromDateKey(key);
-  return d.toLocaleDateString('en-US', { weekday: 'short' });
+  return BANGLA_WEEKDAYS_SHORT[d.getDay()];
 }
 
+/** Full Bengali weekday name for a Date (e.g. "বৃহস্পতিবার"). */
+export function formatWeekdayBangla(date: Date): string {
+  return BANGLA_WEEKDAYS[date.getDay()];
+}
+
+/** "বৃহস্পতিবার, Dec 31" — Bengali weekday with a short English date. */
 export function formatFullDate(key: string): string {
   const d = fromDateKey(key);
-  return d.toLocaleDateString('en-US', {
-    weekday: 'long',
-    month: 'short',
-    day: 'numeric',
-  });
+  return `${BANGLA_WEEKDAYS[d.getDay()]}, ${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
 }
 
 export function daysBetween(startIso: string, endDate: Date = new Date()): number {
@@ -223,3 +230,18 @@ export function getOptimalBedtimes(wakeTime: string): Array<{ cycles: number; ho
   });
 }
 
+
+/** Parses spoken / typed clock text ("22:30", "10:30 PM", "11pm", "7", "06:00:00") → "HH:MM", or '' when hopeless. */
+export function parseSpokenTime(raw: unknown): string {
+  const s = String(raw ?? '').trim().toLowerCase().replace(/^at\s+/, '');
+  if (!s) return '';
+  const m = /^(\d{1,2})(?::(\d{2}))?(?::\d{2})?\s*(am|pm|a\.m\.|p\.m\.)?$/.exec(s);
+  if (!m) return '';
+  let h = Number(m[1]);
+  const min = Number(m[2] || 0);
+  const mer = m[3] ? (m[3].startsWith('p') ? 'pm' : m[3].startsWith('a') ? 'am' : '') : '';
+  if (mer === 'pm' && h < 12) h += 12;
+  if (mer === 'am' && h === 12) h = 0;
+  if (!Number.isFinite(h) || h < 0 || h > 23 || min < 0 || min > 59) return '';
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+}

@@ -1,509 +1,334 @@
-// Agent tool definitions shared by the Express server (server.ts) and the
-// in-app direct Gemini client (src/services/ai.ts).
-// Keep this list in sync with the action executor in App.tsx (executeAgentActions).
+// Agent tool definitions shared by the Express server (server.ts) and the in-app gateway
+// (src/services/ai.ts). Keep this list in sync with the action executor in App.tsx
+// (executeAgentActions) and with src/utils/agentExecutor.ts (pure helpers).
 
-export const AGENT_TOOLS = [
-  {
-    type: 'function' as const,
-    name: 'log_water',
-    description: 'Add water intake in milliliters for today (e.g., 250 for 1 glass, 500 for a bottle).',
-    parameters: {
-      type: 'object',
-      properties: {
-        amountMl: { type: 'number', description: 'Amount of water in ml (positive number).' },
-      },
-      required: ['amountMl'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'add_habit',
-    description: 'Create a new daily self-improvement habit.',
-    parameters: {
-      type: 'object',
-      properties: {
-        title: { type: 'string', description: 'Short clear habit name.' },
-        category: { type: 'string', enum: ['Health', 'Mind', 'Work', 'Growth'] },
-        type: { type: 'string', enum: ['boolean', 'target'] },
-        target: { type: 'number', description: 'Daily target (1 for boolean).' },
-        unit: { type: 'string', description: 'Unit like min, pages, reps, or done.' },
-      },
-      required: ['title', 'category'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'toggle_habit',
-    description: 'Mark an existing habit completed or incomplete for today by matching its title.',
-    parameters: {
-      type: 'object',
-      properties: {
-        titleMatch: { type: 'string', description: 'Keywords matching the habit title.' },
-        completed: { type: 'boolean' },
-      },
-      required: ['titleMatch', 'completed'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'add_task',
-    description: 'Create a new to-do task.',
-    parameters: {
-      type: 'object',
-      properties: {
-        title: { type: 'string', description: 'Task description.' },
-        priority: { type: 'string', enum: ['High', 'Medium', 'Low'] },
-        category: { type: 'string', description: 'Category like Health, Work, Personal, Finance.' },
-      },
-      required: ['title'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'complete_task',
-    description: 'Mark a task as completed by matching its title.',
-    parameters: {
-      type: 'object',
-      properties: {
-        titleMatch: { type: 'string', description: 'Keywords matching the task title.' },
-      },
-      required: ['titleMatch'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'add_counter',
-    description: 'Create a custom counter or clean-streak tracker.',
-    parameters: {
-      type: 'object',
-      properties: {
-        title: { type: 'string' },
-        unit: { type: 'string' },
-        step: { type: 'number' },
-        goal: { type: 'number' },
-        kind: { type: 'string', enum: ['count', 'streak'] },
-      },
-      required: ['title'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'update_counter',
-    description: 'Increment or decrement an existing counter by a delta amount.',
-    parameters: {
-      type: 'object',
-      properties: {
-        titleMatch: { type: 'string' },
-        delta: { type: 'number', description: 'Amount to add (positive) or subtract (negative).' },
-      },
-      required: ['titleMatch', 'delta'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'log_mood_energy',
-    description: 'Log today mood and/or energy on a 1 to 5 scale.',
-    parameters: {
-      type: 'object',
-      properties: {
-        mood: { type: 'number', description: '1 (Rough) to 5 (Great).' },
-        energy: { type: 'number', description: '1 (Drained) to 5 (Peak).' },
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'log_sleep',
-    description: 'Log sleep hours and optional quality (1-5) for today.',
-    parameters: {
-      type: 'object',
-      properties: {
-        hours: { type: 'number' },
-        quality: { type: 'number' },
-      },
-      required: ['hours'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'log_workout',
-    description: 'Log workout/exercise minutes and activity type for today.',
-    parameters: {
-      type: 'object',
-      properties: {
-        minutes: { type: 'number' },
-        workoutType: {
-          type: 'string',
-          description: 'e.g., Incline Push-Ups, Decline Push-Ups, Wall Sit, Bed Workout, Calisthenics, Yoga.',
-        },
-      },
-      required: ['minutes'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'log_screen_time',
-    description: 'Set or log today phone screen time in hours to monitor phone discipline.',
-    parameters: {
-      type: 'object',
-      properties: {
-        hours: { type: 'number', description: 'Total screen time hours today (e.g. 2.5).' },
-      },
-      required: ['hours'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'add_reminder',
-    description:
-      'Create a reminder for water, breathing, gym/exercise, room/bed making/cleaning, shower/care, focus, sleep, or posture/screen breaks.',
-    parameters: {
-      type: 'object',
-      properties: {
-        title: { type: 'string' },
-        time: { type: 'string', description: '24-hour time HH:MM, e.g. 08:30 or 18:00.' },
-        category: {
-          type: 'string',
-          enum: [
-            'Water',
-            'Breathing',
-            'Gym',
-            'Focus',
-            'Sleep',
-            'Stoic',
-            'Meal',
-            'Care',
-            'Room',
-            'Wake',
-            'Posture',
-            'General',
-          ],
-        },
-        intervalMinutes: {
-          type: 'number',
-          description: 'Optional repeating interval in minutes (e.g. 60 for hourly). Use 0 for daily at exact time.',
-        },
-      },
-      required: ['title', 'category'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'remove_habit',
-    description: 'Delete an existing daily habit by matching its title.',
-    parameters: {
-      type: 'object',
-      properties: {
-        titleMatch: { type: 'string', description: 'Keywords matching the habit title to remove.' },
-      },
-      required: ['titleMatch'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'remove_task',
-    description: 'Delete an existing to-do task by matching its title.',
-    parameters: {
-      type: 'object',
-      properties: {
-        titleMatch: { type: 'string', description: 'Keywords matching the task title to remove.' },
-      },
-      required: ['titleMatch'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'remove_reminder',
-    description: 'Delete an existing reminder by matching its title.',
-    parameters: {
-      type: 'object',
-      properties: {
-        titleMatch: { type: 'string', description: 'Keywords matching the reminder title to remove.' },
-      },
-      required: ['titleMatch'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'log_meal',
-    description: 'Log a meal (Breakfast, Lunch, Dinner, or Snack) eaten today with calories and macros.',
-    parameters: {
-      type: 'object',
-      properties: {
-        type: { type: 'string', enum: ['Breakfast', 'Lunch', 'Dinner', 'Snack'] },
-        description: { type: 'string', description: 'What was eaten.' },
-        calories: { type: 'number', description: 'Optional approximate calories.' },
-        proteinGrams: { type: 'number', description: 'Optional approximate protein in grams.' },
-        carbsGrams: { type: 'number', description: 'Optional approximate carbs in grams.' },
-        fatGrams: { type: 'number', description: 'Optional approximate fat in grams.' },
-      },
-      required: ['type', 'description'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'log_care',
-    description:
-      'Check off daily hygiene, oral/face care, & room environment (bath/shower, skincareAm, skincarePm, makeBed, openWindows, cleanRoom, brushAm, brushEve, brushNight, faceWashAm, faceWashEve, faceWashNight).',
-    parameters: {
-      type: 'object',
-      properties: {
-        item: {
-          type: 'string',
-          enum: [
-            'bath',
-            'skincareAm',
-            'skincarePm',
-            'makeBed',
-            'openWindows',
-            'cleanRoom',
-            'brushAm',
-            'brushEve',
-            'brushNight',
-            'faceWashAm',
-            'faceWashEve',
-            'faceWashNight',
-          ],
-        },
-        done: { type: 'boolean' },
-      },
-      required: ['item'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'log_shampoo',
-    description: 'Log a hair wash / shampoo session today and update the weekly shampoo cadence.',
-    parameters: {
-      type: 'object',
-      properties: {},
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'log_book_pages',
-    description: 'Log pages read today in a book (or create a new book if none exists).',
-    parameters: {
-      type: 'object',
-      properties: {
-        pages: { type: 'number' },
-        bookTitle: { type: 'string' },
-      },
-      required: ['pages'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'add_custom_alarm',
-    description: 'Create an additional custom alarm at a 24-hour HH:MM time with a clear label.',
-    parameters: {
-      type: 'object',
-      properties: {
-        time: { type: 'string', description: '24-hour HH:MM time, e.g. 05:45 or 14:30.' },
-        label: { type: 'string' },
-        hardUnlock: { type: 'boolean' },
-      },
-      required: ['time', 'label'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'set_alarm',
-    description: 'Update the morning wake-up hard alarm time, label, or enabled status.',
-    parameters: {
-      type: 'object',
-      properties: {
-        time: { type: 'string', description: '24-hour HH:MM time, e.g. 05:30 or 06:00.' },
-        enabled: { type: 'boolean' },
-        label: { type: 'string' },
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'add_routine_step',
-    description: 'Add a new step to the Morning or Evening daily routine.',
-    parameters: {
-      type: 'object',
-      properties: {
-        period: { type: 'string', enum: ['Morning', 'Evening'] },
-        title: { type: 'string' },
-        minutes: { type: 'number' },
-      },
-      required: ['period', 'title'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'add_journal',
-    description: 'Add a daily journal reflection entry.',
-    parameters: {
-      type: 'object',
-      properties: {
-        win: { type: 'string' },
-        lesson: { type: 'string' },
-        gratitude: { type: 'string' },
-        note: { type: 'string' },
-        mood: { type: 'number' },
-      },
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'navigate_tab',
-    description: 'Open a specific standalone page in the Core app.',
-    parameters: {
-      type: 'object',
-      properties: {
-        tab: {
-          type: 'string',
-          enum: [
-            'today',
-            'habits',
-            'counters',
-            'tasks',
-            'routines',
-            'goals',
-            'water',
-            'breathing',
-            'gym',
-            'sleep',
-            'meals',
-            'timers',
-            'reminders',
-            'ai',
-            'charts',
-            'focus',
-            'journal',
-            'discipline',
-            'quit',
-            'settings',
-          ],
-        },
-      },
-      required: ['tab'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'log_quit_craving',
-    description: 'Log either defeating a craving or resetting a quit addiction clock (Smoking, Nail Biting, TV, Bad Scroll, etc.).',
-    parameters: {
-      type: 'object',
-      properties: {
-        habitMatch: { type: 'string', description: 'Keyword like smoking, nail, tv, or scroll.' },
-        outcome: { type: 'string', enum: ['defeated', 'reset'] },
-      },
-      required: ['habitMatch', 'outcome'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'log_booster',
-    description: 'Mark a natural daily health booster as taken (Garlic cloves, Fresh ginger, Warm lemon water, Turmeric, Almonds, Green tea, Honey water, Sunlight).',
-    parameters: {
-      type: 'object',
-      properties: {
-        titleMatch: { type: 'string', description: 'Keyword such as garlic, ginger, lemon, turmeric, almonds, tea, or honey.' },
-        done: { type: 'boolean' },
-      },
-      required: ['titleMatch'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'log_bed_escape',
-    description: 'Control the Bed-Loop Breaker: launch the 60-second escape mission, mark user OUT of bed (+1 win), or mark IN bed (sleep only).',
-    parameters: {
-      type: 'object',
-      properties: {
-        action: { type: 'string', enum: ['open_mission', 'out_of_bed', 'in_bed'] },
-      },
-      required: ['action'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'log_expense',
-    description: 'Log a daily expense entry for spending discipline.',
-    parameters: {
-      type: 'object',
-      properties: {
-        amount: { type: 'number' },
-        label: { type: 'string' },
-        category: { type: 'string', enum: ['Food', 'Needs', 'Impulse', 'Bills', 'Other'] },
-      },
-      required: ['amount', 'label'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'toggle_no_spend',
-    description: 'Toggle today as a No-Spend discipline day.',
-    parameters: {
-      type: 'object',
-      properties: {},
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'lock_morning_contract',
-    description: 'Lock in the user 3 non-negotiable Must-Win goals for today.',
-    parameters: {
-      type: 'object',
-      properties: {
-        wins: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Up to 3 concrete wins for today.',
-        },
-      },
-      required: ['wins'],
-    },
-  },
-  {
-    type: 'function' as const,
-    name: 'open_panic_reset',
-    description: 'Immediately open the 90-second emergency Panic Reset urge shield.',
-    parameters: {
-      type: 'object',
-      properties: {},
-    },
-  },
+export interface AgentToolParam {
+  type: 'string' | 'number' | 'boolean' | 'array' | 'object';
+  description?: string;
+  enum?: string[];
+  items?: { type: string };
+  required?: boolean;
+}
+
+export interface AgentToolDef {
+  type: 'function';
+  name: string;
+  description: string;
+  parameters: {
+    type: 'object';
+    properties: Record<string, AgentToolParam>;
+    required: string[];
+  };
+}
+
+const NUM_WEEKDAYS = '0=Sun … 6=Sat';
+
+/** Compact, token-cheap parameter digests used in the system prompt. */
+const PARAM_HINTS: Record<string, string> = {
+  amountMl: 'number ml',
+  title: 'string',
+  category: 'string',
+  type: 'string',
+  target: 'number',
+  unit: 'string',
+  titleMatch: 'string (keywords of existing title)',
+  completed: 'boolean',
+  priority: 'High|Medium|Low',
+  delta: 'number',
+  mood: '1-5',
+  energy: '1-5',
+  hours: 'number',
+  quality: '1-5',
+  minutes: 'number',
+  workoutType: 'string',
+  time: 'HH:MM 24h',
+  intervalMinutes: 'number (0 = once a day)',
+  repeatDays: 'number[] weekdays (' + NUM_WEEKDAYS + '), omit = every day',
+  oneOffDate: 'YYYY-MM-DD',
+  aiNote: 'string — one coaching sentence to say with it',
+  description: 'string',
+  calories: 'number kcal',
+  proteinGrams: 'number g',
+  carbsGrams: 'number g',
+  fatGrams: 'number g',
+  item: 'string',
+  done: 'boolean',
+  pages: 'number',
+  bookTitle: 'string',
+  label: 'string',
+  hardUnlock: 'boolean',
+  period: 'Morning|Evening',
+  win: 'string',
+  lesson: 'string',
+  gratitude: 'string',
+  note: 'string',
+  tab: 'string page id',
+  habitMatch: 'string',
+  outcome: 'defeated|reset',
+  action: 'open_mission|out_of_bed|in_bed',
+  amount: 'number',
+  wins: 'string[] up to 3',
+  wins_count: 'number',
+  // v2
+  goal: 'waterMl|sleepHours|focusMinutes|workoutMinutes|calories|proteinGrams|screenTimeHours|pages|skillMinutes|dailyBudget',
+  value: 'number',
+  taskTitle: 'string',
+  name: 'string',
+  dose: 'string, e.g. "1 tablet (500 mg)"',
+  times: 'string[] HH:MM doses per day',
+  foodTiming: 'before|after|with|any (food)',
+  foodOffsetMinutes: 'number minutes before/after food (default 30)',
+  purpose: 'string why it is taken',
+  stock: 'number units left',
+  notes: 'string',
+  status: 'taken|skipped',
+  date: 'YYYY-MM-DD (default today)',
+  activity: 'string what the user is doing right now',
+  verdict: 'good|neutral|bad|unclear',
+  prompt: 'string optional custom question',
+  scope: 'workout|meditation|focus|sleep|general',
+  trackName: 'string (match an uploaded track name)',
+  procedural: 'epic|calm|focus|sleep',
+  kind: 'motivation|morning|night|bedtime|workout|meditation|breathing|habit|custom',
+  text: 'string — the full script text',
+  sections: 'array of {label, text}',
+  voiceStyle: 'string e.g. "calm bedtime narrator"',
+  style: 'calm|energetic|stern',
+  exercise: 'string exercise name',
+  sets: 'number',
+  reps: 'number',
+  pattern: 'string breathing pattern name',
+  cycles: 'number',
+  weightKg: 'number kg',
+  waistCm: 'number',
+  chestCm: 'number',
+  armsCm: 'number',
+  place: 'Home|Gym|Office|School|Outside|Other',
+  appName: 'string app name',
+  minutesPerDay: 'number',
+  protocol: 'string[] urge-protocol steps',
+  dailyLimitMinutes: 'number allowed minutes/day for a digital habit',
+  commitment: 'string daily "I will not … because …" sentence',
+  recoveryPlan: 'string what to do in the first 24h after a slip',
+  steps: 'number',
+  nudgeMinutes: '0 (off) | 60 | 120 | 180',
+  weekdays: 'number[] (' + NUM_WEEKDAYS + '), omit = every day',
+  enabled: 'boolean',
+  bedtime: 'HH:MM 24h',
+};
+
+function tool(
+  name: string,
+  description: string,
+  params: Record<string, string>,
+  required: string[] = []
+): AgentToolDef {
+  const properties: Record<string, AgentToolParam> = {};
+  for (const [key, type] of Object.entries(params)) {
+    properties[key] = { type: type as AgentToolParam['type'] };
+    const hint = PARAM_HINTS[key];
+    if (hint) properties[key].description = hint;
+  }
+  return { type: 'function', name, description, parameters: { type: 'object', properties, required } };
+}
+
+function enumTool(
+  name: string,
+  description: string,
+  params: Record<string, string>,
+  enums: Record<string, string[]>,
+  required: string[] = []
+): AgentToolDef {
+  const def = tool(name, description, params, required);
+  for (const [key, values] of Object.entries(enums)) {
+    if (def.parameters.properties[key]) def.parameters.properties[key].enum = values;
+  }
+  return def;
+}
+
+const S = 'string';
+const N = 'number';
+const B = 'boolean';
+const A = 'array';
+
+export const AGENT_TOOLS: AgentToolDef[] = [
+  tool('log_water', 'Add water intake in millilitres for today (e.g. 250 for a glass). Hard safety cap 6000 ml/day.', { amountMl: N }, ['amountMl']),
+  tool('add_habit', 'Create a new daily self-improvement habit.', { title: S, category: S, type: S, target: N, unit: S }, ['title', 'category']),
+  tool('toggle_habit', 'Mark an existing habit completed or incomplete for today by matching its title.', { titleMatch: S, completed: B }, ['titleMatch', 'completed']),
+  tool('add_task', 'Create a new to-do task (due today unless a date is given).', { title: S, priority: S, category: S }, ['title']),
+  tool('complete_task', 'Mark a task as completed by matching its title.', { titleMatch: S }, ['titleMatch']),
+  tool('add_counter', 'Create a custom counter or clean-streak tracker.', { title: S, unit: S, step: N, goal: N, type: S }, ['title']),
+  tool('update_counter', 'Increment or decrement an existing counter by a delta amount.', { titleMatch: S, delta: N }, ['titleMatch', 'delta']),
+  tool('log_mood_energy', 'Log today mood and/or energy on a 1 to 5 scale.', { mood: N, energy: N }),
+  tool('log_sleep', 'Log sleep hours and optional quality (1-5) for today.', { hours: N, quality: N }, ['hours']),
+  tool('log_workout', 'Log workout/exercise minutes and activity type for today.', { minutes: N, workoutType: S }, ['minutes']),
+  tool('log_screen_time', 'Set today phone screen time in hours.', { hours: N }, ['hours']),
+  tool('log_steps', 'Log today step count (DailyMetrics.steps).', { steps: N }, ['steps']),
+  enumTool('add_reminder', 'Create a reminder. Give a short aiNote coaching line to say with it. Optional weekdays / one-off date.', { title: S, time: S, category: S, intervalMinutes: N, repeatDays: A, oneOffDate: S, aiNote: S }, { category: ['Water', 'Breathing', 'Gym', 'Focus', 'Sleep', 'Stoic', 'Meal', 'Care', 'Room', 'Wake', 'Posture', 'Medicine', 'Activity', 'General'] }, ['title', 'category']),
+  tool('remove_habit', 'Delete an existing daily habit by matching its title.', { titleMatch: S }, ['titleMatch']),
+  tool('remove_task', 'Delete an existing to-do task by matching its title.', { titleMatch: S }, ['titleMatch']),
+  tool('remove_reminder', 'Delete an existing reminder by matching its title.', { titleMatch: S }, ['titleMatch']),
+  tool('log_meal', 'Log a meal (Breakfast, Lunch, Dinner or Snack) eaten today with calories and macros.', { type: S, description: S, calories: N, proteinGrams: N, carbsGrams: N, fatGrams: N }, ['type', 'description']),
+  tool('log_care', 'Check off daily hygiene, oral/face care & room environment (bath, skincareAm, makeBed, openWindows, cleanRoom, brushAm, brushEve, brushNight, faceWashAm, …).', { item: S, done: B }, ['item']),
+  tool('log_shampoo', 'Log a hair wash / shampoo session today.', { date: S }),
+  tool('log_book_pages', 'Log pages read today in a book (or create a new book if none exists).', { pages: N, bookTitle: S }, ['pages']),
+  tool('add_custom_alarm', 'Create an additional custom alarm at a 24-hour HH:MM time with a clear label.', { time: S, label: S, hardUnlock: B }, ['time', 'label']),
+  tool('set_alarm', 'Update the morning wake-up hard alarm time, label, or enabled status.', { time: S, enabled: B, label: S }),
+  tool('add_routine_step', 'Add a new step to the Morning or Evening daily routine.', { period: S, title: S, minutes: N }, ['period', 'title']),
+  tool('add_journal', 'Add a daily journal reflection entry.', { win: S, lesson: S, gratitude: S, note: S, mood: N }),
+  enumTool('navigate_tab', 'Open a specific page in the Core app.', { tab: S }, { tab: ['today', 'habits', 'counters', 'tasks', 'routines', 'goals', 'water', 'breathing', 'gym', 'sleep', 'meals', 'timers', 'reminders', 'ai', 'charts', 'focus', 'journal', 'discipline', 'quit', 'settings', 'medicines', 'music', 'scripts'] }, ['tab']),
+  tool('log_quit_craving', 'Log defeating a craving or resetting a quit addiction clock (Smoking, Nail Biting, TV, Bad Scroll, …).', { habitMatch: S, outcome: S }, ['habitMatch', 'outcome']),
+  tool('log_booster', 'Mark a natural health booster as taken (Garlic, ginger, lemon water, Turmeric, Almonds, Green tea, Honey, Sunlight).', { titleMatch: S, done: B }, ['titleMatch']),
+  tool('log_bed_escape', 'Bed-Loop Breaker: open_mission (60s escape), out_of_bed (+1 win) or in_bed.', { action: S }, ['action']),
+  tool('log_expense', 'Log a daily expense entry for spending discipline.', { amount: N, label: S, category: S }, ['amount', 'label']),
+  tool('toggle_no_spend', 'Toggle today as a No-Spend discipline day.', {}),
+  tool('lock_morning_contract', 'Lock in up to 3 non-negotiable Must-Win goals for today.', { wins: A }, ['wins']),
+  tool('open_panic_reset', 'Immediately open the 90-second emergency Panic Reset urge shield.', {}),
+  tool('set_goal', 'Change a daily goal (water, sleep, focus, workout, calories, protein, screen time, pages, skill minutes, budget).', { goal: S, value: N }, ['goal', 'value']),
+  tool('set_bedtime', "Change the user's bedtime (start of the sleep window), e.g. 'set my bedtime to 11'.", { time: S }, ['time']),
+  tool('log_focus', 'Log focused work minutes for today.', { minutes: N, taskTitle: S }, ['minutes']),
+  tool('add_medicine', 'Add a medicine / supplement schedule: name, dose, dose times per day, before/after/with food, purpose, stock.', { name: S, dose: S, times: A, foodTiming: S, foodOffsetMinutes: N, purpose: S, stock: N, notes: S, weekdays: A }, ['name', 'dose', 'times']),
+  tool('log_medicine', 'Mark a dose as taken or skipped (default: the next due dose today).', { nameMatch: S, time: S, status: S, date: S }, ['nameMatch']),
+  tool('update_medicine', 'Update a medicine: times, food rule, stock, enabled, notes, end date.', { nameMatch: S, times: A, foodTiming: S, stock: N, enabled: B, notes: S, date: S }),
+  tool('remove_medicine', 'Delete a medicine by matching its name.', { nameMatch: S }, ['nameMatch']),
+  tool('log_activity', 'Save what the user says they are doing right now (used by the "what are you doing?" check-in).', { activity: S, verdict: S, note: S }, ['activity']),
+  tool('ask_check_in', 'Open a quick "What are you doing right now?" check-in card so the user answers in one tap.', { prompt: S }),
+  tool('play_music', 'Play music: an uploaded track by name/scope, or a procedural background (epic, calm, focus, sleep).', { scope: S, trackName: S, procedural: S }),
+  tool('stop_music', 'Stop any music playing.', {}),
+  tool('save_script', 'Save a coaching script (motivation, morning, bedtime, workout, meditation…) that the TTS voice can read aloud later.', { title: S, kind: S, text: S, sections: A, voiceStyle: S }, ['title', 'kind', 'text']),
+  tool('speak_text', 'Speak a short line out loud right now (≤ 40 words) with the coach voice.', { text: S, style: S }, ['text']),
+  tool('play_script', 'Read a saved script aloud by matching its title.', { titleMatch: S }, ['titleMatch']),
+  tool('start_workout', 'Open the Workout studio with an exercise and optional sets/reps.', { exercise: S, sets: N, reps: N }),
+  tool('start_breathing', 'Open the Breathing studio with a pattern (Box, 4-7-8, Deep sigh, Coherent 5.5, Energise, Bed release).', { pattern: S, cycles: N }),
+  tool('start_focus', 'Start a focus timer for N minutes.', { minutes: N }, ['minutes']),
+  tool('add_measurement', 'Log body measurements (weight kg, waist/chest/arms cm).', { weightKg: N, waistCm: N, chestCm: N, armsCm: N }, ['weightKg']),
+  tool('set_place', "Set the user's current place mode so advice adapts (Home, Gym, Office, School, Outside, Other).", { place: S }, ['place']),
+  tool('log_app_usage', 'Log minutes spent today in another app (manual when Phone Reality is off).', { appName: S, minutes: N }, ['appName', 'minutes']),
+  tool('set_app_limit', 'Set a daily minutes limit for another app (Phone Reality warnings).', { appName: S, minutesPerDay: N }, ['appName', 'minutesPerDay']),
+  tool('set_quit_plan', 'Upgrade a quit habit: urge-protocol steps, daily limit for digital habits, daily commitment, relapse recovery plan.', { habitMatch: S, protocol: A, dailyLimitMinutes: N, commitment: S, recoveryPlan: S }, ['habitMatch']),
+  tool('set_nudge_cadence', "Change how often the background coach nudges (0 off, 60, 120 or 180 minutes).", { nudgeMinutes: N }, ['nudgeMinutes']),
 ];
 
 export type AgentToolName =
-  | 'log_water'
-  | 'add_habit'
-  | 'toggle_habit'
-  | 'add_task'
-  | 'complete_task'
-  | 'add_counter'
-  | 'update_counter'
-  | 'log_mood_energy'
-  | 'log_sleep'
-  | 'log_workout'
-  | 'log_screen_time'
-  | 'add_reminder'
-  | 'remove_habit'
-  | 'remove_task'
-  | 'remove_reminder'
-  | 'log_meal'
-  | 'log_care'
-  | 'log_shampoo'
-  | 'log_book_pages'
-  | 'add_custom_alarm'
-  | 'set_alarm'
-  | 'add_routine_step'
-  | 'add_journal'
-  | 'navigate_tab'
-  | 'log_quit_craving'
-  | 'log_booster'
-  | 'log_bed_escape'
-  | 'log_expense'
-  | 'toggle_no_spend'
-  | 'lock_morning_contract'
-  | 'open_panic_reset';
+  | 'log_water' | 'add_habit' | 'toggle_habit' | 'add_task' | 'complete_task' | 'add_counter'
+  | 'update_counter' | 'log_mood_energy' | 'log_sleep' | 'log_workout' | 'log_screen_time' | 'log_steps'
+  | 'add_reminder' | 'remove_habit' | 'remove_task' | 'remove_reminder' | 'log_meal' | 'log_care'
+  | 'log_shampoo' | 'log_book_pages' | 'add_custom_alarm' | 'set_alarm' | 'add_routine_step' | 'add_journal'
+  | 'navigate_tab' | 'log_quit_craving' | 'log_booster' | 'log_bed_escape' | 'log_expense' | 'toggle_no_spend'
+  | 'lock_morning_contract' | 'open_panic_reset' | 'set_goal' | 'set_bedtime' | 'log_focus'
+  | 'add_medicine' | 'log_medicine' | 'update_medicine' | 'remove_medicine' | 'log_activity' | 'ask_check_in'
+  | 'play_music' | 'stop_music' | 'save_script' | 'speak_text' | 'play_script' | 'start_workout'
+  | 'start_breathing' | 'start_focus' | 'add_measurement' | 'set_place' | 'log_app_usage' | 'set_app_limit'
+  | 'set_quit_plan' | 'set_nudge_cadence';
 
 /** Every tool name the model is allowed to call — used to validate model output. */
 export const AGENT_TOOL_NAMES = new Set<string>(AGENT_TOOLS.map((t) => t.name));
+
+export interface AgentAction {
+  name: string;
+  args: Record<string, unknown>;
+}
+
+const ACTION_MARKER = '<<ACTIONS>>';
+
+/**
+ * Compact text digest of every tool for the system prompt. `compact` keeps only names and
+ * parameter hints (≈ 60% fewer tokens than full descriptions).
+ */
+export function buildToolDigest(compact: boolean): string {
+  return AGENT_TOOLS.map((t) => {
+    const params = Object.entries(t.parameters.properties)
+      .map(([k, v]) => `${k}${t.parameters.required.includes(k) ? '' : '?'}:${v.enum ? v.enum.join('|') : v.type}`)
+      .join(', ');
+    if (compact) return `${t.name}(${params})`;
+    return `${t.name}(${params}) — ${t.description}`;
+  }).join('\n');
+}
+
+/** Instructions shared by every provider for emitting actions. */
+export function buildActionProtocol(compact: boolean): string {
+  return [
+    'TOOLS (call by writing an action block):',
+    buildToolDigest(compact),
+    '',
+    'To act, output at the very end of your reply one line starting with ' + ACTION_MARKER + ' followed by a JSON array of {"name": toolName, "args": {...}}. Example: ' + ACTION_MARKER + '[{"name":"log_water","args":{"amountMl":250}}]. Use several actions in one block when needed. Always also write the natural spoken reply above the block. Never invent tool names.',
+  ].join('\n');
+}
+
+function coerceArgs(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (v === null || v === undefined) continue;
+    if (typeof v === 'string' && /^\d+(\.\d+)?$/.test(v) && ['amountMl', 'minutes', 'hours', 'pages', 'delta', 'amount', 'steps', 'value', 'stock', 'reps', 'sets', 'cycles', 'weightKg', 'waistCm', 'chestCm', 'armsCm', 'minutesPerDay', 'nudgeMinutes', 'foodOffsetMinutes', 'dailyLimitMinutes'].includes(k)) {
+      out[k] = Number(v);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+/**
+ * Extracts actions from a model reply: the `<<ACTIONS>>[...]` block when present, otherwise any
+ * trailing JSON array whose objects name known tools. Unknown tool names are dropped.
+ */
+export function parseActions(text: string): AgentAction[] {
+  if (!text) return [];
+  const idx = text.indexOf(ACTION_MARKER);
+  const candidates: string[] = [];
+  if (idx !== -1) candidates.push(text.slice(idx + ACTION_MARKER.length));
+  // Fallback: last balanced JSON array in the text that mentions "name"
+  const lastBracket = text.lastIndexOf('[');
+  if (lastBracket !== -1 && /"name"/.test(text.slice(lastBracket))) candidates.push(text.slice(lastBracket));
+  for (const cand of candidates) {
+    let raw = cand.trim();
+    const fence = raw.indexOf('```');
+    if (fence !== -1) raw = raw.slice(0, fence);
+    // Cut at the first balanced closing bracket.
+    let depth = 0;
+    let end = -1;
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i];
+      if (ch === '[') depth++;
+      else if (ch === ']') {
+        depth--;
+        if (depth === 0) {
+          end = i;
+          break;
+        }
+      }
+    }
+    if (end === -1) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw.slice(0, end + 1));
+    } catch {
+      // Common model slips: trailing commas, smart quotes around keys.
+      try {
+        parsed = JSON.parse(raw.slice(0, end + 1).replace(/,\s*([\]}])/g, '$1'));
+      } catch {
+        continue;
+      }
+    }
+    if (!Array.isArray(parsed)) continue;
+    const actions: AgentAction[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const it = item as Record<string, unknown>;
+      const name = String(it.name || it.tool || '');
+      if (!AGENT_TOOL_NAMES.has(name)) continue;
+      const args = coerceArgs(it.args ?? it.parameters ?? it.arguments ?? {});
+      actions.push({ name, args });
+    }
+    if (actions.length > 0) return actions;
+  }
+  return [];
+}
+
+/** Strips the action block from a reply so it is never read aloud. */
+export function stripActions(text: string): string {
+  const idx = text.indexOf(ACTION_MARKER);
+  const cleaned = idx !== -1 ? text.slice(0, idx) : text;
+  return cleaned.replace(/```(?:json)?/gi, '').replace(/\s+$/, '').trim();
+}

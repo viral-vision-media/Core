@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CheckSquare,
   MessageSquareText,
   Mic,
   MicOff,
@@ -8,12 +9,13 @@ import {
   Square,
   Volume2,
   VolumeX,
+  Zap,
 } from 'lucide-react';
 import { useGeminiLiveCoach } from '../hooks/useGeminiLiveCoach';
 import { WeatherState } from '../hooks/useWeather';
 import { CoreData, TTSEngine, UserSettings, VoiceName } from '../types/core';
 import {
-  getLocalMaleVoices,
+  getAllLocalVoices,
   LocalVoiceOption,
   onLocalVoicesChanged,
   speakCoachSpeech,
@@ -30,7 +32,10 @@ import {
   isHabitComplete,
   toDateKey,
 } from '../utils/date';
-import { aiRequest } from '../services/ai';
+import { aiRequest, hasGeminiLive } from '../services/ai';
+import { configuredProfileCount, hasAnyProvider, useAiProfiles } from '../services/aiProfiles';
+import { medicinesToText } from '../utils/medicines';
+import { activityToText } from '../utils/activity';
 
 export interface AgentAction {
   name: string;
@@ -44,6 +49,9 @@ interface ChatMessage {
   actions?: string[];
   error?: boolean;
   viaLive?: boolean;
+  /** v2: which AI provider served the reply. */
+  provider?: string;
+  local?: boolean;
 }
 
 interface AgentViewProps {
@@ -54,6 +62,8 @@ interface AgentViewProps {
   onUpdateSettings?: (patch: Partial<UserSettings>) => void;
   onToggleAutoSpeak: () => void;
   onToggleTalkative?: () => void;
+  /** v2: open the "What are you doing right now?" check-in card. */
+  onOpenCheckIn?: (prompt?: string) => void;
 }
 
 const VOICES: Array<{ id: VoiceName; label: string; style: string }> = [
@@ -91,22 +101,27 @@ export const AgentView: React.FC<AgentViewProps> = ({
   onUpdateSettings,
   onToggleAutoSpeak,
   onToggleTalkative,
+  onOpenCheckIn,
 }) => {
+  const aiStore = useAiProfiles();
+  const [voiceTalk, setVoiceTalk] = useState(false);
+  const [voiceTalkError, setVoiceTalkError] = useState('');
+  const speechRecoRef = useRef<{ stop: () => void } | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 'welcome',
       role: 'assistant',
-      text: `Ready, ${data.settings.name}. Local Phone Male TTS is tuned for lightweight speed on any phone. Tap Live AI Voice for two-way live audio, or ask me below to log meals, workouts, room resets, screen time, and reminders.`,
+      text: `Ready, ${data.settings.name}. I can log anything, change your bedtime or alarm, play your music, write scripts to read aloud, set up medicines and ask what you're doing. Try Voice Talk to speak with me on any provider.`,
     },
   ]);
   const [input, setInput] = useState('');
   const [textThinking, setTextThinking] = useState(false);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
-  const [localVoices, setLocalVoices] = useState<LocalVoiceOption[]>(() => getLocalMaleVoices());
+  const [localVoices, setLocalVoices] = useState<LocalVoiceOption[]>(() => getAllLocalVoices());
 
   useEffect(() => {
-    const refresh = () => setLocalVoices(getLocalMaleVoices());
+    const refresh = () => setLocalVoices(getAllLocalVoices());
     refresh();
     return onLocalVoicesChanged(refresh);
   }, []);
@@ -219,8 +234,15 @@ export const AgentView: React.FC<AgentViewProps> = ({
     const proofs = data.proofs || [];
     const verifiedProofs = proofs.filter((p) => p.aiVerified).length;
 
+    const musicLine = (data.musicTracks || []).length
+      ? `Music library: ${(data.musicTracks || []).map((t) => `"${t.name}" (${t.scope})`).join(', ')} | procedural mixes: epic (workout), calm (meditation), focus, sleep`
+      : 'Music library: no uploads yet | procedural mixes available: epic, calm, focus, sleep';
+    const scriptLine = (data.scripts || []).length
+      ? `Scripts saved: ${(data.scripts || []).map((x) => `"${x.title}"`).join(', ')}`
+      : 'Scripts saved: none yet (use save_script to write one)';
+
     return [
-      `Time now: ${formatTime12h(new Date())} | Date: ${today} | User: ${data.settings.name}`,
+      `Time now: ${formatTime12h(new Date())} | Date: ${today} | User: ${data.settings.name}${data.settings.placeMode ? ` | Place: ${data.settings.placeMode}` : ''}`,
       `Live weather: ${weatherLine}`,
       `Alarms: Primary ${data.settings.alarmEnabled ? `ON at ${formatHHMM12h(data.settings.wakeTime)}` : 'OFF'} | Extra alarms: ${(data.customAlarms || []).filter((a) => a.enabled).length} active | Bedtime: ${formatHHMM12h(data.settings.bedTime)}`,
       `Today habits: ${doneHabits}/${data.habits.length} [${habitTitles.join(', ')}]`,
@@ -238,6 +260,10 @@ export const AgentView: React.FC<AgentViewProps> = ({
       `Yesterday (${yesterday}) missed habits: [${missedYesterday.length > 0 ? missedYesterday.join(', ') : 'none!'}] | Yesterday water: ${yMetrics.waterMl}ml | Yesterday missed tasks: [${yMissedTasks.join(', ') || 'none'}]`,
       `7-day habit average: ${avg7Pct}% | 30-day average water: ${avg30Water}ml`,
       `Open tasks: [${openTasks.join('; ')}]`,
+      medicinesToText(data.medicines || [], data.medicationLogs, new Date(), today),
+      activityToText(data.activitySamples, today),
+      musicLine,
+      scriptLine,
     ].join('\n');
   }, [data, weather]);
 
@@ -355,12 +381,19 @@ export const AgentView: React.FC<AgentViewProps> = ({
           applied = onExecuteActions([{ name: 'log_quit_craving', args: { habitMatch: localCmd.habitMatch, outcome: 'defeated' } }]);
         } else if (localCmd.kind === 'panic') {
           applied = onExecuteActions([{ name: 'open_panic_reset', args: {} }]);
+        } else if (localCmd.kind === 'bedtime') {
+          applied = onExecuteActions([{ name: 'set_bedtime', args: { time: localCmd.time } }]);
+        } else if (localCmd.kind === 'wake') {
+          applied = onExecuteActions([{ name: 'set_alarm', args: { time: localCmd.time, enabled: true } }]);
+        } else if (localCmd.kind === 'music') {
+          applied = onExecuteActions([{ name: localCmd.stop ? 'stop_music' : 'play_music', args: localCmd.stop ? {} : { scope: localCmd.scope, procedural: localCmd.procedural } }]);
         }
         const aiMsg: ChatMessage = {
           id: `a_${Date.now()}`,
           role: 'assistant',
           text: localCmd.reply,
           actions: applied,
+          local: true,
         };
         setMessages((prev) => [...prev, aiMsg]);
         if (data.settings.autoSpeak) {
@@ -372,11 +405,15 @@ export const AgentView: React.FC<AgentViewProps> = ({
 
       setTextThinking(true);
       try {
-        const payload = await aiRequest<{ reply?: string; actions?: AgentAction[] }>('/api/agent', {
+        const payload = await aiRequest<{ reply?: string; actions?: AgentAction[]; provider?: string }>('/api/agent', {
           message: trimmed,
           talkative,
+          name: data.settings.name,
+          timeText: formatTime12h(new Date()),
+          weather: weather.tempC !== null ? `${weather.tempC}°C ${weather.condition}` : '',
+          place: data.settings.placeMode,
           contextSummary: buildSnapshot(),
-          history: history.map((m) => ({ role: m.role, text: m.text })),
+          history: history.filter((m) => !m.local).map((m) => ({ role: m.role, text: m.text })),
         });
 
         const applied =
@@ -389,6 +426,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
           role: 'assistant',
           text: payload.reply || 'Done! Updated right inside Core.',
           actions: applied,
+          provider: payload.provider,
         };
         setMessages((prev) => [...prev, aiMsg]);
 
@@ -427,6 +465,44 @@ export const AgentView: React.FC<AgentViewProps> = ({
     }
   };
 
+  // v2 Voice Talk: continuous dictation → agent → spoken reply. Works on every provider.
+  const toggleVoiceTalk = () => {
+    unlockAudio();
+    setErrorMsg('');
+    setVoiceTalkError('');
+    if (voiceTalk) {
+      speechRecoRef.current?.stop();
+      setVoiceTalk(false);
+      return;
+    }
+    const SR = (window as unknown as { SpeechRecognition?: new () => SpeechReco; webkitSpeechRecognition?: new () => SpeechReco }).SpeechRecognition || (window as unknown as { webkitSpeechRecognition?: new () => SpeechReco }).webkitSpeechRecognition;
+    if (!SR) {
+      setVoiceTalkError('Voice Talk needs the browser speech engine (Android Chrome / WebView). Type instead or use Live AI Voice with a Gemini key.');
+      return;
+    }
+    try {
+      const reco = new SR();
+      reco.lang = 'en-US';
+      reco.interimResults = false;
+      reco.maxAlternatives = 1;
+      reco.onresult = (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => {
+        const said = String(e.results[0][0].transcript || '').trim();
+        if (said && !busyRef.current) void sendMessage(said);
+      };
+      reco.onerror = () => setVoiceTalkError('Microphone unavailable — check the mic permission.');
+      reco.onend = () => setVoiceTalk(false);
+      speechRecoRef.current = reco;
+      setVoiceTalk(true);
+      reco.start();
+    } catch {
+      setVoiceTalkError('Could not start the microphone.');
+    }
+  };
+
+  useEffect(() => () => {
+    speechRecoRef.current?.stop();
+  }, []);
+
   useEffect(() => {
     return () => {
       stopActiveSpeech();
@@ -436,7 +512,9 @@ export const AgentView: React.FC<AgentViewProps> = ({
   }, []);
 
   const orbLabel =
-    liveCoach.status === 'connecting'
+    voiceTalk
+      ? 'Voice Talk — listening, speak naturally'
+      : liveCoach.status === 'connecting'
       ? 'Connecting live Gemini voice…'
       : liveCoach.status === 'speaking'
       ? 'Speaking — talk anytime to interrupt'
@@ -446,7 +524,9 @@ export const AgentView: React.FC<AgentViewProps> = ({
       ? 'Coach thinking…'
       : speakingId
       ? 'Speaking reply…'
-      : 'Tap orb for Real-Time AI Voice';
+      : hasGeminiLive()
+      ? 'Tap orb for Real-Time AI Voice'
+      : 'Voice Talk works on any provider — add a Gemini key for live audio';
 
   return (
     <div className="space-y-6">
@@ -454,13 +534,13 @@ export const AgentView: React.FC<AgentViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-mono text-teal-600 dark:text-teal-400">
-            Real-Time Gemini Live Audio & Action Agent
+            Multi-provider agent · {configuredProfileCount()} API profile{configuredProfileCount() === 1 ? '' : 's'} · {hasAnyProvider('chat') ? 'ready' : 'not connected'}
           </p>
           <h1 className="mt-1 text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white">
             AI Voice Coach
           </h1>
           <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
-            True bidirectional Gemini audio streaming with instant barge-in — zero robotic voices.
+            Talks, acts and rotates between your AI providers automatically. Voice Talk works on any provider; live audio streams when a Gemini key is set.
           </p>
         </div>
 
@@ -606,7 +686,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
           <div className="space-y-1">
             <p className="text-sm font-semibold text-slate-900 dark:text-white">{orbLabel}</p>
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs">
-              Real-time 24kHz Gemini voice channel. Interrupt anytime simply by speaking.
+              {hasGeminiLive() ? 'Real-time Gemini voice channel. Interrupt anytime simply by speaking.' : 'Live audio needs a free Gemini key (Settings → AI Providers). Voice Talk and spoken replies work with every provider.'}
             </p>
           </div>
 
@@ -634,14 +714,31 @@ export const AgentView: React.FC<AgentViewProps> = ({
             <button
               type="button"
               onClick={toggleLiveVoice}
-              className={`h-11 px-5 rounded-2xl text-xs font-semibold transition-colors ${
+              disabled={!hasGeminiLive()}
+              title={hasGeminiLive() ? 'Live Gemini audio' : 'Add a Gemini key in Settings → AI Providers for live audio'}
+              className={`h-11 px-5 rounded-2xl text-xs font-semibold transition-colors disabled:opacity-40 ${
                 liveCoach.isLive
                   ? 'bg-rose-600 text-white hover:bg-rose-700'
                   : 'bg-teal-600 text-white hover:bg-teal-700'
               }`}
             >
-              {liveCoach.isLive ? 'End Live Voice' : 'Connect Live Voice'}
+              {liveCoach.isLive ? 'End Live Voice' : 'Live Gemini Voice'}
             </button>
+            <button
+              type="button"
+              onClick={toggleVoiceTalk}
+              className={`h-11 px-5 rounded-2xl text-xs font-semibold inline-flex items-center gap-2 transition-colors ${
+                voiceTalk ? 'bg-rose-600 text-white animate-pulse' : 'bg-slate-800 text-white dark:bg-teal-500 dark:text-slate-950'
+              }`}
+            >
+              <Mic className="w-3.5 h-3.5" />
+              {voiceTalk ? 'Stop Voice Talk' : 'Voice Talk'}
+            </button>
+            {onOpenCheckIn && (
+              <button type="button" onClick={() => onOpenCheckIn(undefined)} className="h-11 px-4 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1.5">
+                <CheckSquare className="w-3.5 h-3.5" /> Check in
+              </button>
+            )}
             {(liveCoach.status === 'speaking' || speakingId) && (
               <button
                 type="button"
@@ -654,9 +751,9 @@ export const AgentView: React.FC<AgentViewProps> = ({
             )}
           </div>
 
-          {(liveCoach.error || errorMsg) && (
+          {(liveCoach.error || errorMsg || voiceTalkError) && (
             <p className="text-xs text-rose-600 dark:text-rose-400">
-              {liveCoach.error || errorMsg}
+              {liveCoach.error || errorMsg || voiceTalkError}
             </p>
           )}
         </section>
@@ -745,3 +842,14 @@ export const AgentView: React.FC<AgentViewProps> = ({
     </div>
   );
 };
+
+interface SpeechReco {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}

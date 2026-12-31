@@ -16,6 +16,7 @@ import {
   formatDurationHm,
   formatHHMM12h,
   formatTime12h,
+  formatWeekdayBangla,
   minutesUntilHHMM,
 } from '../utils/date';
 
@@ -42,7 +43,13 @@ const CATEGORIES: Array<'All' | ReminderCategory> = [
   'Posture',
   'Focus',
   'Sleep',
+  'Medicine',
+  'Activity',
   'General',
+];
+const WEEKDAYS = [
+  { d: 0, l: 'রবি' }, { d: 1, l: 'সোম' }, { d: 2, l: 'মঙ্গল' }, { d: 3, l: 'বুধ' },
+  { d: 4, l: 'বৃহস্পতি' }, { d: 5, l: 'শুক্র' }, { d: 6, l: 'শনি' },
 ];
 
 const QUICK_PRESETS: Array<{
@@ -83,6 +90,9 @@ export const RemindersPage: React.FC<RemindersPageProps> = ({
   const [interval, setIntervalMin] = useState(60);
   const [strict, setStrict] = useState(true);
   const [speakAI, setSpeakAI] = useState(true);
+  // v2: weekday rule (empty = every day) and the coach line the reminder speaks.
+  const [days, setDays] = useState<number[]>([]);
+  const [aiNote, setAiNote] = useState('');
   const [notifPerm, setNotifPerm] = useState<string>(
     typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
   );
@@ -114,8 +124,11 @@ export const RemindersPage: React.FC<RemindersPageProps> = ({
       enabled: true,
       strict,
       speakAI,
+      repeatDays: days.length && days.length < 7 ? days : undefined,
+      aiNote: aiNote.trim() || undefined,
     });
     setTitle('');
+    setAiNote('');
   };
 
   const askNotif = async () => {
@@ -195,7 +208,7 @@ export const RemindersPage: React.FC<RemindersPageProps> = ({
             {formatTime12h(now, true)}
           </p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            {now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
+            <span className="font-bn">{formatWeekdayBangla(now)}</span>, {now.toLocaleDateString('en-US', { month: 'long', day: 'numeric' })}
           </p>
         </div>
 
@@ -342,6 +355,21 @@ export const RemindersPage: React.FC<RemindersPageProps> = ({
           </button>
         </div>
 
+        <div className="flex flex-wrap items-center gap-2 pt-2">
+          <span className="text-[11px] text-slate-500 dark:text-slate-400">Days (none = every day)</span>
+          {WEEKDAYS.map((w) => {
+            const on = days.includes(w.d);
+            return (
+              <button key={w.d} type="button" onClick={() => setDays(on ? days.filter((x) => x !== w.d) : [...days, w.d])} className={`font-bn px-2 py-1 rounded-lg text-[11px] font-medium border ${on ? 'bg-teal-500 text-white border-teal-500' : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}>
+                {w.l}
+              </button>
+            );
+          })}
+        </div>
+        <label className="block">
+          <span className="text-[11px] text-slate-500 dark:text-slate-400">Coach line to say with it (optional — the AI writes one if you leave it empty)</span>
+          <input value={aiNote} onChange={(e) => setAiNote(e.target.value)} maxLength={160} placeholder="Hydrate now — your afternoon depends on it." className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D131B] text-xs" />
+        </label>
         <div className="flex flex-wrap gap-2 pt-1">
           {QUICK_PRESETS.map((p) => {
             const exists = data.reminders.some((r) => r.title === p.title);
@@ -393,7 +421,20 @@ export const RemindersPage: React.FC<RemindersPageProps> = ({
               <p className="text-xs font-mono text-slate-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
                 <span>{rem.category}</span>
                 <span>·</span>
-                <span>{rem.intervalMinutes > 0 ? `Every ${rem.intervalMinutes}m` : 'Daily'}</span>
+                <span>
+                  {rem.intervalMinutes > 0
+                    ? `Every ${rem.intervalMinutes}m`
+                    : rem.repeatDays && rem.repeatDays.length && rem.repeatDays.length < 7
+                      ? <span className="font-bn">{rem.repeatDays.map((d) => WEEKDAYS.find((w) => w.d === d)?.l).join(' ')}</span>
+                      : rem.oneOffDate
+                        ? `Once · ${rem.oneOffDate}`
+                        : 'Daily'}
+                </span>
+                {rem.createdByAi && (
+                  <span className="inline-flex items-center gap-1 text-teal-600 dark:text-teal-300" aria-label="Created by the AI coach">
+                    <Sparkles className="w-3 h-3" /> AI
+                  </span>
+                )}
                 {rem.strict && (
                   <ShieldAlert
                     className="w-3.5 h-3.5 text-amber-500 inline"
@@ -413,6 +454,7 @@ export const RemindersPage: React.FC<RemindersPageProps> = ({
               <p className="text-2xl font-bold font-mono tabular-nums text-slate-800 dark:text-slate-100">
                 {formatHHMM12h(rem.time)}
               </p>
+              {rem.aiNote && <p className="text-[11px] text-teal-700 dark:text-teal-300">“{rem.aiNote}”</p>}
             </div>
 
             <div className="flex flex-col items-end gap-3 shrink-0">

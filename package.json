@@ -1,8 +1,8 @@
 {
   "name": "core",
   "private": true,
-  "version": "1.0.0",
-  "description": "Core \u2014 all-in-one discipline, habits, health and AI coach app (PWA + Android)",
+  "version": "2.0.0",
+  "description": "Core \u2014 the 24/7 AI discipline coach: multi-provider agent, medicines, scoped music, AI scripts, habits, workouts and sleep (PWA + Android)",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",

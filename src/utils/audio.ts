@@ -1,5 +1,6 @@
 import { aiRequest } from '../services/ai';
-import { TTSEngine, UserSettings, VoiceName } from '../types/core';
+import { duckMusic } from './music';
+import { ScriptSection, TTSEngine, UserSettings, VoiceName } from '../types/core';
 
 let sharedCtx: AudioContext | null = null;
 
@@ -414,8 +415,11 @@ export function startAmbientSound(type: AmbientSoundId, volume = 0.55) {
 }
 
 // =========================================================================
-// Lightweight On-Device Phone TTS Engine + Optional Hybrid / Gemini Cloud TTS
-// Runs with 0 MB app download & negligible RAM on low-end Android / iOS phones
+// v2 Voice engine — on-device TTS + cloud TTS through the AI router
+//   • local:   phone voices (male voices ranked first), chunked sentences so Android
+//              never stalls on long text, rate / pitch / volume settings, music ducking
+//   • cloud:   `/api/voice/speak` → routed to the best TTS profile (Gemini neural voice,
+//              Groq PlayAI, OpenAI…, with automatic rotation) and a local fallback offline
 // =========================================================================
 
 export interface LocalVoiceOption {
@@ -474,11 +478,15 @@ const KNOWN_FEMALE_PATTERNS = [
   'gbc-local',
 ];
 
+const DEFAULT_COACH_STYLE = 'Deep, calm, authoritative, grounded male Stoic mentor voice';
+
 let activeAudio: HTMLAudioElement | null = null;
 let localResumeTimer: number | null = null;
 let activeLocalUtterance: SpeechSynthesisUtterance | null = null;
 const ttsCache = new Map<string, string>();
 const MAX_TTS_CACHE = 48;
+/** Bumped on every stop so a cancelled chunk sequence never continues. */
+let speakSession = 0;
 
 function clearLocalResumeTimer() {
   if (localResumeTimer !== null) {
@@ -488,6 +496,7 @@ function clearLocalResumeTimer() {
 }
 
 export function stopActiveSpeech() {
+  speakSession++;
   if (activeAudio) {
     try {
       activeAudio.pause();
@@ -506,65 +515,93 @@ export function stopActiveSpeech() {
       // Ignore unsupported cancel
     }
   }
+  duckMusic(false);
+}
+
+/** Splits text into speakable chunks (sentence boundaries, ≤ ~190 chars) — Android WebViews stall on long utterances. */
+export function chunkSpeech(text: string, maxChars = 190): string[] {
+  const clean = text.replace(/[*_`#>]/g, '').replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  if (clean.length <= maxChars) return [clean];
+  const out: string[] = [];
+  let buffer = '';
+  const sentences = clean.split(/(?<=[.!?।])\s+/);
+  for (const sentence of sentences) {
+    const part = sentence.trim();
+    if (!part) continue;
+    if (part.length > maxChars) {
+      // Hard-split an over-long sentence at word boundaries.
+      const words = part.split(' ');
+      let piece = '';
+      for (const w of words) {
+        if ((piece + ' ' + w).trim().length > maxChars) {
+          if (piece) out.push(piece.trim());
+          piece = w;
+        } else piece = (piece ? piece + ' ' : '') + w;
+      }
+      if (piece) out.push(piece.trim());
+      continue;
+    }
+    if ((buffer + ' ' + part).trim().length <= maxChars) buffer = (buffer ? buffer + ' ' : '') + part;
+    else {
+      if (buffer) out.push(buffer.trim());
+      buffer = part;
+    }
+  }
+  if (buffer) out.push(buffer.trim());
+  return out;
 }
 
 function scoreLocalMaleVoice(v: SpeechSynthesisVoice): number {
   const n = `${v.name} ${v.voiceURI}`.toLowerCase();
   const lang = (v.lang || '').toLowerCase();
   let score = 0;
-
   // Prefer English local hardware / Google Speech Services voices
   if (lang.startsWith('en')) score += 40;
   if (v.localService) score += 32;
-
   if (KNOWN_MALE_PATTERNS.some((p) => n.includes(p))) score += 75;
   if (KNOWN_FEMALE_PATTERNS.some((p) => n.includes(p))) score -= 90;
-
   // Natural / neural packs over legacy robotic formant engines
-  if (n.includes('natural') || n.includes('neural') || n.includes('google') || n.includes('enhanced')) {
-    score += 24;
-  }
-  if (n.includes('espeak') || n.includes('pico')) {
-    score -= 55;
-  }
-
+  if (n.includes('natural') || n.includes('neural') || n.includes('google') || n.includes('enhanced')) score += 24;
+  if (n.includes('espeak') || n.includes('pico')) score -= 55;
   return score;
 }
 
 function formatVoiceFriendlyName(v: SpeechSynthesisVoice): string {
-  const clean = v.name
-    .replace(/^(Microsoft|Apple|Google)\s+/i, '')
-    .replace(/\s*\(Natural\)/i, '')
-    .trim();
+  const clean = v.name.replace(/^(Microsoft|Apple|Google)\s+/i, '').replace(/\s*\(Natural\)/i, '').trim();
   const tag = v.localService ? 'Offline' : 'System';
   return `${clean} (${v.lang} · ${tag})`;
 }
 
-export function getLocalMaleVoices(): LocalVoiceOption[] {
+function listVoices(): SpeechSynthesisVoice[] {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
   try {
-    const raw = window.speechSynthesis.getVoices() || [];
-    const options: LocalVoiceOption[] = raw
-      .filter((v) => (v.lang || '').toLowerCase().startsWith('en') || raw.length <= 6)
-      .map((v) => ({
-        voiceURI: v.voiceURI,
-        name: v.name,
-        lang: v.lang,
-        localService: Boolean(v.localService),
-        score: scoreLocalMaleVoice(v),
-        label: formatVoiceFriendlyName(v),
-      }))
-      .sort((a, b) => b.score - a.score);
-
-    // Filter out clearly female entries if at least 1 non-female candidate exists
-    const nonFemale = options.filter((o) => {
-      const hay = `${o.name} ${o.voiceURI}`.toLowerCase();
-      return !KNOWN_FEMALE_PATTERNS.some((p) => hay.includes(p));
-    });
-    return nonFemale.length > 0 ? nonFemale : options;
+    return window.speechSynthesis.getVoices() || [];
   } catch {
     return [];
   }
+}
+
+/** Male phone voices first (filters out clearly female entries when a male voice exists). */
+export function getLocalMaleVoices(): LocalVoiceOption[] {
+  const raw = listVoices();
+  if (!raw.length) return [];
+  const options: LocalVoiceOption[] = raw
+    .filter((v) => (v.lang || '').toLowerCase().startsWith('en') || raw.length <= 6)
+    .map((v) => ({ voiceURI: v.voiceURI, name: v.name, lang: v.lang, localService: Boolean(v.localService), score: scoreLocalMaleVoice(v), label: formatVoiceFriendlyName(v) }))
+    .sort((a, b) => b.score - a.score);
+  const nonFemale = options.filter((o) => {
+    const hay = `${o.name} ${o.voiceURI}`.toLowerCase();
+    return !KNOWN_FEMALE_PATTERNS.some((p) => hay.includes(p));
+  });
+  return nonFemale.length > 0 ? nonFemale : options;
+}
+
+/** Every phone voice (any language / gender), male + neural ranked on top. */
+export function getAllLocalVoices(): LocalVoiceOption[] {
+  return listVoices()
+    .map((v) => ({ voiceURI: v.voiceURI, name: v.name, lang: v.lang, localService: Boolean(v.localService), score: scoreLocalMaleVoice(v), label: formatVoiceFriendlyName(v) }))
+    .sort((a, b) => b.score - a.score);
 }
 
 export function onLocalVoicesChanged(cb: () => void): () => void {
@@ -578,16 +615,22 @@ export function onLocalVoicesChanged(cb: () => void): () => void {
   return () => {};
 }
 
-export function pickBestLocalMaleVoice(preferredURI?: string): SpeechSynthesisVoice | null {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
-  const raw = window.speechSynthesis.getVoices() || [];
-  if (raw.length === 0) return null;
+/** Asks the browser to load its voice list (Android loads them lazily). */
+export function primeLocalVoices(): void {
+  try {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) window.speechSynthesis.getVoices();
+  } catch {
+    // Ignore
+  }
+}
 
+export function pickBestLocalMaleVoice(preferredURI?: string): SpeechSynthesisVoice | null {
+  const raw = listVoices();
+  if (raw.length === 0) return null;
   if (preferredURI) {
     const exact = raw.find((v) => v.voiceURI === preferredURI || v.name === preferredURI);
     if (exact) return exact;
   }
-
   const ranked = [...raw].sort((a, b) => scoreLocalMaleVoice(b) - scoreLocalMaleVoice(a));
   return ranked[0] || null;
 }
@@ -596,98 +639,102 @@ export interface LocalSpeakOptions {
   voiceURI?: string;
   rate?: number;
   pitch?: number;
+  volume?: number;
+  chunk?: boolean;
   onStart?: () => void;
   onEnd?: () => void;
 }
 
-export function speakLocalMale(text: string, opts: LocalSpeakOptions = {}): Promise<void> {
+function speakChunk(text: string, opts: LocalSpeakOptions, session: number): Promise<void> {
   return new Promise((resolve) => {
-    const clean = text.replace(/[*_`#]/g, '').trim();
-    if (!clean || typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      opts.onEnd?.();
+    const clean = text.trim();
+    if (!clean || session !== speakSession || typeof window === 'undefined' || !('speechSynthesis' in window)) {
       resolve();
       return;
     }
-
-    stopActiveSpeech();
-
-    const speakNow = () => {
-      try {
-        const synth = window.speechSynthesis;
-        const utter = new SpeechSynthesisUtterance(clean);
-        activeLocalUtterance = utter;
-
-        const chosen = pickBestLocalMaleVoice(opts.voiceURI);
-        if (chosen) {
-          utter.voice = chosen;
-          utter.lang = chosen.lang || 'en-US';
-        } else {
-          utter.lang = 'en-US';
-        }
-
-        // Grounded masculine tone calibration even on generic Android/iOS system voices
-        utter.rate = Math.max(0.75, Math.min(1.25, opts.rate ?? 0.98));
-        utter.pitch = Math.max(0.72, Math.min(1.12, opts.pitch ?? 0.9));
-        utter.volume = 1;
-
-        let settled = false;
-        const finish = () => {
-          if (settled) return;
-          settled = true;
-          clearLocalResumeTimer();
-          if (activeLocalUtterance === utter) activeLocalUtterance = null;
-          opts.onEnd?.();
-          resolve();
-        };
-
-        utter.onstart = () => opts.onStart?.();
-        utter.onend = finish;
-        utter.onerror = finish;
-
-        // Android Chrome workaround: keep long phrases from silently stalling after 12s
-        clearLocalResumeTimer();
-        localResumeTimer = window.setInterval(() => {
-          try {
-            if (synth.paused) synth.resume();
-          } catch {
-            clearLocalResumeTimer();
-          }
-        }, 4500);
-
-        // Fallback safety timeout so promises never hang on buggy WebView drivers
-        const maxMs = Math.max(5000, clean.length * 115);
-        window.setTimeout(finish, maxMs);
-
-        synth.speak(utter);
-      } catch {
-        opts.onEnd?.();
-        resolve();
-      }
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearLocalResumeTimer();
+      resolve();
     };
-
-    // 25ms settle delay after cancel() fixes Android Chrome skipping utterances
-    window.setTimeout(speakNow, 25);
+    try {
+      const synth = window.speechSynthesis;
+      const utter = new SpeechSynthesisUtterance(clean);
+      activeLocalUtterance = utter;
+      const chosen = pickBestLocalMaleVoice(opts.voiceURI);
+      if (chosen) {
+        utter.voice = chosen;
+        utter.lang = chosen.lang || 'en-US';
+      } else {
+        utter.lang = 'en-US';
+      }
+      // Grounded masculine tone calibration even on generic Android/iOS system voices
+      utter.rate = Math.max(0.75, Math.min(1.35, opts.rate ?? 0.98));
+      utter.pitch = Math.max(0.72, Math.min(1.12, opts.pitch ?? 0.9));
+      utter.volume = Math.max(0, Math.min(1, opts.volume ?? 1));
+      utter.onstart = () => {
+        if (session !== speakSession) {
+          synth.cancel();
+          finish();
+          return;
+        }
+        opts.onStart?.();
+      };
+      utter.onend = finish;
+      utter.onerror = finish;
+      // Android Chrome workaround: keep long phrases from silently stalling after 12s
+      clearLocalResumeTimer();
+      localResumeTimer = window.setInterval(() => {
+        try {
+          if (synth.paused) synth.resume();
+        } catch {
+          clearLocalResumeTimer();
+        }
+      }, 4500);
+      // Fallback safety timeout so promises never hang on buggy WebView drivers
+      const maxMs = Math.max(5000, clean.length * 115);
+      window.setTimeout(finish, maxMs);
+      synth.speak(utter);
+    } catch {
+      finish();
+    }
   });
 }
 
-async function fetchGeminiAudioDataUrl(
-  text: string,
-  voice: VoiceName = 'Charon',
-  style = 'Deep, calm, authoritative, grounded male Stoic mentor voice'
-): Promise<string> {
+/** Speaks with the phone voice; long texts are read sentence-chunk by sentence-chunk (no stalls). */
+export async function speakLocalMale(text: string, opts: LocalSpeakOptions = {}): Promise<void> {
+  const clean = text.replace(/[*_`#>]/g, '').trim();
+  if (!clean || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    opts.onEnd?.();
+    return;
+  }
+  stopActiveSpeech();
+  const session = speakSession;
+  const chunks = opts.chunk === false ? [clean] : chunkSpeech(clean);
+  let started = false;
+  for (const [i, chunk] of chunks.entries()) {
+    if (session !== speakSession) break;
+    await new Promise<void>((resolve) => {
+      // 25ms settle delay after cancel() fixes Android Chrome skipping utterances
+      window.setTimeout(resolve, i === 0 ? 25 : 60);
+    });
+    if (session !== speakSession) break;
+    await speakChunk(chunk, { ...opts, onStart: started ? undefined : opts.onStart }, session);
+    started = true;
+  }
+  clearLocalResumeTimer();
+  if (activeLocalUtterance && session === speakSession) activeLocalUtterance = null;
+  if (session === speakSession) opts.onEnd?.();
+}
+
+async function fetchCloudAudioDataUrl(text: string, voice: VoiceName = 'Charon', style = DEFAULT_COACH_STYLE): Promise<string> {
   const key = `${voice}::${style}::${text}`;
   const cached = ttsCache.get(key);
   if (cached) return cached;
-
-  const res = await aiRequest<{ audioBase64: string; mimeType?: string }>('/api/voice/speak', {
-    text,
-    voice,
-    style,
-  });
-
-  const data = res;
-  const dataUrl = `data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`;
-
+  const res = await aiRequest<{ audioBase64: string; mimeType?: string }>('/api/voice/speak', { text, voice, style });
+  const dataUrl = `data:${res.mimeType || 'audio/wav'};base64,${res.audioBase64}`;
   if (ttsCache.size >= MAX_TTS_CACHE) {
     const firstKey = ttsCache.keys().next().value;
     if (firstKey) ttsCache.delete(firstKey);
@@ -696,7 +743,7 @@ async function fetchGeminiAudioDataUrl(
   return dataUrl;
 }
 
-// Pre-warm Gemini TTS clips ONLY when using cloud TTS so low-end phones save battery & RAM in Local mode
+// Pre-warm cloud TTS clips ONLY when a cloud engine is selected so local mode stays 0-request
 export async function preloadGeminiSpeech(
   phrases: string[],
   voice: VoiceName = 'Charon',
@@ -704,20 +751,19 @@ export async function preloadGeminiSpeech(
   engine: TTSEngine = 'local'
 ): Promise<void> {
   if (engine === 'local') return;
-  await Promise.all(
-    phrases.map((phrase) =>
-      fetchGeminiAudioDataUrl(phrase, voice, style).catch(() => null)
-    )
-  );
+  for (const phrase of phrases) {
+    try {
+      await fetchCloudAudioDataUrl(phrase, voice, style);
+    } catch {
+      return; // no provider / quota — stop pre-warming silently
+    }
+  }
 }
 
-export async function speakWithGemini(
-  text: string,
-  voice: VoiceName = 'Charon',
-  style = 'Deep, calm, authoritative, grounded male Stoic mentor voice'
-): Promise<HTMLAudioElement> {
+/** Plays cloud TTS (any provider with TTS) through the router; `session` lets callers stay cancellable. */
+export async function speakWithCloud(text: string, voice: VoiceName = 'Charon', style = DEFAULT_COACH_STYLE): Promise<HTMLAudioElement> {
   stopActiveSpeech();
-  const dataUrl = await fetchGeminiAudioDataUrl(text, voice, style);
+  const dataUrl = await fetchCloudAudioDataUrl(text, voice, style);
   const audio = new Audio(dataUrl);
   activeAudio = audio;
   audio.onended = () => {
@@ -727,6 +773,9 @@ export async function speakWithGemini(
   return audio;
 }
 
+/** @deprecated v1 name — kept for the Gym / Live coach imports. Routes through any TTS provider now. */
+export const speakWithGemini = speakWithCloud;
+
 export interface UnifiedSpeakOptions {
   isCue?: boolean;
   onStart?: () => void;
@@ -734,15 +783,16 @@ export interface UnifiedSpeakOptions {
 }
 
 /**
- * Unified lightweight coach voice router:
- * - 'local' (default): 100% on-device male TTS (instant, offline, ~0 MB RAM — ideal for budget phones)
- * - 'hybrid': Local phone male voice for fast workout/breathing cues, Gemini Cloud Male for AI Coach
- * - 'gemini': Gemini Cloud Male TTS with seamless local male fallback when offline
+ * Unified coach voice router:
+ * - 'local' (default): 100% on-device TTS (instant, offline, ~0 MB — ideal for budget phones)
+ * - 'hybrid': Local voice for fast workout/breathing cues, cloud voice for coaching
+ * - 'gemini': Cloud voice with a seamless local fallback when offline / no provider
+ * Music ducks while the coach speaks (Settings → coachDucksMusic).
  */
 export async function speakCoachSpeech(
   text: string,
   settings: Partial<UserSettings>,
-  style = 'Deep, calm, authoritative, grounded male Stoic mentor voice',
+  style = DEFAULT_COACH_STYLE,
   opts: UnifiedSpeakOptions = {}
 ): Promise<void> {
   const clean = text.trim();
@@ -750,6 +800,11 @@ export async function speakCoachSpeech(
     opts.onEnd?.();
     return;
   }
+  if (settings.coachDucksMusic !== false) duckMusic(true);
+  const restore = () => {
+    duckMusic(false);
+    opts.onEnd?.();
+  };
 
   const engine: TTSEngine = settings.ttsEngine || 'local';
   const useLocalOnly =
@@ -762,8 +817,10 @@ export async function speakCoachSpeech(
       voiceURI: settings.localVoiceURI,
       rate: settings.localVoiceRate ?? 0.98,
       pitch: settings.localVoicePitch ?? 0.9,
+      volume: settings.localVoiceVolume ?? 1,
+      chunk: settings.localVoiceChunking !== false,
       onStart: opts.onStart,
-      onEnd: opts.onEnd,
+      onEnd: restore,
     });
 
   if (useLocalOnly) {
@@ -773,10 +830,10 @@ export async function speakCoachSpeech(
 
   try {
     opts.onStart?.();
-    const audio = await speakWithGemini(clean, settings.voiceName || 'Charon', style);
+    const audio = await speakWithCloud(clean, settings.voiceName || 'Charon', style);
     await new Promise<void>((resolve) => {
       const done = () => {
-        opts.onEnd?.();
+        restore();
         resolve();
       };
       audio.onended = () => {
@@ -788,6 +845,34 @@ export async function speakCoachSpeech(
   } catch {
     await localFallback();
   }
+}
+
+// ---- v2 Script narration (Script Library, play_script tool, bedtime wind-down) ----
+
+export interface ScriptPlayback {
+  stop: () => void;
+  done: Promise<void>;
+}
+
+/** Reads sections aloud one by one with pauses; calls `onSection` before each so the UI can highlight it. */
+export function narrateScript(
+  sections: ScriptSection[],
+  settings: Partial<UserSettings>,
+  opts: { voiceStyle?: string; onSection?: (index: number, label: string) => void; maxSeconds?: number } = {}
+): ScriptPlayback {
+  let cancelled = false;
+  const done = (async () => {
+    const startedAt = Date.now();
+    for (const [i, section] of sections.entries()) {
+      if (cancelled) break;
+      if (opts.maxSeconds && Date.now() - startedAt > opts.maxSeconds * 1000) break;
+      opts.onSection?.(i, section.label || '');
+      await speakCoachSpeech(section.text, settings, opts.voiceStyle || DEFAULT_COACH_STYLE, { isCue: false });
+      if (cancelled) break;
+      await new Promise<void>((r) => window.setTimeout(r, Math.max(0.5, section.pauseAfterSec ?? 1.5) * 1000));
+    }
+  })();
+  return { stop: () => { cancelled = true; stopActiveSpeech(); }, done };
 }
 
 // =========================================================================

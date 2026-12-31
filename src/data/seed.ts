@@ -1036,5 +1036,13 @@ export function createEmptyData(existingName = 'Friend'): CoreData {
       },
     ],
     workoutLogs: [],
+    // ---- v2 ----
+    medicines: [],
+    medicationLogs: {},
+    musicTracks: [],
+    scripts: [],
+    activitySamples: [],
+    aiLines: { days: {} },
+    appUsage: {},
   };
 }

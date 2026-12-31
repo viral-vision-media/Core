@@ -58,6 +58,8 @@ import {
   toDateKey,
 } from '../utils/date';
 import { aiRequest } from '../services/ai';
+import { useNow } from '../hooks/useAgentExecutor';
+import { HomeV2Widgets } from '../components/HomeV2Widgets';
 import { ROOM_CARE_FIELDS } from '../utils/discipline';
 
 interface NewsItem {
@@ -71,8 +73,10 @@ const NEWS_TTL_MS = 60 * 60 * 1000;
 interface TodayViewProps {
   data: CoreData;
   selectedDate: string;
-  /** App's shared 1-second clock — avoids a second per-second re-render of this large tree. */
-  now: Date;
+  /** Optional external clock. v2: Home keeps its own clocks so the app shell no longer re-renders every second. */
+  now?: Date;
+  /** v2: open the "What are you doing right now?" check-in card. */
+  onOpenCheckIn?: (prompt?: string) => void;
   battery: BatteryState;
   weather: WeatherState;
   speakingStoic: boolean;
@@ -95,12 +99,13 @@ interface TodayViewProps {
   onToggleCare?: (dateKey: string, field: keyof DailyChecklist) => void;
   onSetBedStatus?: (inBedNow: boolean) => void;
   onOpenBedEscape?: () => void;
+  /** v2: log a medicine dose straight from the Home widget. */
+  onLogDose?: (dateKey: string, medicineId: string, time: string, status: 'taken' | 'skipped') => void;
 }
 
 export const TodayView: React.FC<TodayViewProps> = ({
   data,
   selectedDate,
-  now,
   battery,
   weather,
   speakingStoic,
@@ -123,7 +128,13 @@ export const TodayView: React.FC<TodayViewProps> = ({
   onToggleCare,
   onSetBedStatus,
   onOpenBedEscape,
+  now: nowProp,
+  onOpenCheckIn,
 }) => {
+  // v2 perf: this large tree only re-renders every 15 s; the hero clock ticks on its own.
+  const liveNow = useNow(1000);
+  const slowNow = useNow(15000);
+  const now = nowProp ?? slowNow;
   const [quickTask, setQuickTask] = useState('');
   const [quickIdea, setQuickIdea] = useState('');
   const [ideaSaved, setIdeaSaved] = useState(false);
@@ -184,7 +195,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
     return { missedHabits, missedTasks, yWater, waterShort };
   }, [data.dailyLogs, data.habitLogs, data.habits, data.settings.waterGoalMl, data.tasks, yesterdayKey]);
 
-  const clock = splitTime12h(now);
+  const clock = splitTime12h(liveNow);
   const inSleep = isWithinSleepWindow(now, data.settings.bedTime, data.settings.wakeTime);
   const minsToBed = minutesUntilHHMM(now, data.settings.bedTime);
   const minsToWake = minutesUntilHHMM(now, data.settings.wakeTime);
@@ -526,7 +537,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
                         : 'text-slate-300 hover:bg-white/10'
                     }`}
                   >
-                    {isToday ? 'Today' : formatWeekdayShort(key)}
+                    <span className="font-bn">{formatWeekdayShort(key)}</span>
                   </button>
                 );
               })}
@@ -659,6 +670,9 @@ export const TodayView: React.FC<TodayViewProps> = ({
           </button>
         </div>
       </section>
+
+      {/* v2: Now timeline · Coach radar · Time ledger · Medicines */}
+      <HomeV2Widgets data={data} onNavigate={onNavigate} onOpenCheckIn={(prompt) => onOpenCheckIn?.(prompt)} onSpeakLine={(line) => void onSpeakBriefing(line)} />
 
       {/* Creative Life-Change Widgets: Bed-Loop Breaker, Quit Clocks, Garlic/Ginger Boosters, Hygiene, Push-Ups, 6L Cap */}
       <LifeWidgets

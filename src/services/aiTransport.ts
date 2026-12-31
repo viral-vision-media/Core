@@ -1,0 +1,814 @@
+/**
+ * v2 AI transports + path handlers — loaded on the first AI call (not at app start) so the
+ * Home screen paints without ~45 KB of code most sessions never use. Imports from ai.ts
+ * are avoided (ai.ts dynamic-imports this module), so nothing here may import './ai'.
+ */
+/** @google/genai is ~250 KB — load it on demand so the app boots instantly on low-end phones. */
+type GenAIModule = typeof import('@google/genai');
+type GeminiClient = InstanceType<GenAIModule['GoogleGenAI']>;
+let genaiPromise: Promise<GenAIModule> | null = null;
+function loadGenai(): Promise<GenAIModule> {
+  if (!genaiPromise) genaiPromise = import('@google/genai');
+  return genaiPromise;
+}
+import type { AiCapability, AiProfile } from '../types/core';
+import { buildAgentSystemPrompt } from './agentPrompt';
+import { parseActions, stripActions } from './agentTools';
+import { AI_MODELS, isAllowedVoice } from './aiModels';
+import type { TokenCount } from './aiProfiles';
+
+import { AiError, fetchWithTimeout, isOffline, type Json } from './aiCore';
+
+const DEFAULT_TIMEOUT_MS = 45000;
+
+function base64ToArrayBuffer(base64: string): ArrayBuffer {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes.buffer;
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function toIsoDateKey(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** Reads token counts from any provider's response shape (OpenAI usage / Gemini usage). */
+function readTokens(raw: unknown): TokenCount {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  const u = ((r.usage ?? r.usageMetadata ?? r.usage_metadata ?? {}) as Record<string, unknown>) || {};
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  const input =
+    num(u.input_tokens) ||
+    num(u.prompt_tokens) ||
+    num(u.promptTokenCount) ||
+    num(u.total_input_tokens) ||
+    num(u.initial_input_tokens);
+  const output = num(u.output_tokens) || num(u.completion_tokens) || num(u.candidatesTokenCount) || num(u.total_output_tokens);
+  if (input || output) return { input, output };
+  const total = num(u.total_tokens) || num(u.totalTokenCount);
+  return { input: total, output: 0 };
+}
+
+
+function extractJson<T>(raw: string, open: '{' | '[' = '{', close: '}' | ']' = '}'): T | null {
+  const start = raw.indexOf(open);
+  const end = raw.lastIndexOf(close);
+  if (start === -1 || end === -1 || end < start) return null;
+  try {
+    return JSON.parse(raw.slice(start, end + 1)) as T;
+  } catch {
+    try {
+      // Tolerate trailing commas.
+      return JSON.parse(raw.slice(start, end + 1).replace(/,\s*([\]}])/g, '$1')) as T;
+    } catch {
+      return null;
+    }
+  }
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer = 0;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = window.setTimeout(() => reject(new AiError(`${label} took too long. Please try again.`, 'timeout', 504)), timeoutMs);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+
+
+// ---------------------------------------------------------------------------
+// Provider transports
+// ---------------------------------------------------------------------------
+
+interface ChatInput {
+  system: string;
+  /** User text or already-built content parts (vision). */
+  input: string | Array<Record<string, unknown>>;
+  maxTokens: number;
+  /** Ask for JSON (sends response_format where the provider supports it). */
+  json?: boolean;
+  /** Enables Google Search grounding (Gemini only). */
+  search?: boolean;
+}
+
+interface ChatOutput {
+  text: string;
+  tokens: TokenCount;
+}
+
+interface ImagePart {
+  data: string;
+  mimeType: string;
+}
+
+/** Model error → AiError for the Gemini SDK. */
+function formatGeminiError(err: unknown, profileLabel: string): AiError {
+  const e = err as { status?: number; message?: string; code?: string };
+  const msg = String(e?.message || '');
+  const status = Number(e?.status) || 0;
+  if (msg.includes('API_KEY_INVALID') || msg.includes('API key not valid') || msg.includes('API_KEY_EXPIRED') || status === 401) {
+    return new AiError(`${profileLabel}: that API key is not valid or expired. Check it in Settings → AI Providers.`, 'bad-key', 401);
+  }
+  if (msg.includes('PERMISSION_DENIED') || status === 403) {
+    return new AiError(`${profileLabel}: refused the request (key may lack access to this model).`, 'bad-key', 403);
+  }
+  if (msg.includes('RESOURCE_EXHAUSTED') || status === 429) {
+    return new AiError(`${profileLabel}: daily quota or rate limit reached — rotating to the next provider.`, 'rate-limit', 429);
+  }
+  if (msg.includes('quota') || status === 402) {
+    return new AiError(`${profileLabel}: quota exhausted.`, 'quota', 402);
+  }
+  if (msg.includes('not found') || msg.includes('NOT_FOUND') || status === 404) {
+    return new AiError(`${profileLabel}: model "${(e as { model?: string })?.model || ''}" not found — check the model id in Settings.`.replace(/"" /, '" '), 'model', 404);
+  }
+  if (isOffline()) return new AiError('You are offline. AI features need a connection.', 'offline');
+  if (status === 0 || /fetch|network|websocket|ECONN|failed/i.test(msg)) {
+    return new AiError(`Could not reach ${profileLabel}. Check your internet connection.`, 'network');
+  }
+  return new AiError(`${profileLabel}: ${msg || 'unexpected error'}`, 'server', status || 500);
+}
+
+/** Model error → AiError for OpenAI-compatible endpoints. */
+function formatOpenAiError(status: number, message: string, profileLabel: string): AiError {
+  const msg = message || '';
+  const lower = msg.toLowerCase();
+  if (status === 401 || status === 403 || /invalid.*key|incorrect api key|unauthorized|authentication/i.test(lower)) {
+    return new AiError(`${profileLabel}: that API key was rejected. Check it in Settings → AI Providers.`, 'bad-key', status);
+  }
+  if (status === 429 || /rate limit|too many requests|quota|exhausted|concurrency/i.test(lower)) {
+    return new AiError(`${profileLabel}: rate limit / quota reached — rotating to the next provider.`, 'rate-limit', 429);
+  }
+  if (status === 402) return new AiError(`${profileLabel}: billing / quota exhausted.`, 'quota', 402);
+  if (status === 404 || /model.*not.*found|does not exist|decommissioned/i.test(lower)) {
+    return new AiError(`${profileLabel}: model not found — check the model id in Settings → AI Providers.`, 'model', 404);
+  }
+  if (status >= 500) return new AiError(`${profileLabel}: server error (${status}).`, 'server', status);
+  return new AiError(`${profileLabel}: ${msg || `request failed (${status})`}`, 'server', status);
+}
+
+const geminiClients = new Map<string, GeminiClient>();
+
+async function geminiClient(apiKey: string, apiVersion?: string): Promise<GeminiClient> {
+  const cacheKey = `${apiKey}|${apiVersion || 'default'}`;
+  const hit = geminiClients.get(cacheKey);
+  if (hit) return hit;
+  const { GoogleGenAI } = await loadGenai();
+  const client = new GoogleGenAI({
+    apiKey,
+    ...(apiVersion ? { apiVersion } : {}),
+    httpOptions: { headers: { 'User-Agent': 'core-app' } },
+  });
+  if (geminiClients.size > 8) geminiClients.clear();
+  geminiClients.set(cacheKey, client);
+  return client;
+}
+
+async function geminiChat(profile: AiProfile, chat: ChatInput): Promise<ChatOutput> {
+  const ai = await geminiClient(profile.apiKey);
+  try {
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model: profile.model,
+        input: chat.input as never,
+        system_instruction: chat.system,
+        ...(chat.search ? { tools: [{ type: 'google_search' as const }] } : {}),
+        generation_config: { thinking_level: 'low', max_output_tokens: chat.maxTokens },
+        store: false,
+      } as never),
+      DEFAULT_TIMEOUT_MS,
+      'The AI coach'
+    );
+    return { text: interaction.output_text?.trim() || '', tokens: readTokens(interaction) };
+  } catch (err) {
+    if (err instanceof AiError) throw err;
+    throw formatGeminiError(err, profile.label);
+  }
+}
+
+async function openAiPost(profile: AiProfile, path: string, body: unknown, timeoutMs: number): Promise<Response> {
+  const url = `${profile.baseUrl}${path}`;
+  try {
+    const res = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${profile.apiKey}` },
+        body: JSON.stringify(body),
+      },
+      timeoutMs
+    );
+    if (!res.ok) {
+      let message = '';
+      try {
+        const j = (await res.json()) as { error?: { message?: string } | string };
+        message = typeof j.error === 'string' ? j.error : j.error?.message || '';
+      } catch {
+        // Non-JSON error body
+      }
+      throw formatOpenAiError(res.status, message, profile.label);
+    }
+    return res;
+  } catch (err) {
+    if (err instanceof AiError) throw err;
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new AiError(`${profile.label} took too long to answer.`, 'timeout', 504);
+    }
+    if (isOffline()) throw new AiError('You are offline. AI features need a connection.', 'offline');
+    // fetch() throws a TypeError for network failures AND blocked CORS preflights.
+    throw new AiError(`Could not reach ${profile.label} (network or CORS blocked endpoint).`, 'cors');
+  }
+}
+
+function withImage(input: Array<Record<string, unknown>>, image: ImagePart): Array<Record<string, unknown>> {
+  return [
+    { type: 'image_url', image_url: { url: `data:${image.mimeType};base64,${image.data}` } },
+    ...input,
+  ];
+}
+
+async function openAiChat(profile: AiProfile, chat: ChatInput, image?: ImagePart): Promise<ChatOutput> {
+  const content = image && Array.isArray(chat.input) ? withImage(chat.input, image) : chat.input;
+  const res = await openAiPost(
+    profile,
+    '/chat/completions',
+    {
+      model: image && profile.visionModel ? profile.visionModel : profile.model,
+      messages: [
+        { role: 'system', content: chat.system },
+        { role: 'user', content },
+      ],
+      max_tokens: chat.maxTokens,
+      temperature: 0.8,
+    },
+    DEFAULT_TIMEOUT_MS
+  );
+  const data = (await res.json()) as { choices?: Array<{ message?: { content?: unknown } }>; usage?: unknown };
+  const raw = data.choices?.[0]?.message?.content;
+  const text = typeof raw === 'string' ? raw : Array.isArray(raw) ? raw.map((p) => String((p as { text?: string })?.text || '')).join('') : '';
+  return { text: text.trim(), tokens: readTokens(data) };
+}
+
+async function openAiTts(profile: AiProfile, text: string): Promise<{ audioBase64: string; mimeType: string }> {
+  const model = profile.ttsModel;
+  if (!model) throw new AiError(`${profile.label} has no TTS model set.`, 'unsupported', 400);
+  const res = await openAiPost(
+    profile,
+    '/audio/speech',
+    { model, input: text, voice: profile.ttsVoice || 'onyx', response_format: 'wav', speed: 1.0 },
+    DEFAULT_TIMEOUT_MS
+  );
+  const buffer = await res.arrayBuffer();
+  if (!buffer.byteLength) throw new AiError(`${profile.label}: voice model returned no audio.`, 'parse', 502);
+  return { audioBase64: arrayBufferToBase64(buffer), mimeType: 'audio/wav' };
+}
+
+async function openAiStt(profile: AiProfile, audioBase64: string, mimeType: string): Promise<string> {
+  const model = profile.sttModel;
+  if (!model) throw new AiError(`${profile.label} has no speech-to-text model set.`, 'unsupported', 400);
+  const cleanMime = mimeType.split(';')[0] || 'audio/webm';
+  const bytes = new Uint8Array(base64ToArrayBuffer(audioBase64));
+  const form = new FormData();
+  form.append('file', new Blob([bytes as BlobPart], { type: cleanMime }), `voice.${cleanMime.includes('mp4') ? 'm4a' : cleanMime.includes('wav') ? 'wav' : 'webm'}`);
+  form.append('model', model);
+  form.append('language', 'en');
+  let res: Response;
+  try {
+    res = await fetchWithTimeout(`${profile.baseUrl}/audio/transcriptions`, { method: 'POST', headers: { Authorization: `Bearer ${profile.apiKey}` }, body: form }, DEFAULT_TIMEOUT_MS);
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw new AiError(`${profile.label} took too long.`, 'timeout', 504);
+    if (isOffline()) throw new AiError('You are offline.', 'offline');
+    throw new AiError(`Could not reach ${profile.label} (network or CORS blocked endpoint).`, 'cors');
+  }
+  if (!res.ok) {
+    let message = '';
+    try {
+      const j = (await res.json()) as { error?: { message?: string } | string };
+      message = typeof j.error === 'string' ? j.error : j.error?.message || '';
+    } catch {
+      // Ignore
+    }
+    throw formatOpenAiError(res.status, message, profile.label);
+  }
+  const data = (await res.json()) as { text?: string };
+  return String(data.text || '').trim();
+}
+
+async function geminiTts(profile: AiProfile, text: string, voice: string, style: string): Promise<{ audioBase64: string; mimeType: string }> {
+  const model = profile.ttsModel || AI_MODELS.tts;
+  const ai = await geminiClient(profile.apiKey, 'v1beta');
+  try {
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model,
+        input: [{ type: 'text' as const, text, annotations: [{ type: 'speech_metadata' as const, style }] }],
+        response_format: { type: 'audio' as const },
+        generation_config: { speech_config: [{ language: 'en-US', voice: isAllowedVoice(voice) ? voice : 'Charon' }] },
+        store: false,
+      } as never),
+      DEFAULT_TIMEOUT_MS,
+      'Voice generation'
+    );
+    const audio = (interaction as unknown as { output_audio?: { data?: string; mime_type?: string } }).output_audio;
+    if (!audio?.data) throw new AiError(`${profile.label}: voice model returned no audio.`, 'parse', 502);
+    return { audioBase64: audio.data, mimeType: audio.mime_type || 'audio/wav' };
+  } catch (err) {
+    if (err instanceof AiError) throw err;
+    throw formatGeminiError(err, profile.label);
+  }
+}
+
+async function geminiStt(profile: AiProfile, audioBase64: string, mimeType: string): Promise<string> {
+  const model = profile.sttModel || AI_MODELS.transcribe;
+  const ai = await geminiClient(profile.apiKey, 'v1beta');
+  try {
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model,
+        input: [
+          { type: 'audio' as const, data: audioBase64, mime_type: mimeType.split(';')[0] || 'audio/webm' },
+          { type: 'text' as const, text: 'Transcribe this spoken audio accurately into plain English text only.' },
+        ],
+        store: false,
+      } as never),
+      DEFAULT_TIMEOUT_MS,
+      'Transcription'
+    );
+    return interaction.output_text?.trim() || '';
+  } catch (err) {
+    if (err instanceof AiError) throw err;
+    throw formatGeminiError(err, profile.label);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Generic chat helpers (provider-agnostic)
+// ---------------------------------------------------------------------------
+
+async function chatAny(
+  profile: AiProfile,
+  chat: ChatInput,
+  image?: ImagePart,
+  timeoutMs = DEFAULT_TIMEOUT_MS
+): Promise<ChatOutput> {
+  if (profile.provider === 'gemini') {
+    // Gemini's default timeout is applied inside geminiChat; keep the public timeout for parity.
+    void timeoutMs;
+    return geminiChat(profile, chat);
+  }
+  return openAiChat(profile, chat, image);
+}
+
+async function generateText(
+  profile: AiProfile,
+  prompt: string,
+  systemInstruction: string,
+  fallback: string,
+  maxTokens = 120
+): Promise<string> {
+  try {
+    const out = await chatAny(profile, { system: systemInstruction, input: prompt, maxTokens }, undefined, 25000);
+    return out.text || fallback;
+  } catch (err) {
+    if (err instanceof AiError && (err.code === 'offline' || err.code === 'no-key')) throw err;
+    return fallback;
+  }
+}
+
+/** Prompt asking for strict JSON, then parse with fallbacks. */
+async function generateJson<T extends Json>(
+  profile: AiProfile,
+  prompt: string,
+  systemInstruction: string,
+  maxTokens: number,
+  image?: ImagePart
+): Promise<T | null> {
+  const out = await chatAny(profile, { system: systemInstruction, input: prompt, maxTokens, json: true }, image);
+  const raw = (out.text || '').trim();
+  if (!raw) return null;
+  try {
+    const direct = JSON.parse(raw) as unknown;
+    if (direct && typeof direct === 'object') return direct as T;
+  } catch {
+    // fall through to extraction
+  }
+  return extractJson<T>(raw);
+}
+
+const DEFAULT_COACH_STYLE = 'Deep, calm, authoritative, grounded male Stoic mentor voice';
+
+function textOf(v: unknown, max = 800): string {
+  return String(v ?? '').trim().slice(0, max);
+}
+
+function num(v: unknown, fallback = 0): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+// ---------------------------------------------------------------------------
+// Path handlers (direct mode, provider-agnostic)
+// ---------------------------------------------------------------------------
+
+interface HistoryMessage {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+interface ConvSettings { name?: string; talkativeCoach?: boolean; placeMode?: string }
+
+function buildAgentConversation(body: Json, smart: boolean, settings: Partial<ConvSettings>): { system: string; input: string } {
+  const message = String(body.message || '').trim();
+  if (!message) throw new AiError('Message is required.', 'server', 400);
+  const talkative = body.talkative !== false;
+  const historyLimit = smart ? 6 : 10;
+  const charLimit = smart ? 400 : 900;
+  const history: HistoryMessage[] = Array.isArray(body.history) ? (body.history as HistoryMessage[]).slice(-historyLimit) : [];
+  const system = buildAgentSystemPrompt({
+    name: String(body.name || settings.name || 'friend'),
+    talkative,
+    compact: smart,
+    timeText: String(body.timeText || ''),
+    weatherLine: String(body.weather || ''),
+    place: body.place !== undefined ? String(body.place) : settings.placeMode,
+    snapshot: String(body.contextSummary || ''),
+  });
+  const transcript = history
+    .filter((h) => h && h.text)
+    .map((h) => `${h.role === 'user' ? 'User' : 'Coach'}: ${h.text.slice(0, charLimit)}`)
+    .join('\n');
+  const input = transcript ? `Conversation so far:\n${transcript}\n\nUser: ${message}` : message;
+  return { system, input };
+}
+
+export async function handleDirect(path: string, body: Json, profile: AiProfile, smart: boolean, settings: Partial<ConvSettings>): Promise<unknown> {
+  switch (path) {
+    case '/api/agent': {
+      const { system, input } = buildAgentConversation(body, smart, settings);
+      const talkative = body.talkative !== false;
+      const maxTokens = smart ? (talkative ? 450 : 280) : talkative ? 700 : 420;
+      const out = await chatAny(profile, { system, input, maxTokens }, undefined, 60000);
+      const actions = parseActions(out.text);
+      const reply = stripActions(out.text) || (actions.length ? 'Done — updated right inside Core.' : "Locked in and ready. Tell me what you want to conquer next.");
+      return { reply, actions, provider: profile.label, tokens: out.tokens };
+    }
+    case '/api/voice/speak': {
+      const text = String(body.text || '').trim().slice(0, 800);
+      if (!text) throw new AiError('Text is required for speech.', 'server', 400);
+      if (profile.provider === 'gemini') {
+        const res = await geminiTts(profile, text, String(body.voice), String(body.style || DEFAULT_COACH_STYLE));
+        return { audioBase64: res.audioBase64, mimeType: res.mimeType, provider: profile.label };
+      }
+      // OpenAI-compatible voices do not take a style; strip punctuation that causes long pauses.
+      const res = await openAiTts(profile, text.replace(/\*/g, ''));
+      return { audioBase64: res.audioBase64, mimeType: res.mimeType, provider: profile.label };
+    }
+    case '/api/voice/transcribe': {
+      const audioBase64 = String(body.audioBase64 || '').trim();
+      if (!audioBase64) throw new AiError('Audio data is required.', 'server', 400);
+      const mimeType = String(body.mimeType || 'audio/webm').split(';')[0];
+      const text = profile.provider === 'gemini' ? await geminiStt(profile, audioBase64, mimeType) : await openAiStt(profile, audioBase64, mimeType);
+      return { text, provider: profile.label };
+    }
+    case '/api/voice/stoic': {
+      const occasion = String(body.occasion || 'daily').trim();
+      const timeText = String(body.timeText || '').trim();
+      const name = String(body.name || 'friend').trim();
+      const battery = body.battery !== undefined && body.battery !== null ? Number(body.battery) : null;
+      const summary = String(body.summary || '').trim();
+      const prompt = [
+        `Generate a grounded, human spoken discipline check-in for ${name}.`,
+        timeText ? `Current local time: ${timeText}.` : '',
+        occasion ? `Moment / trigger: ${occasion}.` : '',
+        battery !== null && !Number.isNaN(battery) ? `Device battery: ${battery}%.` : '',
+        summary ? `Today's snapshot: ${summary}.` : '',
+        'Rules: 1 to 3 crisp, natural human sentences (max 55 words). No markdown, no hashtags, no emojis, no robotic clichés. Sound like a respected male mentor. Output only the spoken line.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      const text = await generateText(
+        profile,
+        prompt,
+        'You are Core, a calm Stoic personal discipline mentor speaking directly to your user. Sound like a respected human coach — concise, steady, sharp, and encouraging.',
+        `It is ${timeText || 'time to reset'}. Breathe deep, drink water, and command the next hour with calm focus.`
+      );
+      return { text, provider: profile.label };
+    }
+    case '/api/coach/dynamic-reminder': {
+      const name = String(body.name || 'Buddy').trim();
+      const title = String(body.title || 'Discipline check-in').trim();
+      const category = String(body.category || 'General').trim();
+      const timeText = String(body.timeText || '').trim();
+      const weatherSummary = String(body.weatherSummary || '').trim();
+      const snapshot = String(body.snapshot || '').trim();
+      const seedHint = Math.floor(Math.random() * 10000);
+      const prompt = [
+        `Generate a brand-new, non-repetitive spoken reminder line for ${name} (variation #${seedHint}).`,
+        `Reminder category: ${category}. Task: "${title}".`,
+        timeText ? `Exact local time right now: ${timeText}.` : '',
+        weatherSummary ? `Current weather: ${weatherSummary}.` : '',
+        snapshot ? `Live progress & 10-day context:\n${snapshot}` : '',
+        'Rules: 1 to 2 natural, grounded, energetic male coach sentences meant to be read aloud cleanly (max 45 words). Mention time or weather/progress naturally if relevant. Never sound canned. Plain text only — zero markdown or emojis.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      const text = await generateText(
+        profile,
+        prompt,
+        'You are Core Coach — a real male discipline mentor speaking aloud to your athlete right on schedule. Keep every reminder fresh, observant, urgent, and encouraging.',
+        `It is ${timeText || 'go time'}, ${name}. ${title} — move right now and keep your standard.`
+      );
+      return { text, provider: profile.label };
+    }
+    case '/api/voice/workout-line': {
+      const name = String(body.name || 'Buddy').trim();
+      const exercise = String(body.exercise || 'Push-Ups').trim();
+      const discipline = String(body.discipline || 'Calisthenics').trim();
+      const event = String(body.event || 'midpoint').trim();
+      const setNum = Number(body.setNum || 1);
+      const totalSets = Number(body.totalSets || 3);
+      const current = Number(body.current || 0);
+      const target = Number(body.target || 15);
+      const unit = String(body.unit || 'reps');
+      const prompt = [
+        `Athlete: ${name}. Discipline: ${discipline}. Exercise: ${exercise}.`,
+        `Event: ${event}. Set ${setNum} of ${totalSets}. Progress: ${current}/${target} ${unit}.`,
+        discipline === 'Bed Workout'
+          ? 'Tone: calm, restorative, grounding male night/morning mobility trainer.'
+          : 'Tone: fierce, motivating, crisp male athletic coach speaking live right beside them.',
+        'Generate 1 to 2 short high-impact spoken sentences (max 28 words). No markdown, no hashtags, no emojis.',
+      ].join('\n');
+      const text = await generateText(
+        profile,
+        prompt,
+        'You are Core Coach inside a live workout session. Speak naturally like a real gym/mobility trainer right next to the user.',
+        `Lock your core on ${exercise}, ${name}. Stay disciplined and finish this set strong.`,
+        90
+      );
+      return { text, provider: profile.label };
+    }
+    case '/api/nutrition/analyze': {
+      const imageBase64 = String(body.imageBase64 || '').trim();
+      const mimeType = String(body.mimeType || 'image/jpeg').split(';')[0];
+      const mealType = String(body.mealType || 'Meal');
+      const note = String(body.note || '').trim();
+      if (!imageBase64) throw new AiError('Food image is required.', 'server', 400);
+      const prompt = [
+        `Analyze this food photo logged for ${mealType}.`,
+        note ? `Extra user context: "${note}".` : '',
+        'Estimate realistic portion sizes, total calories (kcal), protein (g), carbs (g), and fat (g).',
+        'Return strict JSON only: {"dishName": string, "calories": number, "proteinGrams": number, "carbsGrams": number, "fatGrams": number, "summary": string (portion breakdown), "coachTip": string (1-sentence male discipline coach nutrition tip)}.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      const parsed = await generateJson<Json>(profile, prompt, 'You are a precise nutrition analyst. Return only valid JSON.', 400, { data: imageBase64, mimeType });
+      if (!parsed) throw new AiError('Could not parse nutrition estimate from photo.', 'parse', 502);
+      return {
+        dishName: textOf(parsed.dishName, 120) || 'Analyzed Meal',
+        calories: Math.max(0, Math.round(num(parsed.calories))),
+        proteinGrams: Math.max(0, Math.round(num(parsed.proteinGrams))),
+        carbsGrams: Math.max(0, Math.round(num(parsed.carbsGrams))),
+        fatGrams: Math.max(0, Math.round(num(parsed.fatGrams))),
+        summary: textOf(parsed.summary, 400),
+        coachTip: textOf(parsed.coachTip, 300),
+        provider: profile.label,
+      };
+    }
+    case '/api/proof/verify': {
+      const imageBase64 = String(body.imageBase64 || '').trim();
+      const mimeType = String(body.mimeType || 'image/jpeg').split(';')[0];
+      const category = String(body.category || 'Task').trim();
+      const note = String(body.note || '').trim();
+      const name = String(body.name || 'Buddy').trim();
+      if (!imageBase64) throw new AiError('Proof image is required.', 'server', 400);
+      const prompt = [
+        `Athlete: ${name}. Claimed task category: "${category}".`,
+        note ? `User note: "${note}".` : '',
+        'Inspect this photo honestly as a strict yet supportive male discipline coach.',
+        'Confirm whether the photo matches the task (neatly made bed for Make Bed, opened book for Book Reading, healthy food for Meal, toothbrush/sink/face for hygiene, gym/mat/sweat for Workout, daylight/up for Wake Up). If clearly unrelated, blank or a dark blur, set verified=false.',
+        'Return strict JSON only: {"verified": boolean, "score": number 0-100, "verdict": string (2-5 words), "coachComment": string (1-2 spoken sentences)}.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      const parsed = await generateJson<Json>(profile, prompt, 'You are an honest discipline coach judging a proof photo. Return only valid JSON.', 300, { data: imageBase64, mimeType });
+      if (!parsed) throw new AiError('Could not parse AI proof verification.', 'parse', 502);
+      return {
+        verified: Boolean(parsed.verified),
+        score: Math.max(0, Math.min(100, Math.round(num(parsed.score, 70)))),
+        verdict: textOf(parsed.verdict, 60) || 'Proof Reviewed',
+        coachComment: textOf(parsed.coachComment, 400) || `Good execution logging your ${category} proof, ${name}.`,
+        provider: profile.label,
+      };
+    }
+    case '/api/coach/autopilot': {
+      const name = String(body.name || 'Buddy').trim();
+      const timeText = String(body.timeText || '').trim();
+      const weatherSummary = String(body.weatherSummary || 'Unknown weather').trim();
+      const journeySummary = String(body.journeySummary || '').trim();
+      const prompt = [
+        `Athlete: ${name} | Live Time: ${timeText} | Weather: ${weatherSummary}`,
+        `Complete 10-to-100 Day Journey & Today State:\n${journeySummary}`,
+        'Decide whether he is improving or slipping compared to 10 days ago (push-ups today vs 10 days ago, hygiene, shampoo schedule, reading, wake/sleep, weather for outdoor/indoor training, proof photos). Make ONE sharp autonomous coaching decision.',
+        'Return strict JSON only: {"headline": string (4-7 words), "decision": string (1-2 sentences), "spokenBrief": string (2-3 vivid spoken sentences), "nextBestAction": string (3-6 word button label), "urgency": "push"|"steady"|"recover"}.',
+      ].join('\n\n');
+      const parsed = await generateJson<Json>(
+        profile,
+        prompt,
+        'You are Core Autopilot — an attentive, always-aware male Stoic mentor monitoring live time, weather, 10-day & 100-day logs, and habits to guide the user to real life discipline. Return only valid JSON.',
+        450
+      );
+      if (!parsed) throw new AiError('Could not parse autopilot briefing.', 'parse', 502);
+      const urgency = parsed.urgency === 'recover' || parsed.urgency === 'steady' ? parsed.urgency : 'push';
+      return {
+        headline: textOf(parsed.headline, 80) || 'Command This Hour',
+        decision: textOf(parsed.decision, 400),
+        spokenBrief: textOf(parsed.spokenBrief, 500),
+        nextBestAction: textOf(parsed.nextBestAction, 60) || 'Execute Now',
+        urgency,
+        provider: profile.label,
+      };
+    }
+    case '/api/news': {
+      if (profile.provider !== 'gemini') {
+        // Live headlines need Google Search grounding; other providers would invent stale news.
+        throw new AiError('Live headlines need a Gemini profile.', 'unsupported', 400);
+      }
+      const out = await chatAny(
+        profile,
+        {
+          system: 'You are a news editor. Return only a strict JSON array of the 3 most important global world, science or economy headlines right now: [{"title":"...","category":"World|Tech|Economy"}]. Each title under 14 words. No markdown, no commentary.',
+          input: 'List the 3 most important global world, science, or economy headlines right now.',
+          maxTokens: 200,
+          json: true,
+          search: true,
+        },
+        undefined,
+        30000
+      );
+      const items = extractJson<Array<{ title?: string; category?: string }>>(out.text, '[', ']');
+      const list = Array.isArray(items)
+        ? items
+            .slice(0, 3)
+            .filter((x) => !!x && typeof x.title === 'string')
+            .map((x) => ({ title: String(x.title).trim(), category: String(x.category || 'World').trim() }))
+        : [];
+      return { items: list, updatedAt: new Date().toISOString(), provider: profile.label };
+    }
+    // ---- v2 endpoints (direct only) ----
+    case '/api/coach/checkin': {
+      const name = String(body.name || 'friend').trim();
+      const activity = String(body.activity || '').trim();
+      if (!activity) throw new AiError('Activity text is required.', 'server', 400);
+      const prompt = [
+        `User ${name} was asked "What are you doing right now?" and answered: "${activity.slice(0, 300)}"`,
+        `Time: ${String(body.timeText || '')}. Place: ${String(body.place || 'unknown')}.`,
+        'Classify the activity and answer like a grounded male coach. Output strict JSON only: {"verdict": "good"|"neutral"|"bad"|"unclear", "category": string (one word: training, sleep, work, study, food, rest, scroll, entertainment, hygiene, other), "reply": string (1-2 spoken sentences, max 40 words, honest and encouraging or firmly redirecting), "nudge": string or null (a concrete next action when verdict is bad/neutral)}.',
+      ].join('\n');
+      const parsed = await generateJson<Json>(profile, prompt, 'You are Core Coach. Return only valid JSON.', 220);
+      if (!parsed) throw new AiError('Could not read that answer.', 'parse', 502);
+      const verdict = ['good', 'neutral', 'bad', 'unclear'].includes(String(parsed.verdict)) ? String(parsed.verdict) : 'unclear';
+      return { verdict, category: textOf(parsed.category, 30), reply: textOf(parsed.reply, 300), nudge: parsed.nudge ? textOf(parsed.nudge, 120) : null, provider: profile.label };
+    }
+    case '/api/medicine/analyze': {
+      const medicines = String(body.medicines || '').trim();
+      const adherence = String(body.adherence || '').trim();
+      if (!medicines) throw new AiError('No medicines to analyse.', 'server', 400);
+      const prompt = [
+        'Analyse this medicine / supplement schedule honestly and in depth.',
+        `Schedule:\n${medicines.slice(0, 3000)}`,
+        adherence ? `Adherence:\n${adherence.slice(0, 1500)}` : '',
+        'Cover: what each medicine is typically used for, why the before/after-food timing matters for it, common timing mistakes in this schedule, well-known food or supplement interactions and duplication, what adherence patterns suggest, and what to ask the doctor or pharmacist. Never change doses.',
+        'Return strict JSON only: {"summary": string (2-3 sentences), "insights": string[] (4-7 specific points, one sentence each), "warnings": string[] (0-4 red flags in plain language, empty array when none), "scheduleTips": string[] (2-4 practical timing tips), "disclaimer": string}.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      const parsed = await generateJson<Json>(profile, prompt, 'You are a careful health educator. Return only valid JSON, never medical advice beyond general education.', 900);
+      if (!parsed) throw new AiError('Could not analyse the medicines.', 'parse', 502);
+      const arr = (v: unknown) => (Array.isArray(v) ? v.map((s) => textOf(s, 300)).filter(Boolean) : []);
+      return {
+        summary: textOf(parsed.summary, 600),
+        insights: arr(parsed.insights),
+        warnings: arr(parsed.warnings),
+        scheduleTips: arr(parsed.scheduleTips),
+        disclaimer: textOf(parsed.disclaimer, 300) || 'General education only — confirm with your doctor or pharmacist.',
+        provider: profile.label,
+      };
+    }
+    case '/api/script/generate': {
+      const title = String(body.title || '').trim();
+      const kind = String(body.kind || 'motivation').trim();
+      const brief = String(body.brief || '').trim();
+      const name = String(body.name || 'friend').trim();
+      const prompt = [
+        `Write a powerful spoken script titled "${title || kind + ' script'}" of kind "${kind}" for ${name}.`,
+        brief ? `What the user asked for: "${brief.slice(0, 500)}"` : '',
+        'Rules: written to be READ ALOUD by a calm, deep male coach voice. Natural spoken English, short sentences, second person, no markdown, no stage directions in brackets, no emojis. Break it into 4-8 sections, each 60-140 words, with a short section label.',
+        'Return strict JSON only: {"title": string, "kind": "' + kind + '", "voiceStyle": string (e.g. "calm bedtime narrator"), "sections": [{"label": string, "text": string}]}',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      const parsed = await generateJson<Json>(profile, prompt, 'You are a master motivational writer. Return only valid JSON.', 2400);
+      if (!parsed || !Array.isArray(parsed.sections)) throw new AiError('Could not generate that script. Try again.', 'parse', 502);
+      const sections = (parsed.sections as Json[])
+        .map((s) => ({ label: textOf(s.label, 60), text: textOf(s.text, 1200), pauseAfterSec: 2 }))
+        .filter((s) => s.text);
+      if (!sections.length) throw new AiError('The script came back empty. Try again.', 'parse', 502);
+      const text = sections.map((s) => (s.label ? `${s.label}: ` : '') + s.text).join('\n\n');
+      return { title: textOf(parsed.title, 100) || title || 'Coach Script', kind, voiceStyle: textOf(parsed.voiceStyle, 80), sections, text, provider: profile.label };
+    }
+    case '/api/coach/plan-day': {
+      const name = String(body.name || 'friend').trim();
+      const prompt = [
+        `Plan today for ${name}.`,
+        `Context:\n${String(body.snapshot || '').slice(0, 1800)}`,
+        `Already scheduled:\n${String(body.existing || 'nothing').slice(0, 1200)}`,
+        'Create a realistic schedule from now until bedtime using reminders. Avoid duplicates with what already exists. Each item needs a time, a short title, a category (Water, Breathing, Gym, Focus, Sleep, Stoic, Meal, Care, Room, Wake, Posture, Activity, General) and an aiNote coaching line (max 14 words) the coach will say at that moment.',
+        'Return strict JSON only: {"items": [{"time": "HH:MM 24h", "title": string, "category": string, "aiNote": string}]} — 4 to 9 items.',
+      ].join('\n');
+      const parsed = await generateJson<Json>(profile, prompt, 'You are Core Coach planning a disciplined day. Return only valid JSON.', 900);
+      const items = Array.isArray(parsed?.items) ? (parsed.items as Json[]) : [];
+      const nowMin = Number(body.nowMinutes || 0);
+      const plan = items
+        .map((it) => {
+          const time = /^([01]?\d|2[0-3]):[0-5]\d$/.test(String(it.time)) ? String(it.time).padStart(5, '0') : '';
+          const [h, m] = time ? time.split(':').map(Number) : [NaN, NaN];
+          const minutes = Number.isFinite(h) ? h * 60 + m : -1;
+          const category = String(it.category || 'General');
+          const allowed = ['Water', 'Breathing', 'Gym', 'Focus', 'Sleep', 'Stoic', 'Meal', 'Care', 'Room', 'Wake', 'Posture', 'Activity', 'Medicine', 'General'];
+          return {
+            time,
+            title: textOf(it.title, 80),
+            category: allowed.includes(category) ? category : 'General',
+            aiNote: textOf(it.aiNote, 120),
+            valid: Boolean(time && minutes >= nowMin && it.title),
+          };
+        })
+        .filter((p) => p.valid)
+        .sort((a, b) => a.time.localeCompare(b.time))
+        .slice(0, 9)
+        .map(({ valid: _valid, ...rest }) => rest);
+      return { items: plan, provider: profile.label };
+    }
+    case '/api/coach/quit-review': {
+      const prompt = [
+        'Review this quit / addiction progress as a firm, warm coach.',
+        `Quit clocks & history:\n${String(body.summary || '').slice(0, 2500)}`,
+        'Identify the risky hours and triggers, praise real progress, and design a concrete plan. Return strict JSON only: {"summary": string (2 sentences), "riskTimes": string[] (e.g. "23:00–01:00"), "advice": string[] (3-5 specific lines), "protocol": string[] (4-6 short imperative steps to follow when an urge hits), "commitment": string (a daily "I will not … because …" sentence in the user\'s voice)}.',
+      ].join('\n');
+      const parsed = await generateJson<Json>(profile, prompt, 'You are Core Coach, an addiction-recovery mentor. Return only valid JSON.', 700);
+      if (!parsed) throw new AiError('Could not review that habit.', 'parse', 502);
+      const arr = (v: unknown) => (Array.isArray(v) ? v.map((s) => textOf(s, 240)).filter(Boolean) : []);
+      return {
+        summary: textOf(parsed.summary, 500),
+        riskTimes: arr(parsed.riskTimes),
+        advice: arr(parsed.advice),
+        protocol: arr(parsed.protocol),
+        commitment: textOf(parsed.commitment, 200),
+        provider: profile.label,
+      };
+    }
+    case '/api/coach/phone-review': {
+      const prompt = [
+        'Review this phone usage report as a discipline coach.',
+        `Report:\n${String(body.report || '').slice(0, 1800)}`,
+        'Return strict JSON only: {"summary": string (2 sentences), "worstApps": string[] (0-3 app names), "advice": string[] (2-4 practical lines)}.',
+      ].join('\n');
+      const parsed = await generateJson<Json>(profile, prompt, 'You are Core Coach reviewing screen time. Return only valid JSON.', 400);
+      const arr = (v: unknown) => (Array.isArray(v) ? v.map((s) => textOf(s, 240)).filter(Boolean) : []);
+      return { summary: textOf(parsed?.summary, 500), worstApps: arr(parsed?.worstApps), advice: arr(parsed?.advice), provider: profile.label };
+    }
+    case '/api/coach/lines-batch': {
+      const keys = Array.isArray(body.keys) ? (body.keys as string[]).map((k) => String(k)).slice(0, 12) : [];
+      if (!keys.length) throw new AiError('Nothing to generate.', 'server', 400);
+      const prompt = [
+        `Write fresh spoken coaching lines for ${String(body.name || 'friend')} for tomorrow's schedule. Time: ${String(body.timeText || '')}. Weather: ${String(body.weather || 'unknown')}.`,
+        `Today snapshot: ${String(body.snapshot || '').slice(0, 900)}`,
+        'Return strict JSON only: an object whose keys are exactly the request keys below and whose values are 1-2 spoken sentences (max 32 words), each tailored to that moment, no markdown.',
+        `Request keys: ${JSON.stringify(keys)}`,
+        `Moment hints: ${String(body.hints || '{}').slice(0, 1500)}`,
+      ].join('\n');
+      const parsed = await generateJson<Json>(profile, prompt, 'You are Core Coach writing tomorrow\'s spoken nudges in one go. Return only valid JSON.', 1300);
+      const lines: Record<string, string> = {};
+      keys.forEach((k) => {
+        const v = textOf(parsed?.[k], 220);
+        if (v && !/^\s*\{/.test(v)) lines[k] = v;
+      });
+      return { lines, provider: profile.label };
+    }
+    default:
+      throw new AiError(`Unknown AI request: ${path}`, 'server', 404);
+  }
+}

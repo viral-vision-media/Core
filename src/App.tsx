@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ban,
   BarChart3,
@@ -16,7 +16,10 @@ import {
   Home,
   Mic,
   Moon,
+  Music,
+  Pill,
   Repeat,
+  ScrollText,
   Settings,
   Shield,
   Sun,
@@ -27,12 +30,17 @@ import {
 } from 'lucide-react';
 import { BottomDock } from './components/BottomDock';
 import { ActiveLockAlert, DisciplineLockModal } from './components/DisciplineLockModal';
+import { MusicPlayerBar } from './components/MusicPlayerBar';
+import { CoachCheckInModal } from './components/CoachCheckInModal';
 import { getRandomStoicQuote } from './data/stoic';
 import { useBattery } from './hooks/useBattery';
+import { useAgentExecutor, useNow } from './hooks/useAgentExecutor';
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
 import { useWeather } from './hooks/useWeather';
 import { useCoreStore } from './store/useCoreStore';
-import { aiRequest, isNativeApp } from './services/ai';
+import { aiRequest, aiRequestBackground, isNativeApp } from './services/ai';
+import type { AgentAction } from './services/agentTools';
+import { on as busOn } from './utils/appBus';
 import {
   ensureNotificationPermission,
   hashId,
@@ -42,20 +50,18 @@ import {
   onNotificationTap,
   syncScheduledNotifications,
 } from './services/native';
+import {
+  canScheduleExactAlarms,
+  hasUsageAccess,
+  isIgnoringBatteryOptimizations,
+  queryOtherAppUsageToday,
+  requestExactAlarms,
+  requestIgnoreBatteryOptimization,
+} from './services/nativeDevice';
 import { createSchedulerState, runSchedulerTick } from './utils/scheduler';
 import { formatFocusClock, useFocusTimer } from './utils/focusTimer';
 import { assetUrl } from './utils/assetUrl';
-import {
-  CoreData,
-  CustomAlarm,
-  DailyChecklist,
-  HabitCategory,
-  MealType,
-  NavTab,
-  Reminder,
-  ReminderCategory,
-  TaskPriority,
-} from './types/core';
+import { CoreData, CustomAlarm, NavTab, Reminder } from './types/core';
 import {
   playBatteryAlertTone,
   playHourlyChime,
@@ -66,6 +72,7 @@ import {
   stopAlarmSound,
   unlockAudio,
 } from './utils/audio';
+import { installMusicVisibilityGuard } from './utils/music';
 import {
   addDays,
   emptyDailyMetrics,
@@ -76,8 +83,11 @@ import {
 } from './utils/date';
 import { getAlarmAudio } from './utils/mediaDb';
 import { buildVoiceBriefingText } from './utils/discipline';
+import { cachedLine, buildInput, localLineFor, preGenerateLines } from './utils/aiBackground';
+import { evaluateMoment, shouldAskCheckIn } from './utils/coachEngine';
+import { dosesToday, dueWindow, doseReminderText } from './utils/medicines';
+import { cleanDays, dueMilestones } from './utils/quitEngine';
 import { TodayView } from './views/TodayView';
-import type { AgentAction } from './views/AgentView';
 
 // Heavy pages and overlays are split into their own chunks and loaded on first visit,
 // so the Home screen paints with a small initial download.
@@ -93,7 +103,10 @@ const DisciplinePage = lazy(() => import('./views/DisciplinePage').then((m) => (
 const GymPage = lazy(() => import('./views/GymPage').then((m) => ({ default: m.GymPage })));
 const MealsPage = lazy(() => import('./views/MealsPage').then((m) => ({ default: m.MealsPage })));
 const MoreView = lazy(() => import('./views/MoreView').then((m) => ({ default: m.MoreView })));
+const MedicinesPage = lazy(() => import('./views/MedicinesPage').then((m) => ({ default: m.MedicinesPage })));
+const MusicPage = lazy(() => import('./views/MusicPage').then((m) => ({ default: m.MusicPage })));
 const RemindersPage = lazy(() => import('./views/RemindersPage').then((m) => ({ default: m.RemindersPage })));
+const ScriptsPage = lazy(() => import('./views/ScriptsPage').then((m) => ({ default: m.ScriptsPage })));
 const SleepPage = lazy(() => import('./views/SleepPage').then((m) => ({ default: m.SleepPage })));
 const TasksView = lazy(() => import('./views/TasksView').then((m) => ({ default: m.TasksView })));
 const TimersPage = lazy(() => import('./views/TimersPage').then((m) => ({ default: m.TimersPage })));
@@ -136,6 +149,7 @@ const SIDEBAR_GROUPS: Array<{
     items: [
       { id: 'water', label: 'Water Intake', icon: Droplets },
       { id: 'meals', label: 'Meals & Care', icon: Utensils },
+      { id: 'medicines', label: 'Medicines', icon: Pill },
       { id: 'breathing', label: 'Breathing', icon: Wind },
       { id: 'gym', label: 'Workout & Yoga', icon: Dumbbell },
       { id: 'sleep', label: 'Sleep & Alarm', icon: Moon },
@@ -146,6 +160,8 @@ const SIDEBAR_GROUPS: Array<{
   {
     title: 'Insights & Tools',
     items: [
+      { id: 'music', label: 'Music', icon: Music },
+      { id: 'scripts', label: 'AI Scripts', icon: ScrollText },
       { id: 'charts', label: 'Charts & Growth', icon: BarChart3 },
       { id: 'focus', label: 'Focus Timer', icon: Timer },
       { id: 'journal', label: 'Journal', icon: BookOpen },
@@ -155,64 +171,136 @@ const SIDEBAR_GROUPS: Array<{
 ];
 
 const VALID_TABS = new Set<NavTab>([
-  'today',
-  'discipline',
-  'quit',
-  'habits',
-  'counters',
-  'tasks',
-  'routines',
-  'goals',
-  'water',
-  'meals',
-  'breathing',
-  'gym',
-  'sleep',
-  'timers',
-  'reminders',
-  'ai',
-  'charts',
-  'focus',
-  'journal',
-  'settings',
+  'today', 'discipline', 'quit', 'habits', 'counters', 'tasks', 'routines', 'goals', 'water', 'meals', 'medicines', 'breathing', 'gym',
+  'sleep', 'timers', 'reminders', 'ai', 'charts', 'focus', 'journal', 'settings', 'music', 'scripts',
 ]);
 
+const PERMS_ASKED_KEY = 'core_perms_asked_v2';
+
 /**
- * Builds the list of Android local notifications to schedule for the next 7 days so alarms and
- * reminders still reach the user when Core is in the background or the screen is off.
+ * Builds the list of Android local notifications for the next 7 days so alarms, reminders,
+ * medicine doses, AI nudges and check-in prompts reach the user when Core is in the background
+ * or the screen is off. Bodies carry pre-generated AI lines when available.
  */
-function buildNotificationPlan(d: CoreData): ScheduledNotification[] {
+function buildNotificationPlan(d: CoreData, now: Date = new Date()): ScheduledNotification[] {
   const items: ScheduledNotification[] = [];
-  const now = new Date();
   const name = d.settings.name || 'Champion';
-  const addForDays = (idKey: string, time: string, title: string, body: string, extra: Record<string, string>) => {
-    const [h, m] = time.split(':').map((n) => Number(n) || 0);
+  const lineFor = (dateKey: string, key: string) => cachedLine(d, dateKey, key);
+  const addForDays = (
+    idKey: string,
+    time: string,
+    title: string,
+    bodyFor: (dateKey: string) => string,
+    extra: Record<string, string>,
+    repeatDays?: number[]
+  ) => {
+    const [h, m] = time.split(':').map(Number);
     for (let i = 0; i < 7; i++) {
       const at = new Date(now);
       at.setDate(at.getDate() + i);
-      at.setHours(h, m, 0, 0);
-      items.push({ id: hashId(`${idKey}_${i}_${at.toDateString()}`), title, body, at, extra });
+      if (repeatDays && repeatDays.length && repeatDays.length < 7 && !repeatDays.includes(at.getDay())) continue;
+      at.setHours(h || 0, m || 0, 0, 0);
+      if (at.getTime() <= Date.now() + 60000) continue;
+      items.push({ id: hashId(`${idKey}_${i}_${at.toDateString()}_${time}`), title, body: bodyFor(toDateKey(at)), at, extra });
     }
   };
   if (d.settings.alarmEnabled && d.settings.wakeTime) {
-    addForDays('wake', d.settings.wakeTime, `⏰ Core Alarm — ${d.settings.alarmLabel || 'Rise & Win'}`, `Wake up, ${name}. Solve the challenge to silence it.`, { coreAlarm: '1' });
+    addForDays('wake', d.settings.wakeTime, `⏰ Core Alarm — ${d.settings.alarmLabel || 'Rise & Win'}`, (dk) => lineFor(dk, 'brief:morning') || `Wake up, ${name}. Solve the challenge to silence it.`, { coreAlarm: '1' });
   }
   for (const alm of d.customAlarms || []) {
     if (alm.enabled && alm.time && !(d.settings.alarmEnabled && alm.time === d.settings.wakeTime)) {
-      addForDays(`alm_${alm.id}`, alm.time, `⏰ Core Alarm — ${alm.label}`, `Tap to start: ${alm.label}.`, { coreAlarm: '1', alarmId: alm.id });
+      addForDays(`alm_${alm.id}`, alm.time, `⏰ Core Alarm — ${alm.label}`, () => `Tap to start: ${alm.label}.`, { coreAlarm: '1', alarmId: alm.id });
     }
   }
   for (const rem of d.reminders) {
     if (rem.enabled && rem.intervalMinutes <= 0 && rem.time) {
-      addForDays(`rem_${rem.id}`, rem.time, `Core — ${rem.category}`, rem.title, { reminderId: rem.id });
+      if (rem.oneOffDate && rem.oneOffDate < toDateKey(now)) continue;
+      addForDays(`rem_${rem.id}`, rem.time, `Core — ${rem.category}`, (dk) => lineFor(dk, `rem:${rem.id}`) || rem.aiNote || rem.title, { reminderId: rem.id }, rem.repeatDays);
     }
   }
   for (const slot of d.settings.trainingSchedule || []) {
     if (slot.enabled && slot.time) {
-      addForDays(`slot_${slot.id}`, slot.time, `Core — ${slot.label} Training`, `${slot.discipline} session starts now.`, { reminderId: `slot_${slot.id}` });
+      addForDays(`slot_${slot.id}`, slot.time, `Core — ${slot.label} Training`, (dk) => lineFor(dk, `slot:${slot.id}`) || `${slot.discipline} session starts now.`, { reminderId: `slot_${slot.id}` });
+    }
+  }
+  // Medicine doses that have no reminder of their own (safety net — the store normally creates one per dose).
+  const todayKey = toDateKey(now);
+  for (const med of d.medicines || []) {
+    if (!med.enabled) continue;
+    const doses = dosesToday([med], d.medicationLogs, now, todayKey);
+    for (const dose of doses) {
+      if (d.reminders.some((r) => r.medicineId === med.id && r.time === dose.time && r.enabled)) continue;
+      const text = doseReminderText(dose);
+      addForDays(`dose_${dose.key}`, dose.time, `Core — Medicine: ${text.title}`, (dk) => lineFor(dk, `med:${dose.key}`) || text.body, { coreDose: dose.key }, med.weekdays);
+    }
+  }
+  // v2: proactive "what now" nudges with pre-generated coaching lines.
+  const nudgeEvery = d.settings.nudgeEveryMinutes || 0;
+  if (nudgeEvery > 0) {
+    const bedMin = parseHm(d.settings.bedTime, 22 * 60 + 30);
+    const wakeMin = parseHm(d.settings.wakeTime, 6 * 60);
+    const cursor = new Date(now);
+    cursor.setMinutes(cursor.getMinutes() + nudgeEvery, 0, 0);
+    let scheduled = 0;
+    while (scheduled < 14) {
+      const min = cursor.getHours() * 60 + cursor.getMinutes();
+      const inSleep = bedMin > wakeMin ? min >= bedMin || min < wakeMin : min >= bedMin && min < wakeMin;
+      if (!inSleep && cursor.getTime() > Date.now() + 60000) {
+        const dk = toDateKey(cursor);
+        const hourKey = `nudge:${String(cursor.getHours()).padStart(2, '0')}:00`;
+        items.push({
+          id: hashId(`nudge_${cursor.toISOString()}`),
+          title: `Core Coach — ${name}, what now?`,
+          body: lineFor(dk, hourKey) || localLineFor(d, hourKey, cursor),
+          at: new Date(cursor),
+          extra: { coreNudge: '1' },
+        });
+        scheduled++;
+      }
+      cursor.setMinutes(cursor.getMinutes() + nudgeEvery);
+      if (cursor.getTime() > Date.now() + 24 * 3600 * 1000) break;
+    }
+  }
+  // v2: "What are you doing right now?" prompts while the app is closed.
+  if (d.settings.activityCheckinEnabled !== false) {
+    for (const [h, m] of [[10, 0], [15, 0], [20, 0]] as const) {
+      addForDays('checkin', `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`, `Core — What are you doing right now?`, () => `Coach check-in: tap to answer in one line, ${name}.`, { coreCheckIn: '1' });
     }
   }
   return items;
+}
+
+function parseHm(hhmm: string, fallback: number): number {
+  const [h, m] = (hhmm || '').split(':').map(Number);
+  return Number.isFinite(h) ? h * 60 + (m || 0) : fallback;
+}
+
+type HeaderClockProps = { className?: string };
+
+/** Small clock that ticks on its own so the whole app no longer re-renders every second. */
+const HeaderClock = memo(function HeaderClock({ className }: HeaderClockProps) {
+  const now = useNow(1000);
+  return <span className={className || 'text-[11px] font-mono text-slate-400 tabular-nums'}>{formatTime12h(now)}</span>;
+});
+
+/** Renders the lock modal with its own 1-second clock (only this subtree re-renders). */
+const LockModalHost: React.FC<{
+  alert: ActiveLockAlert | null;
+  speaking: boolean;
+  frictionDelaySeconds?: number;
+  onSpeakText: (text: string) => void;
+  onComplete: () => void;
+  onSnooze: (mins: number) => void;
+  onQuickAction: (a: 'water' | 'breathing' | 'gym' | 'sleep' | 'meals' | 'discipline') => void;
+}> = (props) => {
+  const now = useNow(1000, Boolean(props.alert));
+  return <DisciplineLockModal {...props} now={now} />;
+};
+
+interface ToastState {
+  id: number;
+  text: string;
+  kind: 'info' | 'success' | 'warn';
 }
 
 export default function App() {
@@ -232,9 +320,11 @@ export default function App() {
   const [showPagesHub, setShowPagesHub] = useState(false);
   const [showPanicModal, setShowPanicModal] = useState(false);
   const [showBedEscapeModal, setShowBedEscapeModal] = useState(false);
+  const [checkInOpen, setCheckInOpen] = useState<{ prompt?: string } | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
   const [activeAlert, setActiveAlert] = useState<Reminder | null>(null);
+  const [activeAlertAt, setActiveAlertAt] = useState<Date>(new Date());
   const [lockAlert, setLockAlert] = useState<ActiveLockAlert | null>(null);
-  const [now, setNow] = useState(() => new Date());
   const [speakingStoic, setSpeakingStoic] = useState(false);
 
   const battery = useBattery();
@@ -242,20 +332,40 @@ export default function App() {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const isOnline = useOnlineStatus();
 
-  const lastAlarmDateRef = useRef('');
   const firedCustomAlarmsRef = useRef<Set<string>>(new Set());
-  const lastHourChimeRef = useRef('');
-  const lastTrainingSlotRef = useRef('');
   const batteryLastAlertMsRef = useRef(0);
   const batterySilencedRef = useRef(false);
   const screenTimeLastWarnMsRef = useRef(0);
   const bedLastAlertMsRef = useRef(0);
   const nightWarnedRef = useRef(false);
+  const firedDosesRef = useRef<Set<string>>(new Set());
+  const lastCheckInRef = useRef(0);
+  const lastCoachLineRef = useRef(0);
+  const visibleSinceRef = useRef(Date.now());
+  const tickCountRef = useRef(0);
+  const phoneRealityWarnedRef = useRef<Record<string, number>>({});
+  const linesTriggeredRef = useRef('');
+
+  useEffect(() => {
+    const off = installMusicVisibilityGuard();
+    return off;
+  }, []);
 
   const navigate = useCallback((tab: NavTab) => {
     setActiveTab(tab);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
+
+  const showToast = useCallback((text: string, kind: ToastState['kind'] = 'info') => {
+    if (!text) return;
+    setToast({ id: Date.now() + Math.random(), text, kind });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 3800);
+    return () => window.clearTimeout(t);
+  }, [toast]);
 
   // Unlock Web Audio cleanly on first user interaction so alarms & pours play reliably on mobile
   useEffect(() => {
@@ -268,13 +378,7 @@ export default function App() {
     };
   }, []);
 
-  // Keep a crisp 12-hour app clock ticking
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
-
-  // Request AI-generated Stoic / discipline check-in line
+  // Request AI-generated Stoic / discipline check-in line (background → budget-aware)
   const requestStoicAI = useCallback(
     async (occasion = 'daily discipline reset'): Promise<string | null> => {
       try {
@@ -283,14 +387,14 @@ export default function App() {
         const metrics = latest.dailyLogs[today] || emptyDailyMetrics();
         const doneHabits = latest.habits.filter((h) => isHabitComplete(h, latest.habitLogs[today]?.[h.id])).length;
         const summary = `${doneHabits}/${latest.habits.length} habits, ${metrics.waterMl}ml water, ${metrics.workoutMinutes}m workout`;
-        const json = await aiRequest<{ text?: string }>('/api/voice/stoic', {
+        const json = await aiRequestBackground<{ text?: string }>('/api/voice/stoic', {
           occasion,
           timeText: formatTime12h(new Date()),
           name: latest.settings.name,
           battery: battery.level,
           summary,
         }, 20000);
-        return json.text?.trim() || null;
+        return json?.text?.trim() || null;
       } catch {
         return null;
       }
@@ -298,25 +402,21 @@ export default function App() {
     [battery.level]
   );
 
-  // Speak naturally via configured lightweight local male TTS, Hybrid, or Gemini TTS
+  // Speak naturally via configured lightweight local male TTS, Hybrid, or cloud TTS
   const speakText = useCallback(
     async (text: string) => {
       setSpeakingStoic(true);
+      lastCoachLineRef.current = Date.now();
       try {
-        await speakCoachSpeech(
-          text,
-          data.settings,
-          'Deep, calm, authoritative, grounded male Stoic mentor voice',
-          { isCue: true }
-        );
+        await speakCoachSpeech(text, dataRef.current.settings, 'Deep, calm, authoritative, grounded male Stoic mentor voice', { isCue: true });
       } finally {
         setSpeakingStoic(false);
       }
     },
-    [data.settings]
+    []
   );
 
-  // Speak live 12-hour time + Stoic / AI discipline briefing
+  // Speak live 12-hour time + Stoic / AI discipline briefing (briefing lines come from the pre-generated cache first)
   const speakBriefing = useCallback(
     async (customText?: string) => {
       if (customText) {
@@ -324,8 +424,11 @@ export default function App() {
         return;
       }
       setSpeakingStoic(true);
+      const d = dataRef.current;
+      const today = toDateKey();
       const timeStr = formatTime12h(new Date());
-      const aiLine = await requestStoicAI('time check and Stoic discipline nudge');
+      const cached = cachedLine(d, today, 'brief:midday') || cachedLine(d, addDays(today, -1), 'brief:midday');
+      const aiLine = cached || (await requestStoicAI('time check and Stoic discipline nudge'));
       const fallback = getRandomStoicQuote();
       const line = aiLine || `It is ${timeStr}. ${fallback.text} Remember: stay disciplined.`;
       await speakText(line);
@@ -342,6 +445,8 @@ export default function App() {
     speakTextRef.current = speakText;
   }, [speakText]);
 
+  const executeAgentActions = useAgentExecutor(data, store, activeTab === 'ai');
+
   // Persistent Focus timer: sessions keep counting on every page and log themselves on completion.
   const focusTimer = useFocusTimer({
     onLogSession: store.logFocusSession,
@@ -355,24 +460,57 @@ export default function App() {
     setLockAlert((prev) => (prev?.kind === 'alarm' && next.kind !== 'alarm' ? prev : next));
   }, []);
 
+  /** Spoken line for a fired reminder: pre-generated AI line → reminder aiNote → fresh dynamic line (budget-aware) → local rule. */
+  const speakForReminder = useCallback(
+    (rem: Reminder) => {
+      const latest = dataRef.current;
+      const today = toDateKey();
+      const cached = cachedLine(latest, today, `rem:${rem.id}`) || rem.aiNote;
+      if (cached) {
+        void speakText(cached);
+        return;
+      }
+      aiRequestBackground<{ text?: string }>('/api/coach/dynamic-reminder', {
+        name: latest.settings.name,
+        title: rem.title,
+        category: rem.category,
+        timeText: formatTime12h(new Date()),
+        weatherSummary: weather.tempC !== null ? `${weather.tempC}°C ${weather.condition}` : '',
+        snapshot: compactProgress(latest, today),
+      }, 20000)
+        .then((json) => {
+          const spoken = json?.text?.trim();
+          if (spoken) {
+            store.setAiLine(today, `rem:${rem.id}`, spoken);
+            return speakText(spoken);
+          }
+          const local = topLocalLine();
+          return speakText(local || `${rem.title}. ${getRandomStoicQuote().text}`);
+        })
+        .catch(() => speakText(`${rem.title}. ${getRandomStoicQuote().text}`));
+    },
+    [speakText, store, weather.condition, weather.tempC]
+  );
+
+  const topLocalLine = useCallback((): string | null => {
+    const latest = dataRef.current;
+    const rules = evaluateMoment(buildInput(latest, new Date(), 0, 0, lastCoachLineRef.current));
+    return rules.find((r) => r.severity !== 'info')?.line || null;
+  }, []);
+
   const fireReminder = useCallback(
     (rem: Reminder) => {
       const q = getRandomStoicQuote();
-      if (data.settings.soundAlerts) {
-        playReminderChime();
-      }
+      const latest = dataRef.current;
+      if (latest.settings.soundAlerts) playReminderChime();
       if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
         try {
-          new Notification(`Core — ${rem.category}`, {
-            body: `${rem.title} (${formatTime12h(new Date())})`,
-            icon: assetUrl('/pwa-192x192.png'),
-          });
+          new Notification(`Core — ${rem.category}`, { body: `${rem.title} (${formatTime12h(new Date())})`, icon: assetUrl('/pwa-192x192.png') });
         } catch {
           // Ignore notification restrictions inside iframes
         }
       }
-
-      if (data.settings.strictCheckIn && rem.strict) {
+      if (latest.settings.strictCheckIn && rem.strict) {
         pushLockAlert({
           kind: 'reminder',
           title: rem.title,
@@ -382,127 +520,66 @@ export default function App() {
         });
       } else {
         setActiveAlert(rem);
+        setActiveAlertAt(new Date());
       }
-
-      if (data.settings.stoicAutoVoice && rem.speakAI) {
-        const todayKey = toDateKey();
-        const metrics = data.dailyLogs[todayKey] || emptyDailyMetrics();
-        const care = metrics.dailyChecklist || {};
-        const logs = data.workoutLogs || [];
-        const pushToday = logs
-          .filter((w) => w.date === todayKey && w.exerciseName.toLowerCase().includes('push'))
-          .reduce((s, w) => s + w.amount, 0);
-        const push10Ago = logs
-          .filter((w) => w.date === addDays(todayKey, -10) && w.exerciseName.toLowerCase().includes('push'))
-          .reduce((s, w) => s + w.amount, 0);
-        const weatherSummary =
-          weather.tempC !== null ? `${weather.tempC}°C ${weather.condition}` : 'Not available';
-        const snapshot = [
-          `Water: ${metrics.waterMl}/${data.settings.waterGoalMl}ml, Workout: ${metrics.workoutMinutes}m`,
-          `Push-Ups today: ${pushToday} vs 10 days ago: ${push10Ago}`,
-          `Brush AM/Eve/Night: ${care.brushAm ? 'Y' : 'N'}/${care.brushEve ? 'Y' : 'N'}/${care.brushNight ? 'Y' : 'N'}, Face Wash AM/Eve/Night: ${care.faceWashAm ? 'Y' : 'N'}/${care.faceWashEve ? 'Y' : 'N'}/${care.faceWashNight ? 'Y' : 'N'}`,
-          `Pages read today: ${metrics.pagesRead || 0}, Proof photos: ${(data.proofs || []).length}`,
-        ].join(' | ');
-
-        aiRequest<{ text?: string }>(
-          '/api/coach/dynamic-reminder',
-          {
-            name: data.settings.name,
-            title: rem.title,
-            category: rem.category,
-            timeText: formatTime12h(new Date()),
-            weatherSummary,
-            snapshot,
-          },
-          20000
-        )
-          .catch(() => null)
-          .then((json: { text?: string } | null) => {
-            const spoken = json?.text?.trim();
-            if (spoken) {
-              return speakText(spoken);
-            }
-            return requestStoicAI(`${rem.category} reminder: ${rem.title}`).then((line) =>
-              speakText(line || `${rem.title}. ${q.text}`)
-            );
-          })
-          .catch(() => {
-            speakText(`${rem.title}. ${q.text}`);
-          });
-      }
+      if (latest.settings.stoicAutoVoice && rem.speakAI) speakForReminder(rem);
     },
-    [
-      data.dailyLogs,
-      data.proofs,
-      data.settings.name,
-      data.settings.soundAlerts,
-      data.settings.stoicAutoVoice,
-      data.settings.strictCheckIn,
-      data.settings.waterGoalMl,
-      data.workoutLogs,
-      pushLockAlert,
-      requestStoicAI,
-      speakText,
-      weather.condition,
-      weather.tempC,
-    ]
+    [pushLockAlert, speakForReminder]
   );
 
   const triggerAlarm = useCallback(
     async (customAlarm?: CustomAlarm) => {
-      if (data.settings.soundAlerts) {
-        const songId = customAlarm?.soundId || data.settings.alarmSoundId;
-        const boost = customAlarm?.boostGain ?? data.settings.alarmBoostGain ?? 2.4;
+      const latest = dataRef.current;
+      if (latest.settings.soundAlerts) {
+        const songId = customAlarm?.soundId || latest.settings.alarmSoundId;
+        const boost = customAlarm?.boostGain ?? latest.settings.alarmBoostGain ?? 2.4;
         const storedSong = songId ? await getAlarmAudio(songId).catch(() => null) : null;
         startAlarmSound(storedSong?.dataUrl, boost);
       }
       const q = getRandomStoicQuote();
       setLockAlert({
         kind: 'alarm',
-        title: customAlarm?.label || data.settings.alarmLabel || 'Rise & win the morning',
-        message:
-          'This boosted alarm rings with overdrive loudness and no snooze. Solve 3 math checks or type I AM AWAKE to silence it.',
+        title: customAlarm?.label || latest.settings.alarmLabel || 'Rise & win the morning',
+        message: 'This boosted alarm rings with overdrive loudness and no snooze. Solve 3 math checks or type I AM AWAKE to silence it.',
         quote: `${q.text} — ${q.author}`,
         alarmEndsAt: Date.now() + 30 * 60 * 1000,
       });
-      if (data.settings.stoicAutoVoice) {
-        requestStoicAI(
-          `strong alarm wake-up briefing (${customAlarm?.label || 'morning wake-up'}) urging the man to get out of bed right now`
-        ).then((line) => {
-          if (line) speakText(line);
-        });
+      if (latest.settings.stoicAutoVoice) {
+        const cached = cachedLine(latest, toDateKey(), 'brief:morning');
+        if (cached) {
+          void speakText(cached);
+        } else {
+          requestStoicAI(`strong alarm wake-up briefing (${customAlarm?.label || 'morning wake-up'}) urging the man to get out of bed right now`).then((line) => {
+            if (line) void speakText(line);
+          });
+        }
       }
     },
-    [
-      data.settings.alarmBoostGain,
-      data.settings.alarmLabel,
-      data.settings.alarmSoundId,
-      data.settings.soundAlerts,
-      data.settings.stoicAutoVoice,
-      requestStoicAI,
-      speakText,
-    ]
+    [requestStoicAI, speakText]
   );
 
   useEffect(() => {
     lockAlertRef.current = lockAlert;
   }, [lockAlert]);
-
   useEffect(() => {
     fireReminderRef.current = fireReminder;
   }, [fireReminder]);
-
   useEffect(() => {
     triggerAlarmRef.current = triggerAlarm;
   }, [triggerAlarm]);
 
   // Auto-stop unstoppable alarm after full 30-minute ring window
   useEffect(() => {
-    if (lockAlert?.kind === 'alarm' && lockAlert.alarmEndsAt && now.getTime() >= lockAlert.alarmEndsAt) {
-      stopAlarmSound();
-      setLockAlert(null);
+    if (!lockAlert) return;
+    if (lockAlert.kind === 'alarm' && lockAlert.alarmEndsAt) {
+      const left = lockAlert.alarmEndsAt - Date.now();
+      const t = window.setTimeout(() => {
+        stopAlarmSound();
+        setLockAlert(null);
+      }, Math.max(500, left));
+      return () => window.clearTimeout(t);
     }
-  }, [lockAlert, now]);
+  }, [lockAlert]);
 
   // Late-night phone guard (warns once per session if opened inside sleep window)
   useEffect(() => {
@@ -511,15 +588,10 @@ export default function App() {
       nightWarnedRef.current = true;
       const timer = window.setTimeout(() => {
         const q = getRandomStoicQuote();
-        pushLockAlert({
-          kind: 'night',
-          title: 'You should be resting right now',
-          message: `Your sleep window started. Put the phone down soon so tomorrow starts sharp and disciplined.`,
-          quote: `${q.text} — ${q.author}`,
-        });
+        pushLockAlert({ kind: 'night', title: 'You should be resting right now', message: 'Your sleep window started. Put the phone down soon so tomorrow starts sharp and disciplined.', quote: `${q.text} — ${q.author}` });
         if (data.settings.stoicAutoVoice) {
           requestStoicAI('late night phone usage warning urging user to sleep').then((line) => {
-            if (line) speakText(line);
+            if (line) void speakText(line);
           });
         }
       }, 1500);
@@ -535,90 +607,102 @@ export default function App() {
       batteryLastAlertMsRef.current = 0;
       return;
     }
-
     const alertBattery = () => {
       if (batterySilencedRef.current || battery.level === null) return;
       batteryLastAlertMsRef.current = Date.now();
       if (data.settings.soundAlerts) playBatteryAlertTone();
-      pushLockAlert({
-        kind: 'battery',
-        title: `Battery is low (${battery.level}%)`,
-        message: 'Plug in your charger now so your reminders and morning alarm stay alive. This alert repeats every 5 minutes until charging.',
-      });
-      if (data.settings.stoicAutoVoice) {
-        speakText(
-          `Heads up ${data.settings.name}. Your battery is at ${battery.level} percent. Please plug in your charger now.`
-        );
-      }
+      pushLockAlert({ kind: 'battery', title: `Battery is low (${battery.level}%)`, message: 'Plug in your charger now so your reminders and morning alarm stay alive. This alert repeats every 5 minutes until charging.' });
+      if (data.settings.stoicAutoVoice) speakText(`Heads up ${data.settings.name}. Your battery is at ${battery.level} percent. Please plug in your charger now.`);
     };
-
-    if (Date.now() - batteryLastAlertMsRef.current > 4.5 * 60 * 1000) {
-      alertBattery();
-    }
-
+    if (Date.now() - batteryLastAlertMsRef.current > 4.5 * 60 * 1000) alertBattery();
     const repeatId = window.setInterval(alertBattery, 5 * 60 * 1000);
     return () => window.clearInterval(repeatId);
   }, [battery.charging, battery.level, battery.low, data.settings.batteryAlerts, data.settings.name, data.settings.soundAlerts, data.settings.stoicAutoVoice, pushLockAlert, speakText]);
 
-  // Active Screen-Time Meter & Overuse Discipline Warning (stable interval — refs only, never re-created)
+  // ---- Every minute: screen-time meter, bed alerts, check-ins, quit milestones, phone reality ----
   useEffect(() => {
     const id = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       const latest = dataRef.current;
-      const todayKey = toDateKey();
+      const now = new Date();
+      const todayKey = toDateKey(now);
+      tickCountRef.current += 1;
       store.addScreenTimeMinutes(todayKey, 1);
       store.addOutOfBedMinutes(todayKey, 1);
 
       const bed = latest.bedEscape;
-      const curHour = new Date().getHours();
-      if (
-        bed?.inBedNow &&
-        curHour >= 7 &&
-        curHour < 22 &&
-        Date.now() - bedLastAlertMsRef.current > (bed.bedAlertIntervalMin || 45) * 60 * 1000
-      ) {
+      const curHour = now.getHours();
+      if (bed?.inBedNow && curHour >= 7 && curHour < 22 && Date.now() - bedLastAlertMsRef.current > (bed.bedAlertIntervalMin || 45) * 60 * 1000) {
         bedLastAlertMsRef.current = Date.now();
         if (latest.settings.soundAlerts) playReminderChime();
         if (latest.settings.stoicAutoVoice) {
-          speakTextRef.current(
-            `${latest.settings.name}, you marked yourself in bed during the day. Put the phone away, drop your feet on the floor, and start your 60 second bed escape.`
-          );
+          speakTextRef.current(`${latest.settings.name}, you marked yourself in bed during the day. Put the phone away, drop your feet on the floor, and start your 60 second bed escape.`);
         }
       }
 
       const usedHours = (latest.dailyLogs[todayKey]?.screenTimeHours || 0) + 1 / 60;
       const limitHours = latest.settings.screenTimeLimitHours ?? 3;
-      if (
-        (latest.settings.screenTimeAlertEnabled ?? true) &&
-        limitHours > 0 &&
-        usedHours >= limitHours &&
-        Date.now() - screenTimeLastWarnMsRef.current > 30 * 60 * 1000
-      ) {
+      if ((latest.settings.screenTimeAlertEnabled ?? true) && limitHours > 0 && usedHours >= limitHours && Date.now() - screenTimeLastWarnMsRef.current > 30 * 60 * 1000) {
         screenTimeLastWarnMsRef.current = Date.now();
         if (latest.settings.soundAlerts) playBatteryAlertTone();
-        pushLockAlert({
-          kind: 'screentime',
-          title: `Screen time hit ${usedHours.toFixed(1)}h today`,
-          message: `You crossed your ${limitHours}h daily screen limit. Put the phone down, rest your eyes, stretch, or drink water.`,
-          quote: 'Every hour stolen by your screen is an hour stolen from your real goals.',
-        });
-        if (latest.settings.stoicAutoVoice) {
-          speakTextRef.current(
-            `${latest.settings.name}, you have used ${usedHours.toFixed(1)} hours of screen time today. Put the phone down right now and reset.`
-          );
+        pushLockAlert({ kind: 'screentime', title: `Screen time hit ${usedHours.toFixed(1)}h today`, message: `You crossed your ${limitHours}h daily screen limit. Put the phone down, rest your eyes, stretch, or drink water.`, quote: 'Every hour stolen by your screen is an hour stolen from your real goals.' });
+        if (latest.settings.stoicAutoVoice) speakTextRef.current(`${latest.settings.name}, you have used ${usedHours.toFixed(1)} hours of screen time today. Put the phone down right now and reset.`);
+      }
+
+      // v2: "What are you doing right now?" on the configured interval while the app is open.
+      const lastSample = latest.activitySamples?.[0]?.at;
+      const minutesSince = lastSample ? (Date.now() - new Date(lastSample).getTime()) / 60000 : undefined;
+      const visibleMinutes = (Date.now() - visibleSinceRef.current) / 60000;
+      const decision = shouldAskCheckIn(latest.settings, minutesSince, now, visibleMinutes);
+      if (decision.ask && lockAlertRef.current?.kind !== 'alarm' && Date.now() - lastCheckInRef.current > 20 * 60 * 1000) {
+        lastCheckInRef.current = Date.now();
+        setCheckInOpen({ prompt: undefined });
+      }
+
+      // v2: quit milestones (zero-token celebration) + best-streak bookkeeping.
+      for (const q of latest.quitHabits || []) {
+        const due = dueMilestones(q, now);
+        if (due.length) {
+          store.updateQuitHabit(q.id, { milestonesHit: [...(q.milestonesHit || []), ...due], bestStreak: Math.max(q.bestStreak || 0, cleanDays(q.startedAt, now)) });
+          const biggest = due[due.length - 1];
+          showToast(`${biggest} day${biggest > 1 ? 's' : ''} clean on ${q.title} — milestone unlocked`, 'success');
+          if (latest.settings.stoicAutoVoice) speakTextRef.current(`${latest.settings.name}, ${biggest} days clean on ${q.title}. That is real discipline. Keep going.`);
+        } else {
+          const days = cleanDays(q.startedAt, now);
+          if (days > (q.bestStreak || 0)) store.updateQuitHabit(q.id, { bestStreak: days });
         }
+      }
+
+      // v2: Phone Reality — other-app usage from Android (every 15 minutes while open).
+      if (latest.settings.phoneRealityEnabled && isNativeApp() && tickCountRef.current % 15 === 0) {
+        void (async () => {
+          if (!(await hasUsageAccess())) return;
+          const usage = await queryOtherAppUsageToday();
+          if (!usage) return;
+          store.mergeAppUsage(todayKey, Object.fromEntries(usage.apps.map((a) => [a.name, a.minutes])));
+          const limits = latest.settings.phoneRealityPerAppLimits || {};
+          for (const app of usage.apps) {
+            const limit = limits[app.name] || limits[app.package];
+            if (limit && app.minutes >= limit && Date.now() - (phoneRealityWarnedRef.current[app.name] || 0) > 30 * 60 * 1000) {
+              phoneRealityWarnedRef.current[app.name] = Date.now();
+              pushLockAlert({ kind: 'screentime', title: `Phone Reality: ${app.name} at ${app.minutes}m`, message: `You passed your ${limit}-minute limit on ${app.name}. Close it and come back to your day.` });
+              if (latest.settings.stoicAutoVoice) speakTextRef.current(`${latest.settings.name}, ${app.name} has taken ${app.minutes} minutes today. Close it now.`);
+            }
+          }
+        })();
       }
     }, 60 * 1000);
     return () => window.clearInterval(id);
-  }, [pushLockAlert, store.addOutOfBedMinutes, store.addScreenTimeMinutes]);
+  }, [pushLockAlert, showToast, store]);
 
-  // ---- Scheduler: alarms, reminders, chimes, training slots, briefings ---------------------
-  // Runs every second (on the clock tick) and again whenever the app returns to the foreground,
-  // so alarms/reminders whose time passed while the phone was asleep are caught up.
+  // ---- Scheduler: alarms, reminders, chimes, training slots, briefings, medicine doses ----
+  // Runs every second (on an interval, not on render) and again whenever the app returns to
+  // the foreground, so alarms/reminders whose time passed while the phone was asleep are caught up.
   const schedulerTick = useCallback(
     (resume: boolean) => {
       const latest = dataRef.current;
-      runSchedulerTick(new Date(), latest, schedStateRef.current, {
+      const now = new Date();
+      runSchedulerTick(now, latest, schedStateRef.current, {
         markTriggered: store.markReminderTriggered,
         fireReminder: (rem) => fireReminderRef.current(rem),
         triggerAlarm: (alm) => triggerAlarmRef.current(alm),
@@ -629,7 +713,9 @@ export default function App() {
           if (latest.settings.stoicAutoVoice) speakTextRef.current(text);
         },
         openBriefing: (slot) => {
-          if (latest.settings.stoicAutoVoice) speakTextRef.current(buildVoiceBriefingText(latest, slot));
+          if (!latest.settings.stoicAutoVoice) return;
+          const cached = cachedLine(latest, toDateKey(now), `brief:${slot}`);
+          void speakTextRef.current(cached || buildVoiceBriefingText(latest, slot));
         },
         openNightAuditPrompt: () =>
           pushLockAlert({
@@ -639,41 +725,79 @@ export default function App() {
             quote: 'We suffer more in imagination than in reality — review the day clearly and sleep in peace.',
           }),
       }, { resume });
+
+      // v2 safety net: a dose whose time arrived but has no reminder of its own.
+      const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const todayKey = toDateKey(now);
+      for (const dose of dosesToday(latest.medicines || [], latest.medicationLogs, now, todayKey)) {
+        if (dose.time !== time || dose.status) continue;
+        const stamp = `${todayKey}_${dose.key}`;
+        if (firedDosesRef.current.has(stamp)) continue;
+        if (latest.reminders.some((r) => r.medicineId === dose.medicine.id && r.time === dose.time && r.enabled)) continue;
+        firedDosesRef.current.add(stamp);
+        const text = doseReminderText(dose);
+        if (latest.settings.soundAlerts) playReminderChime();
+        const cached = cachedLine(latest, todayKey, `med:${dose.key}`);
+        if (latest.settings.strictCheckIn) {
+          pushLockAlert({ kind: 'reminder', title: text.title, message: `${text.body}. Mark it taken or skipped.`, reminder: { id: `dose_${dose.key}`, title: text.title, category: 'Medicine', time: dose.time, intervalMinutes: 0, enabled: true, strict: true, speakAI: true, medicineId: dose.medicine.id }, quote: 'Take your medicine on time — consistency is discipline too.' });
+        } else {
+          showToast(text.body);
+        }
+        if (latest.settings.stoicAutoVoice && cached) speakTextRef.current(cached);
+      }
     },
-    [pushLockAlert, store.markReminderTriggered]
+    [pushLockAlert, showToast, store.markReminderTriggered]
   );
 
   useEffect(() => {
-    schedulerTick(false);
-  }, [now, schedulerTick]);
-
-  useEffect(() => {
+    const id = window.setInterval(() => schedulerTick(false), 1000);
     schedulerTick(true);
-    return onAppResume(() => {
+    const resume = onAppResume(() => {
+      visibleSinceRef.current = Date.now();
       schedulerTick(true);
       // Re-sync on resume: Android may have rebooted (pending notifications are lost after a reboot).
       void syncScheduledNotifications(buildNotificationPlan(dataRef.current));
+      void maybePreGenerate();
     });
+    return () => {
+      window.clearInterval(id);
+      resume();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [schedulerTick]);
 
-  // ---- Native: schedule real Android notifications for alarms & reminders ------------------
+  // ---- v2: pre-generate tomorrow's AI lines once per open (cheap, background, budget-aware) ----
+  const maybePreGenerate = useCallback(async () => {
+    const stamp = toDateKey();
+    if (linesTriggeredRef.current === stamp) return;
+    linesTriggeredRef.current = stamp;
+    await new Promise((r) => setTimeout(r, 6000));
+    await preGenerateLines(dataRef.current, { tempC: weather.tempC, condition: weather.condition }, battery, new Date(), store.setAiLines);
+    // Lines changed → refresh the notification bodies that carry them.
+    void syncScheduledNotifications(buildNotificationPlan(dataRef.current));
+  }, [battery, store.setAiLines, weather.condition, weather.tempC]);
+
+  // ---- Native: schedule real Android notifications for alarms, reminders, doses & nudges ----
   useEffect(() => {
     if (typeof document === 'undefined' || document.visibilityState !== 'visible') return;
-    void ensureNotificationPermission().then((granted) => {
-      if (granted) void syncScheduledNotifications(buildNotificationPlan(dataRef.current));
+    void ensureNotificationPermission().then(async (granted) => {
+      if (!granted) return;
+      // v2 one-time: ask for the permissions the 24/7 coach needs on Android.
+      try {
+        if (!localStorage.getItem(PERMS_ASKED_KEY)) {
+          localStorage.setItem(PERMS_ASKED_KEY, '1');
+          if (!(await canScheduleExactAlarms())) await requestExactAlarms();
+          if (!(await isIgnoringBatteryOptimizations())) await requestIgnoreBatteryOptimization();
+        }
+      } catch {
+        // Ignore
+      }
+      void syncScheduledNotifications(buildNotificationPlan(dataRef.current));
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    data.reminders,
-    data.customAlarms,
-    data.settings.alarmEnabled,
-    data.settings.wakeTime,
-    data.settings.alarmLabel,
-    data.settings.trainingSchedule,
-  ]);
+  }, [data.reminders, data.customAlarms, data.medicines, data.settings.alarmEnabled, data.settings.wakeTime, data.settings.alarmLabel, data.settings.trainingSchedule, data.settings.nudgeEveryMinutes, data.settings.activityCheckinEnabled, data.settings.bedTime]);
 
-  // Tapping a posted alarm/reminder notification opens the matching in-app lock.
+  // Tapping a posted alarm / reminder / dose / nudge / check-in notification opens the matching in-app flow.
   useEffect(() => {
     return onNotificationTap(({ extra }) => {
       if (!extra) return;
@@ -681,6 +805,13 @@ export default function App() {
       if (extra.coreAlarm === '1') {
         const alm = latest.customAlarms?.find((a) => a.id === extra.alarmId);
         if (lockAlertRef.current?.kind !== 'alarm') triggerAlarmRef.current(alm);
+      } else if (extra.coreCheckIn === '1') {
+        setCheckInOpen({ prompt: undefined });
+      } else if (extra.coreNudge === '1') {
+        setActiveTab('today');
+        setCheckInOpen({ prompt: 'I checked in on you — what are you doing right now?' });
+      } else if (extra.coreDose) {
+        setActiveTab('medicines');
       } else if (extra.reminderId) {
         const rem = latest.reminders.find((r) => r.id === extra.reminderId);
         if (rem) fireReminderRef.current(rem);
@@ -689,10 +820,30 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // ---- v2: agent bus — tools ask the shell to open things ----
+  useEffect(() => {
+    const offs = [
+      busOn('navigate', ({ tab }) => {
+        const target = String(tab) as NavTab;
+        if (VALID_TABS.has(target)) navigate(target);
+      }),
+      busOn('openPanic', () => setShowPanicModal(true)),
+      busOn('openBedEscape', () => setShowBedEscapeModal(true)),
+      busOn('openCheckIn', ({ prompt }) => setCheckInOpen({ prompt })),
+      busOn('speakNow', ({ text, style }) => {
+        const styleMap: Record<string, string> = { calm: 'Calm, warm, steady male mentor voice', energetic: 'High-energy, fired-up male coach voice', stern: 'Stern, direct, no-excuses male mentor voice' };
+        void speakCoachSpeech(text, dataRef.current.settings, styleMap[style || ''] || 'Deep, calm, authoritative, grounded male Stoic mentor voice', { isCue: false });
+      }),
+      busOn('toast', ({ text, kind }) => showToast(text, kind || 'info')),
+    ];
+    return () => offs.forEach((off) => off());
+  }, [navigate, showToast]);
+
   // Android back button: close overlays first, then return Home, then exit.
   useEffect(() => {
     return onBackButton(() => {
       if (lockAlertRef.current) return true; // lock modals are non-dismissable via back
+      if (checkInOpen) { setCheckInOpen(null); return true; }
       if (showBedEscapeModal) { setShowBedEscapeModal(false); return true; }
       if (showPanicModal) { setShowPanicModal(false); return true; }
       if (showPagesHub) { setShowPagesHub(false); return true; }
@@ -702,408 +853,21 @@ export default function App() {
       return false;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, showBedEscapeModal, showPanicModal, showPagesHub, showInstallModal, activeAlert, navigate]);
+  }, [activeTab, checkInOpen, showBedEscapeModal, showPanicModal, showPagesHub, showInstallModal, activeAlert, navigate]);
 
   // Roll the selected day forward at midnight so nothing is logged to "yesterday" by accident.
   const knownTodayRef = useRef(toDateKey());
   useEffect(() => {
-    const todayKey = toDateKey();
-    if (knownTodayRef.current !== todayKey) {
-      const previous = knownTodayRef.current;
-      knownTodayRef.current = todayKey;
-      setSelectedDate((prev) => (prev === previous ? todayKey : prev));
-    }
-  }, [now]);
-
-  // Execute real Gemini agent tool calls directly on the Core store
-  const executeAgentActions = useCallback(
-    (actions: AgentAction[]): string[] => {
-      const today = toDateKey();
-      const labels: string[] = [];
-
-      for (const action of actions) {
-        const a = action.args || {};
-        switch (action.name) {
-          case 'log_water': {
-            const amt = Math.max(50, Number(a.amountMl) || 250);
-            store.addWater(today, amt);
-            labels.push(`+${amt}ml water`);
-            break;
-          }
-          case 'add_habit': {
-            const title = String(a.title || '').trim();
-            if (title) {
-              const cat = (['Health', 'Mind', 'Work', 'Growth'].includes(String(a.category))
-                ? String(a.category)
-                : 'Health') as HabitCategory;
-              const type = a.type === 'target' ? 'target' : 'boolean';
-              store.addHabit({
-                title,
-                category: cat,
-                type,
-                target: type === 'target' ? Math.max(1, Number(a.target) || 10) : 1,
-                unit: type === 'target' ? String(a.unit || 'min') : 'done',
-              });
-              labels.push(`Added habit: ${title}`);
-            }
-            break;
-          }
-          case 'toggle_habit': {
-            const q = String(a.titleMatch || '').toLowerCase();
-            const match = data.habits.find((h) => h.title.toLowerCase().includes(q));
-            if (match) {
-              const done = Boolean(a.completed);
-              store.setHabitValue(
-                today,
-                match.id,
-                done ? (match.type === 'boolean' ? 1 : match.target) : 0
-              );
-              labels.push(`${done ? 'Completed' : 'Unchecked'}: ${match.title}`);
-            }
-            break;
-          }
-          case 'add_task': {
-            const title = String(a.title || '').trim();
-            if (title) {
-              const priority = (['High', 'Medium', 'Low'].includes(String(a.priority))
-                ? String(a.priority)
-                : 'Medium') as TaskPriority;
-              store.addTask({
-                title,
-                priority,
-                category: String(a.category || 'Personal'),
-                dueDate: today,
-              });
-              labels.push(`Added task: ${title}`);
-            }
-            break;
-          }
-          case 'complete_task': {
-            const q = String(a.titleMatch || '').toLowerCase();
-            const match = data.tasks.find((t) => !t.completed && t.title.toLowerCase().includes(q));
-            if (match) {
-              store.toggleTask(match.id);
-              labels.push(`Done: ${match.title}`);
-            }
-            break;
-          }
-          case 'add_counter': {
-            const title = String(a.title || '').trim();
-            if (title) {
-              store.addCounter({
-                title,
-                unit: String(a.unit || (a.kind === 'streak' ? 'days' : 'times')),
-                step: Math.max(1, Number(a.step) || 1),
-                value: 0,
-                goal: a.goal ? Number(a.goal) : undefined,
-                kind: a.kind === 'streak' ? 'streak' : 'count',
-              });
-              labels.push(`Added counter: ${title}`);
-            }
-            break;
-          }
-          case 'update_counter': {
-            const q = String(a.titleMatch || '').toLowerCase();
-            const match = data.counters.find((c) => c.title.toLowerCase().includes(q));
-            if (match) {
-              const delta = Number(a.delta) || 1;
-              store.stepCounter(match.id, delta);
-              labels.push(`${match.title}: ${delta > 0 ? `+${delta}` : delta}`);
-            }
-            break;
-          }
-          case 'log_mood_energy': {
-            const patch: { mood?: number; energy?: number } = {};
-            if (a.mood !== undefined) patch.mood = Math.max(1, Math.min(5, Math.round(Number(a.mood))));
-            if (a.energy !== undefined) patch.energy = Math.max(1, Math.min(5, Math.round(Number(a.energy))));
-            store.updateDailyMetrics(today, patch);
-            labels.push('Logged mood/energy');
-            break;
-          }
-          case 'log_sleep': {
-            const hours = Math.max(0, Math.min(16, Number(a.hours) || 7.5));
-            const patch: { sleepHours: number; sleepQuality?: number } = { sleepHours: hours };
-            if (a.quality !== undefined) patch.sleepQuality = Math.max(1, Math.min(5, Math.round(Number(a.quality))));
-            store.updateDailyMetrics(today, patch);
-            labels.push(`Sleep: ${hours}h`);
-            break;
-          }
-          case 'log_workout': {
-            const minutes = Math.max(1, Number(a.minutes) || 20);
-            store.addWorkoutMinutes(today, minutes, String(a.workoutType || 'Workout'));
-            labels.push(`Workout: +${minutes}m`);
-            break;
-          }
-          case 'log_screen_time': {
-            const hours = Math.max(0, Math.min(24, Number(a.hours) || 0));
-            store.updateDailyMetrics(today, { screenTimeHours: hours });
-            labels.push(`Screen time: ${hours}h`);
-            break;
-          }
-          case 'add_reminder': {
-            const title = String(a.title || '').trim();
-            if (title) {
-              const allowed = ['Water', 'Breathing', 'Gym', 'Focus', 'Sleep', 'Stoic', 'Meal', 'Care', 'Room', 'Wake', 'Posture', 'General'];
-              const cat = (allowed.includes(String(a.category)) ? String(a.category) : 'General') as ReminderCategory;
-              store.addReminder({
-                title,
-                category: cat,
-                time: String(a.time || '09:00'),
-                intervalMinutes: Math.max(0, Number(a.intervalMinutes) || 0),
-                enabled: true,
-                strict: ['Water', 'Breathing', 'Gym', 'Sleep', 'Wake', 'Room'].includes(cat),
-                speakAI: true,
-              });
-              labels.push(`Reminder: ${title}`);
-            }
-            break;
-          }
-          case 'remove_habit': {
-            const q = String(a.titleMatch || '').toLowerCase();
-            const match = data.habits.find((h) => h.title.toLowerCase().includes(q));
-            if (match) {
-              store.deleteHabit(match.id);
-              labels.push(`Removed habit: ${match.title}`);
-            }
-            break;
-          }
-          case 'remove_task': {
-            const q = String(a.titleMatch || '').toLowerCase();
-            const match = data.tasks.find((t) => t.title.toLowerCase().includes(q));
-            if (match) {
-              store.deleteTask(match.id);
-              labels.push(`Removed task: ${match.title}`);
-            }
-            break;
-          }
-          case 'remove_reminder': {
-            const q = String(a.titleMatch || '').toLowerCase();
-            const match = data.reminders.find((r) => r.title.toLowerCase().includes(q));
-            if (match) {
-              store.deleteReminder(match.id);
-              labels.push(`Removed reminder: ${match.title}`);
-            }
-            break;
-          }
-          case 'log_meal': {
-            const type = (['Breakfast', 'Lunch', 'Dinner', 'Snack'].includes(String(a.type))
-              ? String(a.type)
-              : 'Snack') as MealType;
-            const desc = String(a.description || '').trim();
-            if (desc) {
-              const d = new Date();
-              store.addMeal({
-                date: today,
-                type,
-                description: desc,
-                calories: a.calories ? Number(a.calories) : undefined,
-                proteinGrams: a.proteinGrams ? Number(a.proteinGrams) : undefined,
-                carbsGrams: a.carbsGrams ? Number(a.carbsGrams) : undefined,
-                fatGrams: a.fatGrams ? Number(a.fatGrams) : undefined,
-                time: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
-              });
-              labels.push(`Logged ${type}: ${desc}`);
-            }
-            break;
-          }
-          case 'log_care': {
-            const item = String(a.item || '') as keyof DailyChecklist;
-            const allowedCare: Array<keyof DailyChecklist> = [
-              'bath',
-              'skincareAm',
-              'skincarePm',
-              'makeBed',
-              'openWindows',
-              'cleanRoom',
-              'sunlight',
-              'coldShower',
-              'stepsDone',
-              'brushAm',
-              'brushEve',
-              'brushNight',
-              'faceWashAm',
-              'faceWashEve',
-              'faceWashNight',
-            ];
-            if (allowedCare.includes(item)) {
-              const done = a.done === undefined ? true : Boolean(a.done);
-              store.toggleCareCheck(today, item, done);
-              labels.push(`Updated ${item}: ${done ? 'done' : 'pending'}`);
-            }
-            break;
-          }
-          case 'log_shampoo': {
-            const washDate = String(a.date || today);
-            store.logShampooWash(washDate);
-            labels.push(`Logged shampoo wash (${washDate})`);
-            break;
-          }
-          case 'log_book_pages': {
-            const pages = Math.max(1, Number(a.pages) || 10);
-            const titleMatch = String(a.bookTitle || '').toLowerCase();
-            const books = data.books || [];
-            const targetBook =
-              (titleMatch ? books.find((b) => b.title.toLowerCase().includes(titleMatch)) : undefined) ||
-              books.find((b) => !b.completed) ||
-              books[0];
-            if (targetBook) {
-              store.logBookPages(targetBook.id, pages, today);
-              labels.push(`Logged +${pages} pages in ${targetBook.title}`);
-            } else {
-              const prevPages = data.dailyLogs[today]?.pagesRead || 0;
-              store.updateDailyMetrics(today, { pagesRead: prevPages + pages });
-              labels.push(`Logged +${pages} pages read`);
-            }
-            break;
-          }
-          case 'add_custom_alarm': {
-            const label = String(a.label || 'Custom Alarm').trim();
-            const time = String(a.time || '07:00').trim();
-            const boostGain = Math.max(1, Math.min(2.8, Number(a.boostGain) || 2.4));
-            store.addCustomAlarm({
-              label,
-              time,
-              enabled: true,
-              soundId: data.settings.alarmSoundId,
-              soundName: data.settings.alarmSoundName,
-              boostGain,
-              hardUnlock: true,
-            });
-            labels.push(`Added ${label} at ${time}`);
-            break;
-          }
-          case 'set_alarm': {
-            const patch: { wakeTime?: string; alarmEnabled?: boolean; alarmLabel?: string } = {};
-            if (a.time) patch.wakeTime = String(a.time);
-            if (a.enabled !== undefined) patch.alarmEnabled = Boolean(a.enabled);
-            if (a.label) patch.alarmLabel = String(a.label);
-            store.updateSettings(patch);
-            labels.push(`Alarm updated${patch.wakeTime ? ` to ${patch.wakeTime}` : ''}`);
-            break;
-          }
-          case 'add_routine_step': {
-            const period = a.period === 'Evening' ? 'Evening' : 'Morning';
-            const title = String(a.title || '').trim();
-            const rtn = data.routines.find((r) => r.period === period) || data.routines[0];
-            if (title && rtn) {
-              store.addRoutineStep(rtn.id, title, Math.max(1, Number(a.minutes) || 5));
-              labels.push(`Added to ${period} routine: ${title}`);
-            }
-            break;
-          }
-          case 'add_journal': {
-            store.addJournalEntry({
-              date: today,
-              mood: Math.max(1, Math.min(5, Number(a.mood) || 4)),
-              win: String(a.win || ''),
-              lesson: String(a.lesson || ''),
-              gratitude: String(a.gratitude || ''),
-              note: String(a.note || ''),
-            });
-            labels.push('Saved journal entry');
-            break;
-          }
-          case 'navigate_tab': {
-            const raw = String(a.tab || 'today') as NavTab;
-            const target: NavTab = VALID_TABS.has(raw) ? raw : 'today';
-            navigate(target);
-            labels.push(`Opened ${target}`);
-            break;
-          }
-          case 'log_quit_craving': {
-            const q = String(a.habitMatch || '').toLowerCase();
-            const match = (data.quitHabits || []).find(
-              (h) => h.title.toLowerCase().includes(q) || h.category.toLowerCase().includes(q)
-            );
-            if (match) {
-              if (a.outcome === 'reset') {
-                store.resetQuitHabit(match.id);
-                labels.push(`Reset ${match.title}`);
-              } else {
-                store.recordCravingDefeated(match.id);
-                labels.push(`Craving beaten: ${match.title} (+1)`);
-              }
-            }
-            break;
-          }
-          case 'log_booster': {
-            const q = String(a.titleMatch || '').toLowerCase();
-            const match = (data.healthBoosters || []).find((b) =>
-              b.title.toLowerCase().includes(q)
-            );
-            if (match) {
-              const done = a.done === undefined ? true : Boolean(a.done);
-              store.toggleBooster(today, match.id, done);
-              labels.push(`${match.title}: ${done ? 'done' : 'pending'}`);
-            }
-            break;
-          }
-          case 'log_bed_escape': {
-            const action = String(a.action || 'open_mission');
-            if (action === 'open_mission') {
-              setShowBedEscapeModal(true);
-              labels.push('Launched 60s Bed Escape');
-            } else if (action === 'out_of_bed') {
-              store.recordBedEscape(today);
-              labels.push('Marked OUT of bed (+1 win)');
-            } else if (action === 'in_bed') {
-              store.setBedStatus(true);
-              labels.push('Marked IN bed');
-            }
-            break;
-          }
-          case 'log_expense': {
-            const amount = Math.max(0.01, Number(a.amount) || 0);
-            const label = String(a.label || 'Expense').trim();
-            const cat = (['Food', 'Needs', 'Impulse', 'Bills', 'Other'].includes(String(a.category))
-              ? String(a.category)
-              : 'Other') as 'Food' | 'Needs' | 'Impulse' | 'Bills' | 'Other';
-            if (amount > 0 && label) {
-              store.addExpense({ date: today, amount, label, category: cat });
-              labels.push(`Logged $${amount.toFixed(2)}: ${label}`);
-            }
-            break;
-          }
-          case 'toggle_no_spend': {
-            store.toggleNoSpendDay(today);
-            labels.push('Toggled No-Spend day');
-            break;
-          }
-          case 'lock_morning_contract': {
-            const rawWins = Array.isArray(a.wins) ? a.wins.map((w) => String(w || '').trim()).filter(Boolean) : [];
-            if (rawWins.length > 0) {
-              store.saveMorningContract(today, rawWins.slice(0, 3), true);
-              labels.push(`Locked ${Math.min(3, rawWins.length)} Must-Wins`);
-            }
-            break;
-          }
-          case 'open_panic_reset': {
-            setShowPanicModal(true);
-            labels.push('Opened 90s Panic Reset');
-            break;
-          }
-          default:
-            break;
-        }
+    const id = window.setInterval(() => {
+      const todayKey = toDateKey();
+      if (knownTodayRef.current !== todayKey) {
+        const previous = knownTodayRef.current;
+        knownTodayRef.current = todayKey;
+        setSelectedDate((prev) => (prev === previous ? todayKey : prev));
       }
-      return labels;
-    },
-    [
-      data.books,
-      data.counters,
-      data.dailyLogs,
-      data.habits,
-      data.healthBoosters,
-      data.quitHabits,
-      data.reminders,
-      data.routines,
-      data.settings.alarmSoundId,
-      data.settings.alarmSoundName,
-      data.tasks,
-      navigate,
-      store,
-    ]
-  );
+    }, 30 * 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const handleInstallButton = async () => {
     if (isInstallable) {
@@ -1114,78 +878,72 @@ export default function App() {
     }
   };
 
+  const handleCheckInSubmit = useCallback(
+    (activity: string, verdict?: 'good' | 'neutral' | 'bad' | 'unclear') => {
+      const now = new Date();
+      store.addActivitySample({ at: now.toISOString(), date: toDateKey(now), hour: now.getHours(), activity, verdict: verdict || 'neutral', source: 'user' });
+      lastCheckInRef.current = Date.now();
+    },
+    [store]
+  );
+
+  const memoMore = useMemo(() => {
+    const base = {
+      data,
+      isInstallable,
+      isInstalled,
+      isIOS,
+      onInstallApp: install,
+      onOpenInstallModal: () => setShowInstallModal(true),
+      onNavigate: navigate,
+      onToggleTheme: store.toggleTheme,
+      onUpdateSettings: store.updateSettings,
+      onToggleModule: store.toggleModule,
+      onLogFocus: store.logFocusSession,
+      onAddJournal: store.addJournalEntry,
+      onDeleteJournal: store.deleteJournalEntry,
+      onExport: store.exportData,
+      onImport: store.importData,
+      onResetEmpty: store.resetToEmpty,
+      onRestoreSample: store.restoreSampleData,
+    };
+    return { focus: { ...base, forcedSection: 'focus' as const }, journal: { ...base, forcedSection: 'journal' as const }, settings: { ...base, forcedSection: 'settings' as const } };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, isInstallable, isInstalled, isIOS, navigate, store]);
+
   return (
     <div className="min-h-screen bg-[#F5F7FA] dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 flex flex-col md:flex-row">
-      {/* Spacious Grouped Desktop Sidebar (16 dedicated pages) */}
+      {/* Spacious Grouped Desktop Sidebar (dedicated pages) */}
       <aside className="hidden md:flex md:flex-col md:w-[258px] md:shrink-0 md:sticky md:top-0 md:h-screen bg-white dark:bg-[#0F151D] border-r border-slate-200 dark:border-slate-800/90 px-4 py-5 justify-between">
         <div className="flex flex-col min-h-0 flex-1 gap-5">
           <div className="flex items-center justify-between px-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => navigate('today')}
-              className="flex items-center gap-2.5 text-left"
-            >
+            <button type="button" onClick={() => navigate('today')} className="flex items-center gap-2.5 text-left">
               <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true" className="shrink-0">
                 <rect width="32" height="32" rx="8" className="fill-slate-900 dark:fill-slate-800" />
-                <circle
-                  cx="16"
-                  cy="16"
-                  r="9"
-                  fill="none"
-                  stroke="#14B8A6"
-                  strokeWidth="2.8"
-                  strokeDasharray="42 57"
-                  strokeLinecap="round"
-                  transform="rotate(-90 16 16)"
-                />
+                <circle cx="16" cy="16" r="9" fill="none" stroke="#14B8A6" strokeWidth="2.8" strokeDasharray="42 57" strokeLinecap="round" transform="rotate(-90 16 16)" />
                 <circle cx="16" cy="16" r="3.4" fill="#14B8A6" />
               </svg>
               <div className="leading-tight">
-                <span className="text-lg font-bold tracking-tight font-[var(--font-display)] text-slate-900 dark:text-white whitespace-nowrap">
-                  Core
-                </span>
-                <p className="text-[10px] font-mono text-slate-400 tabular-nums">
-                  {formatTime12h(now)}
-                </p>
+                <span className="text-lg font-bold tracking-tight font-[var(--font-display)] text-slate-900 dark:text-white whitespace-nowrap">Core</span>
+                <HeaderClock />
               </div>
             </button>
-
             {battery.supported && battery.level !== null && (
-              <span
-                className={`text-[11px] font-mono tabular-nums inline-flex items-center gap-1 ${
-                  battery.low ? 'text-rose-500 font-semibold' : 'text-slate-400'
-                }`}
-              >
-                {battery.charging ? (
-                  <BatteryCharging className="w-3.5 h-3.5 text-emerald-500" />
-                ) : battery.low ? (
-                  <BatteryLow className="w-3.5 h-3.5" />
-                ) : null}
+              <span className={`text-[11px] font-mono tabular-nums inline-flex items-center gap-1 ${battery.low ? 'text-rose-500 font-semibold' : 'text-slate-400'}`}>
+                {battery.charging ? <BatteryCharging className="w-3.5 h-3.5 text-emerald-500" /> : battery.low ? <BatteryLow className="w-3.5 h-3.5" /> : null}
                 {battery.level}%
               </span>
             )}
           </div>
-
           <nav className="flex-1 overflow-y-auto space-y-5 pr-1 no-scrollbar" aria-label="Main navigation">
             {SIDEBAR_GROUPS.map((group) => (
               <div key={group.title} className="space-y-1">
-                <p className="px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                  {group.title}
-                </p>
+                <p className="px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">{group.title}</p>
                 {group.items.map((item) => {
                   const Icon = item.icon;
                   const active = activeTab === item.id;
                   return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => navigate(item.id)}
-                      className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors whitespace-nowrap ${
-                        active
-                          ? 'bg-teal-50 text-teal-800 dark:bg-teal-500/15 dark:text-teal-300'
-                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white'
-                      }`}
-                    >
+                    <button key={item.id} type="button" onClick={() => navigate(item.id)} className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors whitespace-nowrap ${active ? 'bg-teal-50 text-teal-800 dark:bg-teal-500/15 dark:text-teal-300' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white'}`}>
                       <Icon className="w-[17px] h-[17px] shrink-0" />
                       <span>{item.label}</span>
                     </button>
@@ -1195,483 +953,143 @@ export default function App() {
             ))}
           </nav>
         </div>
-
-        {/* Always-Visible Install / Download Button + Theme Toggle */}
         <div className="space-y-2 pt-4 border-t border-slate-100 dark:border-slate-800/80 shrink-0">
-          <button
-            type="button"
-            onClick={handleInstallButton}
-            className="w-full h-10 rounded-xl bg-teal-600 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 hover:bg-teal-700 active:scale-95 transition whitespace-nowrap"
-          >
+          <button type="button" onClick={handleInstallButton} className="w-full h-10 rounded-xl bg-teal-600 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 hover:bg-teal-700 active:scale-95 transition whitespace-nowrap">
             <Download className="w-3.5 h-3.5" />
             {isInstalled ? 'App Info' : 'Download / Install'}
           </button>
-          <button
-            type="button"
-            onClick={store.toggleTheme}
-            className="w-full h-10 px-3 rounded-xl flex items-center gap-2.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors whitespace-nowrap"
-          >
-            {data.settings.theme === 'dark' ? (
-              <>
-                <Sun className="w-4 h-4" />
-                Light Mode
-              </>
-            ) : (
-              <>
-                <Moon className="w-4 h-4" />
-                Dark Mode
-              </>
-            )}
+          <button type="button" onClick={store.toggleTheme} className="w-full h-10 px-3 rounded-xl flex items-center gap-2.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors whitespace-nowrap">
+            {data.settings.theme === 'dark' ? (<><Sun className="w-4 h-4" />Light Mode</>) : (<><Moon className="w-4 h-4" />Dark Mode</>)}
           </button>
         </div>
       </aside>
 
       {/* Mobile Top Bar (54px) with 12-hour Clock & ALWAYS-VISIBLE Install Button */}
       <header className="md:hidden sticky top-0 z-30 h-[54px] px-4 bg-white/95 dark:bg-[#0F151D]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 pt-safe">
-        <button
-          type="button"
-          onClick={() => navigate('today')}
-          className="flex items-center gap-2 whitespace-nowrap shrink-0"
-        >
+        <button type="button" onClick={() => navigate('today')} className="flex items-center gap-2 whitespace-nowrap shrink-0">
           <svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true">
             <rect width="32" height="32" rx="8" className="fill-slate-900 dark:fill-slate-800" />
-            <circle
-              cx="16"
-              cy="16"
-              r="9"
-              fill="none"
-              stroke="#14B8A6"
-              strokeWidth="2.8"
-              strokeDasharray="42 57"
-              strokeLinecap="round"
-              transform="rotate(-90 16 16)"
-            />
+            <circle cx="16" cy="16" r="9" fill="none" stroke="#14B8A6" strokeWidth="2.8" strokeDasharray="42 57" strokeLinecap="round" transform="rotate(-90 16 16)" />
             <circle cx="16" cy="16" r="3.4" fill="#14B8A6" />
           </svg>
-          <span className="text-base font-bold tracking-tight font-[var(--font-display)] text-slate-900 dark:text-white">
-            Core
-          </span>
-          <span className="text-[11px] font-mono text-slate-400 tabular-nums ml-1">
-            {formatTime12h(now)}
-          </span>
+          <span className="text-base font-bold tracking-tight font-[var(--font-display)] text-slate-900 dark:text-white">Core</span>
+          <HeaderClock className="text-[11px] font-mono text-slate-400 tabular-nums ml-1" />
         </button>
-
         <div className="flex items-center gap-1.5 shrink-0">
           {focusTimer.running && (
-            <button
-              type="button"
-              onClick={() => navigate('focus')}
-              aria-label="Focus session in progress — open Focus timer"
-              className="h-9 px-2.5 rounded-lg bg-teal-50 dark:bg-teal-500/15 text-teal-700 dark:text-teal-300 text-xs font-mono tabular-nums inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition"
-            >
+            <button type="button" onClick={() => navigate('focus')} aria-label="Focus session in progress — open Focus timer" className="h-9 px-2.5 rounded-lg bg-teal-50 dark:bg-teal-500/15 text-teal-700 dark:text-teal-300 text-xs font-mono tabular-nums inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition">
               <span className="w-1.5 h-1.5 rounded-full bg-teal-500 animate-pulse" />
               {formatFocusClock(focusTimer.secondsLeft)}
             </button>
           )}
           {!isInstalled && !isNativeApp() && (
-            <button
-              type="button"
-              onClick={handleInstallButton}
-              className="h-9 px-3 rounded-lg bg-teal-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition"
-            >
+            <button type="button" onClick={handleInstallButton} className="h-9 px-3 rounded-lg bg-teal-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition">
               <Download className="w-3.5 h-3.5" />
               Install
             </button>
           )}
-          <button
-            type="button"
-            onClick={store.toggleTheme}
-            aria-label="Toggle theme"
-            className="h-9 w-9 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
+          <button type="button" onClick={store.toggleTheme} aria-label="Toggle theme" className="h-9 w-9 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">
             {data.settings.theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
         </div>
       </header>
 
-      {/* Main Content Area (16 dedicated spacious pages) */}
+      {/* Main Content Area */}
       <main className="flex-1 min-w-0 px-4 sm:px-8 lg:px-12 py-6 sm:py-9 pb-24 md:pb-14">
         <div className="max-w-6xl mx-auto">
-        <Suspense fallback={<PageFallback />}>
-          {activeTab === 'today' && (
-            <TodayView
-              data={data}
-              selectedDate={selectedDate}
-              now={now}
-              battery={battery}
-              weather={weather}
-              speakingStoic={speakingStoic}
-              onSelectDate={setSelectedDate}
-              onToggleHabit={store.toggleHabit}
-              onSetHabitValue={store.setHabitValue}
-              onAddWater={store.addWater}
-              onUpdateDaily={store.updateDailyMetrics}
-              onToggleTask={store.toggleTask}
-              onToggleRoutineStep={store.toggleRoutineStep}
-              onQuickAddTask={(title) =>
-                store.addTask({
-                  title,
-                  priority: 'Medium',
-                  category: 'Personal',
-                  dueDate: selectedDate,
-                })
-              }
-              onAddJournalNote={(note) =>
-                store.addJournalEntry({
-                  date: selectedDate,
-                  mood: data.dailyLogs[selectedDate]?.mood || 4,
-                  win: '',
-                  lesson: '',
-                  gratitude: '',
-                  note,
-                })
-              }
-              onNavigate={navigate}
-              onSpeakBriefing={speakBriefing}
-              onStopSpeaking={stopSpeaking}
-              onRequestStoicAI={() => requestStoicAI('daily Stoic discipline drop')}
-              onTestCheckIn={() => {
-                const waterRem = data.reminders.find((r) => r.category === 'Water') || data.reminders[0];
-                if (waterRem) {
-                  pushLockAlert({
-                    kind: 'reminder',
-                    title: waterRem.title,
-                    message: `It’s ${formatTime12h(new Date())}. Check in to build relentless daily discipline.`,
-                    reminder: waterRem,
-                    quote: getRandomStoicQuote().text,
-                  });
-                }
-              }}
-              onOpenPanic={() => setShowPanicModal(true)}
-              onToggleBooster={store.toggleBooster}
-              onToggleCare={store.toggleCareCheck}
-              onSetBedStatus={store.setBedStatus}
-              onOpenBedEscape={() => setShowBedEscapeModal(true)}
-            />
-          )}
-
-          {activeTab === 'habits' && (
-            <TrackersView
-              forcedSection="habits"
-              data={data}
-              selectedDate={selectedDate}
-              onAddHabit={store.addHabit}
-              onDeleteHabit={store.deleteHabit}
-              onToggleHabit={store.toggleHabit}
-              onSetHabitValue={store.setHabitValue}
-              onAddCounter={store.addCounter}
-              onStepCounter={store.stepCounter}
-              onResetCounter={store.resetCounter}
-              onDeleteCounter={store.deleteCounter}
-              onAddWater={store.addWater}
-              onUpdateDaily={store.updateDailyMetrics}
-            />
-          )}
-
-          {activeTab === 'counters' && (
-            <TrackersView
-              forcedSection="counters"
-              data={data}
-              selectedDate={selectedDate}
-              onAddHabit={store.addHabit}
-              onDeleteHabit={store.deleteHabit}
-              onToggleHabit={store.toggleHabit}
-              onSetHabitValue={store.setHabitValue}
-              onAddCounter={store.addCounter}
-              onStepCounter={store.stepCounter}
-              onResetCounter={store.resetCounter}
-              onDeleteCounter={store.deleteCounter}
-              onAddWater={store.addWater}
-              onUpdateDaily={store.updateDailyMetrics}
-            />
-          )}
-
-          {activeTab === 'tasks' && (
-            <TasksView
-              forcedSection="tasks"
-              data={data}
-              onAddTask={store.addTask}
-              onToggleTask={store.toggleTask}
-              onDeleteTask={store.deleteTask}
-              onAddGoal={store.addGoal}
-              onUpdateGoalProgress={store.updateGoalProgress}
-              onToggleMilestone={store.toggleMilestone}
-              onAddMilestone={store.addMilestone}
-              onDeleteGoal={store.deleteGoal}
-              onToggleRoutineStep={store.toggleRoutineStep}
-              onResetRoutine={store.resetRoutine}
-              onAddRoutineStep={store.addRoutineStep}
-              onDeleteRoutineStep={store.deleteRoutineStep}
-              onAddRoutine={store.addRoutine}
-            />
-          )}
-
-          {activeTab === 'routines' && (
-            <TasksView
-              forcedSection="routines"
-              data={data}
-              onAddTask={store.addTask}
-              onToggleTask={store.toggleTask}
-              onDeleteTask={store.deleteTask}
-              onAddGoal={store.addGoal}
-              onUpdateGoalProgress={store.updateGoalProgress}
-              onToggleMilestone={store.toggleMilestone}
-              onAddMilestone={store.addMilestone}
-              onDeleteGoal={store.deleteGoal}
-              onToggleRoutineStep={store.toggleRoutineStep}
-              onResetRoutine={store.resetRoutine}
-              onAddRoutineStep={store.addRoutineStep}
-              onDeleteRoutineStep={store.deleteRoutineStep}
-              onAddRoutine={store.addRoutine}
-            />
-          )}
-
-          {activeTab === 'goals' && (
-            <TasksView
-              forcedSection="goals"
-              data={data}
-              onAddTask={store.addTask}
-              onToggleTask={store.toggleTask}
-              onDeleteTask={store.deleteTask}
-              onAddGoal={store.addGoal}
-              onUpdateGoalProgress={store.updateGoalProgress}
-              onToggleMilestone={store.toggleMilestone}
-              onAddMilestone={store.addMilestone}
-              onDeleteGoal={store.deleteGoal}
-              onToggleRoutineStep={store.toggleRoutineStep}
-              onResetRoutine={store.resetRoutine}
-              onAddRoutineStep={store.addRoutineStep}
-              onDeleteRoutineStep={store.deleteRoutineStep}
-              onAddRoutine={store.addRoutine}
-            />
-          )}
-
-          {activeTab === 'water' && (
-            <WaterPage
-              data={data}
-              onAddWater={store.addWater}
-              onResetWater={(dk) => store.updateDailyMetrics(dk, { waterMl: 0 })}
-              onToggleReminder={store.toggleReminder}
-              onAddWaterReminder={() =>
-                store.addReminder({
-                  title: 'Drink 250ml water',
-                  category: 'Water',
-                  time: '09:00',
-                  intervalMinutes: 60,
-                  enabled: true,
-                  strict: true,
-                })
-              }
-            />
-          )}
-
-          {activeTab === 'breathing' && (
-            <BreathingPage data={data} onOpenReminders={() => navigate('reminders')} />
-          )}
-
-          {activeTab === 'discipline' && (
-            <DisciplinePage
-              data={data}
-              onOpenPanic={() => setShowPanicModal(true)}
-              onSaveContract={store.saveMorningContract}
-              onSaveNightAudit={store.saveNightAudit}
-              onAddTrigger={store.addTriggerLog}
-              onDeleteTrigger={store.deleteTriggerLog}
-              onAddProof={store.addProofPhoto}
-              onUpdateProofVerification={store.updateProofVerification}
-              onDeleteProof={store.deleteProofPhoto}
-              onAddExpense={store.addExpense}
-              onDeleteExpense={store.deleteExpense}
-              onToggleNoSpend={store.toggleNoSpendDay}
-              onUpdateDailyMetrics={store.updateDailyMetrics}
-              onToggleCareCheck={store.toggleCareCheck}
-              onUpdateSettings={store.updateSettings}
-              onAddMeasurement={store.addMeasurement}
-              onDeleteMeasurement={store.deleteMeasurement}
-              onStartChallenge={store.startChallenge}
-              onCheckInChallenge={store.checkInChallengeDay}
-              onResetChallenge={store.resetChallenge}
-              onAddBook={store.addBook}
-              onLogBookPages={store.logBookPages}
-              onDeleteBook={store.deleteBook}
-            />
-          )}
-
-          {activeTab === 'quit' && (
-            <AddictionPage
-              data={data}
-              onAddQuitHabit={store.addQuitHabit}
-              onDeleteQuitHabit={store.deleteQuitHabit}
-              onRecordCravingDefeated={store.recordCravingDefeated}
-              onResetQuitHabit={store.resetQuitHabit}
-              onToggleBooster={store.toggleBooster}
-              onAddHealthBooster={store.addHealthBooster}
-              onDeleteHealthBooster={store.deleteHealthBooster}
-              onSetBedStatus={store.setBedStatus}
-              onUpdateBedEscapeSettings={store.updateBedEscapeSettings}
-              onOpenBedEscape={() => setShowBedEscapeModal(true)}
-              onOpenPanicReset={() => setShowPanicModal(true)}
-              onNavigate={navigate}
-            />
-          )}
-
-          {activeTab === 'gym' && (
-            <GymPage
-              data={data}
-              onAddWorkoutMinutes={store.addWorkoutMinutes}
-              onUpdateSettings={store.updateSettings}
-              onOpenTimers={() => navigate('timers')}
-              onRecordOverload={store.recordExerciseOverload}
-              onAddProof={store.addProofPhoto}
-              onRecordWorkoutSetLog={store.recordWorkoutSetLog}
-              onDeleteWorkoutLog={store.deleteWorkoutLog}
-            />
-          )}
-
-          {activeTab === 'sleep' && (
-            <SleepPage
-              data={data}
-              onUpdateSettings={store.updateSettings}
-              onUpdateDaily={store.updateDailyMetrics}
-              onTestAlarm={() => void triggerAlarm()}
-              onOpenBreathing={() => navigate('breathing')}
-              onAddAlarm={store.addCustomAlarm}
-              onUpdateAlarm={store.updateCustomAlarm}
-              onDeleteAlarm={store.deleteCustomAlarm}
-            />
-          )}
-
-          {activeTab === 'timers' && (
-            <TimersPage data={data} onAddWorkoutMinutes={store.addWorkoutMinutes} />
-          )}
-
-          {activeTab === 'reminders' && (
-            <RemindersPage
-              data={data}
-              onAddReminder={store.addReminder}
-              onToggleReminder={store.toggleReminder}
-              onDeleteReminder={store.deleteReminder}
-              onUpdateSettings={store.updateSettings}
-              onRestorePresets={store.restoreDefaultReminders}
-              onTestReminder={fireReminder}
-            />
-          )}
-
-          {activeTab === 'meals' && (
-            <MealsPage
-              meals={data.meals || []}
-              checklist={data.dailyLogs[selectedDate]?.dailyChecklist || {}}
-              calorieGoal={data.settings.calorieGoal ?? 2200}
-              proteinGoalGrams={data.settings.proteinGoalGrams ?? 140}
-              shampoo={data.shampoo}
-              onAddMeal={store.addMeal}
-              onDeleteMeal={store.deleteMeal}
-              onToggleCare={(field) => store.toggleCareCheck(selectedDate, field)}
-              onLogShampoo={store.logShampooWash}
-              onRemoveShampoo={store.removeShampooWash}
-              onSetShampooCadence={store.setShampooCadence}
-              onOpenProof={() => navigate('discipline')}
-            />
-          )}
-
-          {activeTab === 'ai' && (
-            <AgentView
-              data={data}
-              weather={weather}
-              onExecuteActions={executeAgentActions}
-              onChangeVoice={(voiceName) => store.updateSettings({ voiceName })}
-              onUpdateSettings={store.updateSettings}
-              onToggleAutoSpeak={() => store.updateSettings({ autoSpeak: !data.settings.autoSpeak })}
-              onToggleTalkative={() =>
-                store.updateSettings({ talkativeCoach: !(data.settings.talkativeCoach ?? true) })
-              }
-            />
-          )}
-
-          {activeTab === 'charts' && <ChartsView data={data} />}
-
-          {activeTab === 'focus' && (
-            <MoreView
-              forcedSection="focus"
-              data={data}
-              isInstallable={isInstallable}
-              isInstalled={isInstalled}
-              isIOS={isIOS}
-              onInstallApp={install}
-              onOpenInstallModal={() => setShowInstallModal(true)}
-              onNavigate={navigate}
-              onToggleTheme={store.toggleTheme}
-              onUpdateSettings={store.updateSettings}
-              onToggleModule={store.toggleModule}
-              onLogFocus={store.logFocusSession}
-              onAddJournal={store.addJournalEntry}
-              onDeleteJournal={store.deleteJournalEntry}
-              onExport={store.exportData}
-              onImport={store.importData}
-              onResetEmpty={store.resetToEmpty}
-              onRestoreSample={store.restoreSampleData}
-            />
-          )}
-
-          {activeTab === 'journal' && (
-            <MoreView
-              forcedSection="journal"
-              data={data}
-              isInstallable={isInstallable}
-              isInstalled={isInstalled}
-              isIOS={isIOS}
-              onInstallApp={install}
-              onOpenInstallModal={() => setShowInstallModal(true)}
-              onNavigate={navigate}
-              onToggleTheme={store.toggleTheme}
-              onUpdateSettings={store.updateSettings}
-              onToggleModule={store.toggleModule}
-              onLogFocus={store.logFocusSession}
-              onAddJournal={store.addJournalEntry}
-              onDeleteJournal={store.deleteJournalEntry}
-              onExport={store.exportData}
-              onImport={store.importData}
-              onResetEmpty={store.resetToEmpty}
-              onRestoreSample={store.restoreSampleData}
-            />
-          )}
-
-          {activeTab === 'settings' && (
-            <MoreView
-              forcedSection="settings"
-              data={data}
-              isInstallable={isInstallable}
-              isInstalled={isInstalled}
-              isIOS={isIOS}
-              onInstallApp={install}
-              onOpenInstallModal={() => setShowInstallModal(true)}
-              onNavigate={navigate}
-              onToggleTheme={store.toggleTheme}
-              onUpdateSettings={store.updateSettings}
-              onToggleModule={store.toggleModule}
-              onLogFocus={store.logFocusSession}
-              onAddJournal={store.addJournalEntry}
-              onDeleteJournal={store.deleteJournalEntry}
-              onExport={store.exportData}
-              onImport={store.importData}
-              onResetEmpty={store.resetToEmpty}
-              onRestoreSample={store.restoreSampleData}
-            />
-          )}
-        </Suspense>
+          <Suspense fallback={<PageFallback />}>
+            {activeTab === 'today' && (
+              <TodayView
+                data={data}
+                selectedDate={selectedDate}
+                battery={battery}
+                weather={weather}
+                speakingStoic={speakingStoic}
+                onSelectDate={setSelectedDate}
+                onToggleHabit={store.toggleHabit}
+                onSetHabitValue={store.setHabitValue}
+                onAddWater={store.addWater}
+                onUpdateDaily={store.updateDailyMetrics}
+                onToggleTask={store.toggleTask}
+                onToggleRoutineStep={store.toggleRoutineStep}
+                onQuickAddTask={(title) => store.addTask({ title, priority: 'Medium', category: 'Personal', dueDate: selectedDate })}
+                onAddJournalNote={(note) => store.addJournalEntry({ date: selectedDate, mood: data.dailyLogs[selectedDate]?.mood || 4, win: '', lesson: '', gratitude: '', note })}
+                onNavigate={navigate}
+                onSpeakBriefing={speakBriefing}
+                onStopSpeaking={stopSpeaking}
+                onRequestStoicAI={() => requestStoicAI('daily Stoic discipline drop')}
+                onTestCheckIn={() => {
+                  const waterRem = data.reminders.find((r) => r.category === 'Water') || data.reminders[0];
+                  if (waterRem) pushLockAlert({ kind: 'reminder', title: waterRem.title, message: `It’s ${formatTime12h(new Date())}. Check in to build relentless daily discipline.`, reminder: waterRem, quote: getRandomStoicQuote().text });
+                }}
+                onOpenPanic={() => setShowPanicModal(true)}
+                onToggleBooster={store.toggleBooster}
+                onToggleCare={store.toggleCareCheck}
+                onSetBedStatus={store.setBedStatus}
+                onOpenBedEscape={() => setShowBedEscapeModal(true)}
+                onOpenCheckIn={(prompt) => setCheckInOpen({ prompt })}
+                onLogDose={store.logDose}
+              />
+            )}
+            {activeTab === 'habits' && (
+              <TrackersView forcedSection="habits" data={data} selectedDate={selectedDate} onAddHabit={store.addHabit} onDeleteHabit={store.deleteHabit} onToggleHabit={store.toggleHabit} onSetHabitValue={store.setHabitValue} onAddCounter={store.addCounter} onStepCounter={store.stepCounter} onResetCounter={store.resetCounter} onDeleteCounter={store.deleteCounter} onAddWater={store.addWater} onUpdateDaily={store.updateDailyMetrics} />
+            )}
+            {activeTab === 'counters' && (
+              <TrackersView forcedSection="counters" data={data} selectedDate={selectedDate} onAddHabit={store.addHabit} onDeleteHabit={store.deleteHabit} onToggleHabit={store.toggleHabit} onSetHabitValue={store.setHabitValue} onAddCounter={store.addCounter} onStepCounter={store.stepCounter} onResetCounter={store.resetCounter} onDeleteCounter={store.deleteCounter} onAddWater={store.addWater} onUpdateDaily={store.updateDailyMetrics} />
+            )}
+            {['tasks', 'routines', 'goals'].includes(activeTab) && (
+              <TasksView forcedSection={activeTab as 'tasks' | 'routines' | 'goals'} data={data} onAddTask={store.addTask} onToggleTask={store.toggleTask} onDeleteTask={store.deleteTask} onAddGoal={store.addGoal} onUpdateGoalProgress={store.updateGoalProgress} onToggleMilestone={store.toggleMilestone} onAddMilestone={store.addMilestone} onDeleteGoal={store.deleteGoal} onToggleRoutineStep={store.toggleRoutineStep} onResetRoutine={store.resetRoutine} onAddRoutineStep={store.addRoutineStep} onDeleteRoutineStep={store.deleteRoutineStep} onAddRoutine={store.addRoutine} />
+            )}
+            {activeTab === 'water' && (
+              <WaterPage data={data} onAddWater={store.addWater} onResetWater={(dk) => store.updateDailyMetrics(dk, { waterMl: 0 })} onToggleReminder={store.toggleReminder} onAddWaterReminder={() => store.addReminder({ title: 'Drink 250ml water', category: 'Water', time: '09:00', intervalMinutes: 60, enabled: true, strict: true })} />
+            )}
+            {activeTab === 'breathing' && <BreathingPage data={data} onOpenReminders={() => navigate('reminders')} />}
+            {activeTab === 'discipline' && (
+              <DisciplinePage data={data} onOpenPanic={() => setShowPanicModal(true)} onSaveContract={store.saveMorningContract} onSaveNightAudit={store.saveNightAudit} onAddTrigger={store.addTriggerLog} onDeleteTrigger={store.deleteTriggerLog} onAddProof={store.addProofPhoto} onUpdateProofVerification={store.updateProofVerification} onDeleteProof={store.deleteProofPhoto} onAddExpense={store.addExpense} onDeleteExpense={store.deleteExpense} onToggleNoSpend={store.toggleNoSpendDay} onUpdateDailyMetrics={store.updateDailyMetrics} onToggleCareCheck={store.toggleCareCheck} onUpdateSettings={store.updateSettings} onAddMeasurement={store.addMeasurement} onDeleteMeasurement={store.deleteMeasurement} onStartChallenge={store.startChallenge} onCheckInChallenge={store.checkInChallengeDay} onResetChallenge={store.resetChallenge} onAddBook={store.addBook} onLogBookPages={store.logBookPages} onDeleteBook={store.deleteBook} />
+            )}
+            {activeTab === 'quit' && (
+              <AddictionPage data={data} onAddQuitHabit={store.addQuitHabit} onDeleteQuitHabit={store.deleteQuitHabit} onRecordCravingDefeated={store.recordCravingDefeated} onResetQuitHabit={store.resetQuitHabit} onToggleBooster={store.toggleBooster} onAddHealthBooster={store.addHealthBooster} onDeleteHealthBooster={store.deleteHealthBooster} onSetBedStatus={store.setBedStatus} onUpdateBedEscapeSettings={store.updateBedEscapeSettings} onOpenBedEscape={() => setShowBedEscapeModal(true)} onOpenPanicReset={() => setShowPanicModal(true)} onNavigate={navigate} onSetQuitPlan={store.setQuitPlan} onUpdateSettings={store.updateSettings} />
+            )}
+            {activeTab === 'gym' && (
+              <GymPage data={data} onAddWorkoutMinutes={store.addWorkoutMinutes} onUpdateSettings={store.updateSettings} onOpenTimers={() => navigate('timers')} onRecordOverload={store.recordExerciseOverload} onAddProof={store.addProofPhoto} onRecordWorkoutSetLog={store.recordWorkoutSetLog} onDeleteWorkoutLog={store.deleteWorkoutLog} />
+            )}
+            {activeTab === 'sleep' && (
+              <SleepPage data={data} onUpdateSettings={store.updateSettings} onUpdateDaily={store.updateDailyMetrics} onTestAlarm={() => void triggerAlarm()} onOpenBreathing={() => navigate('breathing')} onAddAlarm={store.addCustomAlarm} onUpdateAlarm={store.updateCustomAlarm} onDeleteAlarm={store.deleteCustomAlarm} />
+            )}
+            {activeTab === 'timers' && <TimersPage data={data} onAddWorkoutMinutes={store.addWorkoutMinutes} />}
+            {activeTab === 'reminders' && (
+              <RemindersPage data={data} onAddReminder={store.addReminder} onToggleReminder={store.toggleReminder} onDeleteReminder={store.deleteReminder} onUpdateSettings={store.updateSettings} onRestorePresets={store.restoreDefaultReminders} onTestReminder={fireReminder} />
+            )}
+            {activeTab === 'meals' && (
+              <MealsPage meals={data.meals || []} checklist={data.dailyLogs[selectedDate]?.dailyChecklist || {}} calorieGoal={data.settings.calorieGoal ?? 2200} proteinGoalGrams={data.settings.proteinGoalGrams ?? 140} shampoo={data.shampoo} onAddMeal={store.addMeal} onDeleteMeal={store.deleteMeal} onToggleCare={(field) => store.toggleCareCheck(selectedDate, field)} onLogShampoo={store.logShampooWash} onRemoveShampoo={store.removeShampooWash} onSetShampooCadence={store.setShampooCadence} onOpenProof={() => navigate('discipline')} />
+            )}
+            {activeTab === 'medicines' && (
+              <MedicinesPage data={data} onAdd={store.addMedicine} onUpdate={store.updateMedicine} onDelete={store.deleteMedicine} onLogDose={store.logDose} onNavigate={(tab) => navigate(tab as NavTab)} />
+            )}
+            {activeTab === 'music' && <MusicPage data={data} onAddTrack={store.addMusicTrack} onDeleteTrack={store.deleteMusicTrack} onUpdateTrack={store.updateMusicTrack} />}
+            {activeTab === 'scripts' && <ScriptsPage data={data} settings={data.settings} onAdd={store.addScript} onDelete={store.deleteScript} onUpdate={store.updateScript} onRecordPlayed={store.recordScriptPlayed} />}
+            {activeTab === 'ai' && (
+              <AgentView data={data} weather={weather} onExecuteActions={executeAgentActions} onChangeVoice={(voiceName) => store.updateSettings({ voiceName })} onUpdateSettings={store.updateSettings} onToggleAutoSpeak={() => store.updateSettings({ autoSpeak: !data.settings.autoSpeak })} onToggleTalkative={() => store.updateSettings({ talkativeCoach: !(data.settings.talkativeCoach ?? true) })} onOpenCheckIn={(prompt) => setCheckInOpen({ prompt })} />
+            )}
+            {activeTab === 'charts' && <ChartsView data={data} />}
+            {activeTab === 'focus' && <MoreView {...memoMore.focus} />}
+            {activeTab === 'journal' && <MoreView {...memoMore.journal} />}
+            {activeTab === 'settings' && <MoreView {...memoMore.settings} />}
+          </Suspense>
         </div>
       </main>
 
-      {/* Upgraded Floating Glassmorphic Smart Command Dock */}
-      <BottomDock
-        activeTab={activeTab}
-        onSelect={(tab) => {
-          setShowPagesHub(false);
-          navigate(tab);
-        }}
-        onOpenAllPages={() => setShowPagesHub(true)}
-        onOpenPanic={() => setShowPanicModal(true)}
-      />
+      <BottomDock activeTab={activeTab} onSelect={(tab) => { setShowPagesHub(false); navigate(tab); }} onOpenAllPages={() => setShowPagesHub(true)} onOpenPanic={() => setShowPanicModal(true)} />
+
+      {/* Global music mini player */}
+      <MusicPlayerBar />
+
+      {/* Toast */}
+      {toast && (
+        <div className={`fixed top-16 md:top-5 left-1/2 -translate-x-1/2 z-[65] max-w-[92vw] sm:max-w-md px-4 py-2.5 rounded-xl shadow-lg text-xs font-medium animate-slide-up ${toast.kind === 'success' ? 'bg-emerald-600 text-white' : toast.kind === 'warn' ? 'bg-amber-500 text-slate-950' : 'bg-slate-900 text-white dark:bg-teal-500 dark:text-slate-950'}`} role="status">
+          {toast.text}
+        </div>
+      )}
 
       {/* Non-strict Toast Banner */}
       {activeAlert && (
@@ -1680,69 +1098,37 @@ export default function App() {
             <div className="flex items-start gap-2.5">
               <Bell className="w-4 h-4 text-teal-600 dark:text-teal-400 mt-0.5 shrink-0" />
               <div>
-                <p className="text-xs font-mono text-teal-700 dark:text-teal-300">
-                  {activeAlert.category} Reminder · {formatTime12h(now)}
-                </p>
-                <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                  {activeAlert.title}
-                </p>
+                <p className="text-xs font-mono text-teal-700 dark:text-teal-300">{activeAlert.category} Reminder · {formatTime12h(activeAlertAt)}</p>
+                <p className="text-sm font-semibold text-slate-900 dark:text-white">{activeAlert.title}</p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setActiveAlert(null)}
-              aria-label="Dismiss reminder"
-              className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <button type="button" onClick={() => setActiveAlert(null)} aria-label="Dismiss reminder" className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white"><X className="w-4 h-4" /></button>
           </div>
           <div className="flex items-center gap-2">
             {activeAlert.category === 'Water' && (
-              <button
-                type="button"
-                onClick={() => {
-                  store.addWater(toDateKey(), 250);
-                  setActiveAlert(null);
-                }}
-                className="flex-1 h-9 rounded-xl bg-sky-600 text-white text-xs font-medium"
-              >
-                Log +250ml
-              </button>
+              <button type="button" onClick={() => { store.addWater(toDateKey(), 250); setActiveAlert(null); }} className="flex-1 h-9 rounded-xl bg-sky-600 text-white text-xs font-medium">Log +250ml</button>
             )}
-            <button
-              type="button"
-              onClick={() => {
-                store.snoozeReminder(activeAlert.id, 10);
-                setActiveAlert(null);
-              }}
-              className="px-3 h-9 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium"
-            >
-              Snooze 10m
-            </button>
+            <button type="button" onClick={() => { store.snoozeReminder(activeAlert.id, 10); setActiveAlert(null); }} className="px-3 h-9 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium">Snooze 10m</button>
           </div>
         </div>
       )}
 
       {/* Strict Discipline Lock / Morning Alarm / Night Guard / Battery Alert Modal */}
-      <DisciplineLockModal
+      <LockModalHost
         alert={lockAlert}
-        now={now}
         speaking={speakingStoic}
         frictionDelaySeconds={data.settings.frictionDelaySeconds ?? 30}
         onSpeakText={speakText}
         onComplete={() => {
           stopAlarmSound();
-          if (lockAlert?.kind === 'battery') {
-            batterySilencedRef.current = true;
-          }
+          if (lockAlert?.kind === 'battery') batterySilencedRef.current = true;
+          // Dose alerts hand over to the Medicines page where the dose is logged.
+          if (lockAlert?.reminder?.id.startsWith('dose_')) navigate('medicines');
           setLockAlert(null);
         }}
         onSnooze={(mins) => {
           stopAlarmSound();
-          if (lockAlert?.reminder) {
-            store.snoozeReminder(lockAlert.reminder.id, mins);
-          }
+          if (lockAlert?.reminder && !lockAlert.reminder.id.startsWith('dose_')) store.snoozeReminder(lockAlert.reminder.id, mins);
           setLockAlert(null);
         }}
         onQuickAction={(act) => {
@@ -1755,52 +1141,28 @@ export default function App() {
         }}
       />
 
+      {/* v2: "What are you doing right now?" check-in */}
+      <CoachCheckInModal open={Boolean(checkInOpen)} prompt={checkInOpen?.prompt} settings={data.settings} onSubmit={handleCheckInSubmit} onClose={() => setCheckInOpen(null)} />
+
       <Suspense fallback={null}>
-      {/* 90-Second Urge / Craving Panic Reset Modal */}
-      <PanicResetModal
-        open={showPanicModal}
-        settings={data.settings}
-        onClose={() => setShowPanicModal(false)}
-        onLogTrigger={(reason, kind, note) =>
-          store.addTriggerLog({ reason, kind, note })
-        }
-      />
-
-      {/* 60-Second Emergency Bed Escape Mission Modal */}
-      <BedEscapeModal
-        open={showBedEscapeModal}
-        settings={data.settings}
-        onClose={() => setShowBedEscapeModal(false)}
-        onComplete={() => store.recordBedEscape(toDateKey())}
-      />
-
-      {/* Subtle Offline Notice */}
-      {!isOnline && (
-        <div className="fixed bottom-20 md:bottom-5 left-4 right-4 sm:right-auto z-50 px-3.5 py-2 rounded-xl bg-amber-600 text-white text-xs font-medium shadow-lg">
-          Offline mode — all changes save on your device.
-        </div>
-      )}
-
-      {/* Mobile All-Pages Hub (16 dedicated pages) */}
-      <PagesHubModal
-        open={showPagesHub}
-        activeTab={activeTab}
-        data={data}
-        onSelect={navigate}
-        onClose={() => setShowPagesHub(false)}
-        onOpenPanic={() => setShowPanicModal(true)}
-      />
-
-      {/* Always-Accessible Install / APK Modal */}
-      <InstallModal
-        open={showInstallModal}
-        onClose={() => setShowInstallModal(false)}
-        isInstallable={isInstallable}
-        isInstalled={isInstalled}
-        isIOS={isIOS}
-        onInstallNative={install}
-      />
+        <PanicResetModal open={showPanicModal} settings={data.settings} onClose={() => setShowPanicModal(false)} onLogTrigger={(reason, kind, note) => store.addTriggerLog({ reason, kind, note })} />
+        <BedEscapeModal open={showBedEscapeModal} settings={data.settings} onClose={() => setShowBedEscapeModal(false)} onComplete={() => store.recordBedEscape(toDateKey())} />
+        {!isOnline && (
+          <div className="fixed bottom-20 md:bottom-5 left-4 right-4 sm:right-auto z-50 px-3.5 py-2 rounded-xl bg-amber-600 text-white text-xs font-medium shadow-lg">Offline mode — all changes save on your device.</div>
+        )}
+        <PagesHubModal open={showPagesHub} activeTab={activeTab} data={data} onSelect={navigate} onClose={() => setShowPagesHub(false)} onOpenPanic={() => setShowPanicModal(true)} />
+        <InstallModal open={showInstallModal} onClose={() => setShowInstallModal(false)} isInstallable={isInstallable} isInstalled={isInstalled} isIOS={isIOS} onInstallNative={install} />
       </Suspense>
     </div>
   );
+}
+
+/** Compact progress text for a dynamic reminder request. */
+function compactProgress(d: CoreData, today: string): string {
+  const m = d.dailyLogs[today] || emptyDailyMetrics();
+  const logs = d.workoutLogs || [];
+  const push = logs.filter((w) => w.date === today && w.exerciseName.toLowerCase().includes('push')).reduce((s, w) => s + w.amount, 0);
+  const push10 = logs.filter((w) => w.date === addDays(today, -10) && w.exerciseName.toLowerCase().includes('push')).reduce((s, w) => s + w.amount, 0);
+  const care = m.dailyChecklist || {};
+  return `Water ${m.waterMl}/${d.settings.waterGoalMl}ml | Push-ups today ${push} vs 10d ago ${push10} | Brush ${care.brushAm ? 'Y' : 'N'}/${care.brushEve ? 'Y' : 'N'}/${care.brushNight ? 'Y' : 'N'} | Pages ${m.pagesRead || 0} | Medicine doses due: ${dueWindow(dosesToday(d.medicines || [], d.medicationLogs, new Date(), today)).next?.medicine.name || 'none'}`;
 }

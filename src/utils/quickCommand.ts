@@ -1,5 +1,6 @@
-import { EXERCISES, ExerciseSpec } from '../components/ExerciseAnimation';
-import { NavTab } from '../types/core';
+import { EXERCISES, type ExerciseSpec } from '../data/exercises';
+import { MusicScope, NavTab } from '../types/core';
+import { parseSpokenTime } from './date';
 
 export type QuickCommandResult =
   | {
@@ -46,6 +47,23 @@ export type QuickCommandResult =
     }
   | {
       kind: 'panic';
+      reply: string;
+    }
+  | {
+      kind: 'bedtime';
+      time: string;
+      reply: string;
+    }
+  | {
+      kind: 'wake';
+      time: string;
+      reply: string;
+    }
+  | {
+      kind: 'music';
+      stop: boolean;
+      scope?: MusicScope;
+      procedural?: 'epic' | 'calm' | 'focus' | 'sleep';
       reply: string;
     }
   | null;
@@ -101,6 +119,31 @@ export function parseQuickLocalCommand(raw: string): QuickCommandResult {
       kind: 'journal',
       note,
       reply: `Saved to your Journal: "${note}". Zero tokens used.`,
+    };
+  }
+
+  // 1b. v2 zero-token settings: bedtime / wake time / music
+  const timeLike = text.match(/^(?:set\s+)?(?:my\s+)?bed\s*time\s*(?:to|at)?\s*(.+)$/i);
+  if (timeLike) {
+    const time = parseSpokenTime(timeLike[1]);
+    if (time) return { kind: 'bedtime', time, reply: `Bedtime set to ${time}. The sleep window and night guard follow it.` };
+  }
+  const wakeLike = text.match(/^(?:wake\s+me\s+up|wake\s+up|set\s+(?:my\s+)?wake(?:\s*up)?\s*(?:time|alarm)?\s*)(?:to|at)?\s*(.+)$/i);
+  if (wakeLike) {
+    const time = parseSpokenTime(wakeLike[1]);
+    if (time) return { kind: 'wake', time, reply: `Hard wake alarm set to ${time}.` };
+  }
+  const musicMatch = text.match(/\b(play|start|stop|put\s+on)\b.*\bmusic\b/i) || text.match(/^play\s+(?:some\s+)?(epic|calm|focus|sleep|workout|meditation)\b/i);
+  if (musicMatch) {
+    const stop = /\b(stop|turn\s+off|kill|silence)\b/i.test(text);
+    const procedural = /\b(epic|hype|pump|workout|gym)\b/i.test(text) ? 'epic' : /\b(calm|meditat|relax|zen|yoga)\b/i.test(text) ? 'calm' : /\b(focus|study|work)\b/i.test(text) ? 'focus' : /\b(sleep|drift|night)\b/i.test(text) ? 'sleep' : undefined;
+    const scope: MusicScope | undefined = /\b(meditation|yoga)\b/i.test(text) ? 'meditation' : /\b(focus|study)\b/i.test(text) ? 'focus' : /\b(sleep|bedtime)\b/i.test(text) ? 'sleep' : /\b(workout|gym|training)\b/i.test(text) ? 'workout' : undefined;
+    return {
+      kind: 'music',
+      stop,
+      scope,
+      procedural,
+      reply: stop ? 'Music stopped.' : `Playing ${procedural || scope || 'your'} music${procedural ? ' (procedural mix)' : ''}.`,
     };
   }
 

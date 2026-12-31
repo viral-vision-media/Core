@@ -130,8 +130,11 @@ jobs:
             echo "### Changes in this build"
             git log -n 20 --pretty='- %s (`%h`)'
             echo
+            echo "### What's new in v2"
+            echo "**Multi-provider AI** (Gemini, Z.AI GLM, Groq, OpenRouter, any OpenAI-compatible) with automatic rotation and token budgets · **Medicines** with before/after-food rules and AI analysis · **scoped Music** + procedural mixes · **AI Scripts** read aloud · **"What are you doing?" check-ins** · 24/7 background coach · Phone Reality · Bengali weekdays. Full details in [CHANGELOG.md](https://github.com/viral-vision-media/Core/blob/main/CHANGELOG.md)."
+            echo
             echo "### AI features"
-            echo "The AI Agent chat, Gemini coach voice, photo calorie scan and proof judging need a free Gemini API key — open **Settings → AI Coach Connection** in the app and paste one from [aistudio.google.com/apikey](https://aistudio.google.com/apikey). Everything else works offline out of the box."
+            echo "Open **Settings → AI Providers** in the app and add one or more free API keys (Gemini: [aistudio.google.com/apikey](https://aistudio.google.com/apikey); GLM: [z.ai](https://z.ai) / [open.bigmodel.cn](https://open.bigmodel.cn); Groq: [console.groq.com/keys](https://console.groq.com/keys)). Everything else works offline out of the box."
           } > notes.md
           cat notes.md
 

@@ -50,6 +50,8 @@ import { parseQuickLocalCommand, parseWorkoutVoiceCommand } from '../utils/quick
 import { Camera, History, Trash2, TrendingUp } from 'lucide-react';
 import { compressProofImage } from '../utils/discipline';
 import { aiRequest } from '../services/ai';
+import { on as busOn } from '../utils/appBus';
+import { playByRequest, playProcedural, playTrack, stopMusic, tracksForScope, useMusicPlayer, getMusicState } from '../utils/music';
 import { assetUrl } from '../utils/assetUrl';
 
 interface GymPageProps {
@@ -130,6 +132,40 @@ const DEFAULT_SCHEDULE: TrainingSlot[] = [
 ];
 
 const COACH_TTS_STYLE = 'Energetic, grounded, motivating male personal athletic trainer voice';
+
+const GymMusicBar: React.FC<{ data: CoreData }> = ({ data }) => {
+  const player = useMusicPlayer();
+  const workoutTracks = tracksForScope(data.musicTracks, 'workout').filter((t) => t.scope === 'workout');
+  const generalTracks = tracksForScope(data.musicTracks, 'workout').filter((t) => t.scope === 'general');
+  const queue = [...workoutTracks, ...generalTracks];
+  const playingEpic = player.source === 'procedural' && player.kind === 'epic';
+  return (
+    <div className="rounded-3xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 p-4 flex flex-wrap items-center gap-2">
+      <div className="mr-auto min-w-0">
+        <p className="text-sm font-bold text-slate-900 dark:text-white">Workout music</p>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          {player.source === 'none' ? 'Starts automatically with your first set.' : player.source === 'track' ? `Playing "${player.trackName}"` : 'Epic Drive procedural mix'}
+          {queue.length === 0 ? ' · Upload tracks in Music → Workout.' : ''}
+        </p>
+      </div>
+      <button type="button" onClick={() => (playingEpic ? stopMusic() : playProcedural('epic'))} className={`h-9 px-3 rounded-xl text-[11px] font-semibold transition ${playingEpic ? 'bg-teal-600 text-white' : 'bg-slate-900 text-white dark:bg-teal-500 dark:text-slate-950'}`}>
+        {playingEpic ? 'Stop Epic Drive' : 'Epic Drive mix'}
+      </button>
+      {queue.slice(0, 4).map((t) => {
+        const on = player.source === 'track' && player.trackId === t.id;
+        return (
+          <button key={t.id} type="button" onClick={() => void playTrack(t, queue)} className={`h-9 max-w-[150px] truncate px-2.5 rounded-xl border text-[11px] font-medium transition ${on ? 'border-teal-500 text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40' : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}>
+            {t.name}
+          </button>
+        );
+      })}
+      {queue.length > 0 && (
+        <button type="button" onClick={() => void playTrack(queue[0], queue)} className="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300">Play my tracks</button>
+      )}
+    </div>
+  );
+};
+
 
 export const GymPage: React.FC<GymPageProps> = ({
   data,
@@ -405,6 +441,20 @@ export const GymPage: React.FC<GymPageProps> = ({
     [clearCoachLoop, data.exerciseOverload, liveTrainer]
   );
 
+  // v2: the agent's start_workout tool launches a specific exercise here.
+  useEffect(() => {
+    const off = busOn('gymLaunch', ({ exerciseId, sets, reps }) => {
+      const ex = exerciseId ? EXERCISES.find((e) => e.id === (exerciseId as ExerciseSpec['id'])) : undefined;
+      if (ex) {
+        pickExercise(ex);
+        if (sets) setTargetSets(sets);
+        if (reps) setTargetReps(reps);
+      }
+      setCoachBanner(ex ? `Coach launched ${ex.name}. Tap Start AI Coach when ready.` : 'Coach opened the studio. Pick a move and start.');
+    });
+    return off;
+  }, [pickExercise]);
+
   const saveSet = useCallback(
     (advanceNext = false) => {
       clearCoachLoop();
@@ -523,6 +573,10 @@ export const GymPage: React.FC<GymPageProps> = ({
 
       setChallengeState('active');
       setRestLeft(0);
+      // v2: start workout-scope music with the first set (uploaded track, else the Epic Drive mix).
+      if (data.settings.autoWorkoutMusic !== false && getMusicState().source === 'none') {
+        playByRequest({ scope: 'workout' }, data.musicTracks);
+      }
       speakRealAI('Locked in. Go!');
       if (startingValue === 0) {
         speakDynamicMotivation('starting set now', 0);
@@ -1504,6 +1558,9 @@ export const GymPage: React.FC<GymPageProps> = ({
           </div>
         </section>
       </div>
+
+      {/* v2: scoped workout music */}
+      <GymMusicBar data={data} />
 
       {/* Discipline-Filtered Exercise Library */}
       <section className="space-y-4">

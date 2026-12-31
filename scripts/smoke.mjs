@@ -59,7 +59,7 @@ d.on('response', (r) => { const u = r.url(); if (r.status() >= 400 && r.status()
 await d.goto(base, { waitUntil: 'load' });
 await d.waitForSelector('main', { timeout: 20000 });
 const nav = d.getByRole('navigation', { name: 'Main navigation' });
-const pages = ['Discipline HQ', 'Quit & Bed Escape', 'AI Voice Coach', 'Habits', 'Counters', 'To-Do Tasks', 'Routines', 'Life Goals', 'Water Intake', 'Meals & Care', 'Breathing', 'Workout & Yoga', 'Sleep & Alarm', 'Timers & HIIT', 'Reminders', 'Charts & Growth', 'Focus Timer', 'Journal', 'Settings & Install'];
+const pages = ['Discipline HQ', 'Quit & Bed Escape', 'AI Voice Coach', 'Habits', 'Counters', 'To-Do Tasks', 'Routines', 'Life Goals', 'Water Intake', 'Meals & Care', 'Medicines', 'Breathing', 'Workout & Yoga', 'Sleep & Alarm', 'Timers & HIIT', 'Reminders', 'Music', 'AI Scripts', 'Charts & Growth', 'Focus Timer', 'Journal', 'Settings & Install'];
 let visited = 0;
 for (const name of pages) {
   try {
@@ -79,10 +79,28 @@ console.log(`visited ${visited}/${pages.length} pages`);
 await nav.getByRole('button', { name: 'Settings & Install', exact: true }).click();
 await d.waitForTimeout(800);
 const settingsText = await d.innerText('body');
-for (const must of ['AI Coach Connection', 'Gemini API key', 'Backup']) {
+for (const must of ['AI Providers', 'Permissions Center', 'Coach & 24/7 automation', 'Backup']) {
   if (!settingsText.includes(must)) errors.push(`settings missing: ${must}`);
 }
 console.log('settings panel ok');
+
+// v2: AI providers → adding a preset shows an editable profile card
+await d.getByRole('button', { name: 'Z.AI · GLM', exact: true }).click({ timeout: 5000 });
+await d.getByText('Chat model id', { exact: true }).first().waitFor({ timeout: 5000 });
+console.log('ai provider preset added ok');
+
+// v2: Medicines → add form opens; Music → upload prompt; AI Scripts → generate modal
+await nav.getByRole('button', { name: 'Medicines', exact: true }).click();
+await d.getByRole('button', { name: 'Add medicine', exact: true }).click({ timeout: 5000 });
+await d.getByRole('dialog', { name: 'Add medicine' }).waitFor({ timeout: 5000 });
+await d.getByRole('button', { name: 'Close', exact: true }).click();
+await nav.getByRole('button', { name: 'Music', exact: true }).click();
+await d.getByText('Procedural mixes', { exact: true }).waitFor({ timeout: 5000 });
+await nav.getByRole('button', { name: 'AI Scripts', exact: true }).click();
+await d.getByRole('button', { name: 'Generate with AI', exact: true }).click({ timeout: 5000 });
+await d.getByRole('dialog', { name: 'Generate script' }).waitFor({ timeout: 5000 });
+await d.getByRole('button', { name: 'Close', exact: true }).click();
+console.log('v2 pages ok');
 
 await browser.close();
 if (errors.length) {

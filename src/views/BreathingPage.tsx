@@ -11,6 +11,8 @@ import {
   unlockAudio,
 } from '../utils/audio';
 import { toDateKey } from '../utils/date';
+import { on as busOn } from '../utils/appBus';
+import { playByRequest, playProcedural, playTrack, stopMusic, tracksForScope, useMusicPlayer, getMusicState } from '../utils/music';
 
 interface BreathingPageProps {
   data: CoreData;
@@ -103,6 +105,27 @@ const PATTERNS: BreathPattern[] = [
     ],
   },
 ];
+
+const MeditationMusicBar: React.FC<{ data: CoreData }> = ({ data }) => {
+  const player = useMusicPlayer();
+  const queue = tracksForScope(data.musicTracks, 'meditation');
+  const playingCalm = player.source === 'procedural' && player.kind === 'calm';
+  return (
+    <div className="rounded-2xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 p-3 flex flex-wrap items-center gap-2">
+      <div className="mr-auto min-w-0">
+        <p className="text-sm font-bold text-slate-900 dark:text-white">Meditation music</p>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">{player.source === 'none' ? 'Starts with the session.' : player.source === 'track' ? `Playing "${player.trackName}"` : 'Calm Mind procedural mix'}</p>
+      </div>
+      <button type="button" onClick={() => (playingCalm ? stopMusic() : playProcedural('calm'))} className={`h-9 px-3 rounded-xl text-[11px] font-semibold transition ${playingCalm ? 'bg-teal-600 text-white' : 'bg-slate-900 text-white dark:bg-teal-500 dark:text-slate-950'}`}>{playingCalm ? 'Stop Calm Mind' : 'Calm Mind mix'}</button>
+      {queue.slice(0, 3).map((t) => {
+        const on = player.source === 'track' && player.trackId === t.id;
+        return (
+          <button key={t.id} type="button" onClick={() => void playTrack(t, queue)} className={`h-9 max-w-[140px] truncate px-2.5 rounded-xl border text-[11px] font-medium transition ${on ? 'border-teal-500 text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40' : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}>{t.name}</button>
+        );
+      })}
+    </div>
+  );
+};
 
 function easeInOutSine(t: number): number {
   return -(Math.cos(Math.PI * t) - 1) / 2;
@@ -310,6 +333,10 @@ export const BreathingPage: React.FC<BreathingPageProps> = ({ data, onOpenRemind
           { isCue: true }
         ).catch(() => {});
       }
+      // v2: meditation-scope music starts with the session (uploaded track, else the Calm Mind mix).
+      if (data.settings.autoWorkoutMusic !== false && getMusicState().source === 'none') {
+        playByRequest({ scope: 'meditation' }, data.musicTracks);
+      }
       setRunning(true);
     } else {
       stopActiveSpeech();
@@ -317,6 +344,19 @@ export const BreathingPage: React.FC<BreathingPageProps> = ({ data, onOpenRemind
       setRunning(false);
     }
   };
+
+  // v2: the agent's start_breathing tool selects a pattern and cycle count here.
+  useEffect(() => {
+    const off = busOn('breathingLaunch', ({ patternIdx, cycles }) => {
+      const idx = patternIdx === null ? 0 : Math.max(0, Math.min(PATTERNS.length - 1, patternIdx));
+      setPatternIdx(idx);
+      resetSession(idx);
+      if (cycles) setTargetCycles(cycles);
+      setDoneMessage(`Coach picked ${PATTERNS[idx].name}${cycles ? ` · ${cycles} cycles` : ''}. Tap start when ready.`);
+    });
+    return off;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const ringRadius = 122;
   const ringCircumference = 2 * Math.PI * ringRadius;
@@ -350,6 +390,8 @@ export const BreathingPage: React.FC<BreathingPageProps> = ({ data, onOpenRemind
           Breath Reminders
         </button>
       </div>
+
+      <MeditationMusicBar data={data} />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         {/* Pattern Library */}

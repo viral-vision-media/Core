@@ -1,12 +1,16 @@
 // High-capacity on-device IndexedDB vault for 100+ days of proof photos & custom uploaded alarm songs.
 
 const DB_NAME = 'core_media_db_v1';
-const DB_VERSION = 1;
+/** v2 (version 2) adds the scoped music library store; existing stores are untouched. */
+const DB_VERSION = 2;
 const STORE_PROOFS = 'proof_images';
 const STORE_ALARMS = 'alarm_songs';
+const STORE_MUSIC = 'music_tracks';
 
 /** Maximum size of a custom alarm song (base64 inflates ~33%, so keep headroom on low-end phones). */
 export const MAX_ALARM_SONG_BYTES = 15 * 1024 * 1024;
+/** Maximum size of one uploaded music track (scoped library). */
+export const MAX_MUSIC_TRACK_BYTES = 25 * 1024 * 1024;
 
 export interface StoredProofImage {
   id: string;
@@ -46,6 +50,9 @@ function openMediaDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_ALARMS)) {
         db.createObjectStore(STORE_ALARMS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_MUSIC)) {
+        db.createObjectStore(STORE_MUSIC, { keyPath: 'id' });
       }
     };
     req.onsuccess = () => {
@@ -247,7 +254,7 @@ export async function getPhoneStorageStats(): Promise<{
 
   try {
     await runTx(
-      [STORE_PROOFS, STORE_ALARMS],
+      [STORE_PROOFS, STORE_ALARMS, STORE_MUSIC],
       'readonly',
       (tx) => {
         const pReq = tx.objectStore(STORE_PROOFS).count();
@@ -276,4 +283,85 @@ export async function getPhoneStorageStats(): Promise<{
   }
 
   return { proofCount, songCount, usedMb, quotaMb };
+}
+
+// ---------------------------------------------------------------------------
+// v2 scoped music library
+// ---------------------------------------------------------------------------
+
+export interface StoredMusicTrack {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+  sizeBytes: number;
+}
+
+export async function saveMusicAudio(id: string, file: File): Promise<StoredMusicTrack | null> {
+  if (file.size > MAX_MUSIC_TRACK_BYTES) return null;
+  const dataUrl = await readFileAsDataUrl(file);
+  const record: StoredMusicTrack = {
+    id,
+    name: file.name || 'Track',
+    mimeType: file.type || 'audio/mpeg',
+    dataUrl,
+    sizeBytes: file.size || dataUrl.length,
+  };
+  try {
+    await runTx(STORE_MUSIC, 'readwrite', (tx) => {
+      tx.objectStore(STORE_MUSIC).put(record);
+    });
+    return record;
+  } catch {
+    return null;
+  }
+}
+
+export async function getMusicAudio(id: string): Promise<string | null> {
+  if (!id) return null;
+  try {
+    const record = await new Promise<StoredMusicTrack | undefined>((resolve, reject) => {
+      void openMediaDb().then((db) => {
+        const tx = db.transaction(STORE_MUSIC, 'readonly');
+        const req = tx.objectStore(STORE_MUSIC).get(id);
+        req.onsuccess = () => resolve(req.result as StoredMusicTrack | undefined);
+        req.onerror = () => reject(req.error);
+        tx.onabort = () => reject(tx.error);
+        tx.onerror = () => reject(tx.error);
+      }, reject);
+    });
+    return record?.dataUrl || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteMusicAudio(id: string): Promise<void> {
+  if (!id) return;
+  try {
+    await runTx(STORE_MUSIC, 'readwrite', (tx) => { tx.objectStore(STORE_MUSIC).delete(id); }, 'resolve');
+  } catch {
+    // Ignore
+  }
+}
+
+/** Reads duration (seconds) of an audio file — resolves 0 when the browser cannot decode it. */
+export function readAudioDuration(file: File): Promise<number> {
+  return new Promise((resolve) => {
+    try {
+      const url = URL.createObjectURL(file);
+      const el = new Audio();
+      el.preload = 'metadata';
+      const done = (d: number) => {
+        URL.revokeObjectURL(url);
+        resolve(Number.isFinite(d) ? d : 0);
+      };
+      el.onloadedmetadata = () => done(el.duration);
+      el.onerror = () => done(0);
+      window.setTimeout(() => done(el.duration || 0), 4000);
+      el.src = url;
+    } catch {
+      resolve(0);
+    }
+  });
 }

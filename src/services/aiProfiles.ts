@@ -1,0 +1,485 @@
+/**
+ * v2 AI profile store — every AI provider the app may talk to.
+ *
+ * Profiles (keys included) live in their own localStorage key so the gateway can read them
+ * synchronously without depending on React, and so backups never contain API keys.
+ * The pure routing helpers (`rankProfiles`, `cooldownMsFor`) are unit-tested.
+ */
+import { useSyncExternalStore } from 'react';
+import type {
+  AiCapability,
+  AiDailyUsage,
+  AiProfile,
+  AiProfileUsage,
+  AiRouterSettings,
+} from '../types/core';
+import { toDateKey } from '../utils/date';
+
+const STORE_KEY = 'core_ai_profiles_v2';
+const DAILY_KEY = 'core_ai_daily_usage_v2';
+const DAILY_KEEP_DAYS = 30;
+
+export interface AiProfileStore {
+  profiles: AiProfile[];
+  usage: Record<string, AiProfileUsage>;
+  /** Set once the v1 `settings.geminiApiKey` has been copied into a Gemini profile. */
+  migrated: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Presets
+// ---------------------------------------------------------------------------
+
+export interface AiPreset {
+  key: string;
+  label: string;
+  profile: Omit<AiProfile, 'id' | 'apiKey'>;
+  hint: string;
+  keyUrl: string;
+}
+
+/** Gemini model ids are the ones the v1 app already used (shared with server.ts via aiModels). */
+const GEMINI_TEXT = 'gemini-helium';
+const GEMINI_TTS = 'gemini-3.8-flash-lite-tts';
+
+export const AI_PRESETS: AiPreset[] = [
+  {
+    key: 'gemini',
+    label: 'Google Gemini',
+    profile: {
+      label: 'Gemini',
+      provider: 'gemini',
+      baseUrl: '',
+      model: GEMINI_TEXT,
+      ttsModel: GEMINI_TTS,
+      sttModel: 'gemini-3.5-transcribe',
+      caps: ['chat', 'vision', 'tts', 'stt'],
+      enabled: true,
+      priority: 2,
+      tier: 'free',
+      notes: 'Free tier · tools, vision, neural TTS + live voice',
+    },
+    hint: 'Everything in one key: chat, vision, coach voice and live voice.',
+    keyUrl: 'https://aistudio.google.com/apikey',
+  },
+  {
+    key: 'zai',
+    label: 'Z.AI · GLM',
+    profile: {
+      label: 'Z.AI GLM',
+      provider: 'openai',
+      baseUrl: 'https://api.z.ai/api/paas/v4',
+      model: 'glm-4.5-flash',
+      caps: ['chat', 'vision'],
+      enabled: true,
+      priority: 1,
+      tier: 'free',
+      notes: 'Free chat · edit the model to the one your plan lists',
+    },
+    hint: 'GLM chat model (free tier). OpenAI-compatible endpoint.',
+    keyUrl: 'https://z.ai/manage-apikey/apikey-list',
+  },
+  {
+    key: 'bigmodel',
+    label: 'GLM · BigModel (CN)',
+    profile: {
+      label: 'BigModel GLM',
+      provider: 'openai',
+      baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+      model: 'glm-4-flash',
+      visionModel: 'glm-4v-flash',
+      caps: ['chat', 'vision'],
+      enabled: true,
+      priority: 1,
+      tier: 'free',
+      notes: 'Free chat + free vision (VLM)',
+    },
+    hint: 'glm-4-flash (chat) + glm-4v-flash (vision) — both free on BigModel.',
+    keyUrl: 'https://open.bigmodel.cn/usercenter/apikeys',
+  },
+  {
+    key: 'groq',
+    label: 'Groq',
+    profile: {
+      label: 'Groq',
+      provider: 'openai',
+      baseUrl: 'https://api.groq.com/openai/v1',
+      model: 'llama-3.1-8b-instant',
+      ttsModel: 'playai-tts',
+      ttsVoice: 'Fritz-PlayAI',
+      sttModel: 'whisper-large-v3-turbo',
+      caps: ['chat', 'tts', 'stt'],
+      enabled: true,
+      priority: 1,
+      tier: 'free',
+      notes: 'Free chat, PlayAI TTS voice and Whisper transcription',
+    },
+    hint: 'Fast free chat, a natural TTS voice and speech-to-text.',
+    keyUrl: 'https://console.groq.com/keys',
+  },
+  {
+    key: 'openrouter',
+    label: 'OpenRouter',
+    profile: {
+      label: 'OpenRouter',
+      provider: 'openai',
+      baseUrl: 'https://openrouter.ai/openai/v1',
+      model: 'meta-llama/llama-3.3-70b-instruct:free',
+      caps: ['chat'],
+      enabled: true,
+      priority: 3,
+      tier: 'free',
+      notes: 'Many free models · pick any ":free" model id',
+    },
+    hint: 'One key, hundreds of models. Use a ":free" model id.',
+    keyUrl: 'https://openrouter.ai/keys',
+  },
+  {
+    key: 'openai',
+    label: 'OpenAI-compatible (custom)',
+    profile: {
+      label: 'Custom API',
+      provider: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+      ttsModel: 'tts-1',
+      ttsVoice: 'onyx',
+      sttModel: 'whisper-1',
+      caps: ['chat', 'vision', 'tts', 'stt'],
+      enabled: true,
+      priority: 5,
+      tier: 'paid',
+      notes: 'Any OpenAI-compatible endpoint (base URL + model)',
+    },
+    hint: 'Any provider speaking the OpenAI protocol: base URL, key, models.',
+    keyUrl: 'https://platform.openai.com/api-keys',
+  },
+];
+
+export function createProfileFromPreset(key: string, apiKey = ''): AiProfile {
+  const preset = AI_PRESETS.find((p) => p.key === key) || AI_PRESETS[0];
+  return { ...preset.profile, id: createProfileId(preset.profile.provider), apiKey: apiKey.trim() };
+}
+
+export function createProfileId(prefix: string): string {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export const EMPTY_STORE: AiProfileStore = { profiles: [], usage: {}, migrated: false };
+
+function safeParse(raw: string | null): AiProfileStore {
+  if (!raw) return EMPTY_STORE;
+  try {
+    const parsed = JSON.parse(raw) as Partial<AiProfileStore>;
+    const profiles = Array.isArray(parsed.profiles) ? parsed.profiles.filter(isProfileShape) : [];
+    return {
+      profiles,
+      usage: parsed.usage && typeof parsed.usage === 'object' ? parsed.usage : {},
+      migrated: Boolean(parsed.migrated),
+    };
+  } catch {
+    return EMPTY_STORE;
+  }
+}
+
+function isProfileShape(p: unknown): p is AiProfile {
+  const x = p as Partial<AiProfile> | null;
+  return !!x && typeof x === 'object' && typeof x.id === 'string' && typeof x.label === 'string';
+}
+
+function normalizeProfile(p: AiProfile): AiProfile {
+  const caps = Array.isArray(p.caps) ? p.caps.filter((c) => ['chat', 'vision', 'tts', 'stt'].includes(c)) : [];
+  return {
+    ...p,
+    provider: p.provider === 'gemini' ? 'gemini' : 'openai',
+    baseUrl: String(p.baseUrl || '').trim().replace(/\/+$/, ''),
+    apiKey: String(p.apiKey || '').trim(),
+    model: String(p.model || '').trim(),
+    caps: (caps.length > 0 ? caps : ['chat']) as AiCapability[],
+    priority: Number.isFinite(p.priority) ? p.priority : 5,
+    tier: p.tier === 'paid' ? 'paid' : 'free',
+    enabled: p.enabled !== false,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Persistence + subscription
+// ---------------------------------------------------------------------------
+
+let cache: AiProfileStore | null = null;
+const listeners = new Set<() => void>();
+
+function load(): AiProfileStore {
+  if (cache) return cache;
+  let store = EMPTY_STORE;
+  try {
+    store = safeParse(typeof localStorage === 'undefined' ? null : localStorage.getItem(STORE_KEY));
+  } catch {
+    store = EMPTY_STORE;
+  }
+  cache = store;
+  return store;
+}
+
+function persist(next: AiProfileStore): void {
+  cache = next;
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(next));
+  } catch {
+    // Storage unavailable — keep the in-memory copy for this session.
+  }
+  listeners.forEach((l) => l());
+}
+
+function subscribe(l: () => void): () => void {
+  listeners.add(l);
+  return () => listeners.delete(l);
+}
+
+/** React access to the profile list and usage counters. */
+export function useAiProfiles(): AiProfileStore {
+  return useSyncExternalStore(subscribe, load, load);
+}
+
+export function getAiProfiles(): AiProfile[] {
+  return load().profiles;
+}
+
+export function getAiUsage(): Record<string, AiProfileUsage> {
+  return load().usage;
+}
+
+export function setAiProfiles(profiles: AiProfile[]): void {
+  persist({ ...load(), profiles: profiles.map(normalizeProfile) });
+}
+
+export function addAiProfile(profile: Omit<AiProfile, 'id'>): AiProfile {
+  const next = normalizeProfile({ ...profile, id: createProfileId(profile.provider) } as AiProfile);
+  setAiProfiles([...load().profiles, next]);
+  return next;
+}
+
+export function updateAiProfile(id: string, patch: Partial<AiProfile>): void {
+  setAiProfiles(load().profiles.map((p) => (p.id === id ? normalizeProfile({ ...p, ...patch }) : p)));
+}
+
+export function removeAiProfile(id: string): void {
+  const { usage, ...rest } = load();
+  delete usage[id];
+  persist({ ...rest, usage, profiles: rest.profiles.filter((p) => p.id !== id) });
+}
+
+export function moveAiProfile(id: string, direction: -1 | 1): void {
+  const profiles = [...load().profiles];
+  const idx = profiles.findIndex((p) => p.id === id);
+  const target = idx + direction;
+  if (idx === -1 || target < 0 || target >= profiles.length) return;
+  [profiles[idx], profiles[target]] = [profiles[target], profiles[idx]];
+  setAiProfiles(profiles);
+}
+
+export function getAiProfile(id: string | undefined | null): AiProfile | null {
+  if (!id) return null;
+  return load().profiles.find((p) => p.id === id) || null;
+}
+
+/**
+ * Copies the v1 single Gemini key into a Gemini profile once. Returns true when a migration
+ * happened (the caller may then clear the legacy field).
+ */
+export function migrateLegacyGeminiKey(key: string | undefined): boolean {
+  const store = load();
+  if (store.migrated) return false;
+  const clean = String(key || '').trim();
+  const profiles = [...store.profiles];
+  if (clean && !profiles.some((p) => p.provider === 'gemini' && p.apiKey === clean)) {
+    profiles.unshift(createProfileFromPreset('gemini', clean));
+  }
+  persist({ ...store, profiles, migrated: true });
+  return clean.length > 0;
+}
+
+// ---------------------------------------------------------------------------
+// Usage accounting
+// ---------------------------------------------------------------------------
+
+function rollUsage(u: AiProfileUsage | undefined, today: string): AiProfileUsage {
+  const base: AiProfileUsage = u && typeof u === 'object' ? { ...u } : { requests: 0, errors: 0, inputTokens: 0, outputTokens: 0 };
+  if (base.day !== today) {
+    base.day = today;
+    base.todayTokens = 0;
+    base.todayRequests = 0;
+  }
+  return base;
+}
+
+export interface TokenCount {
+  input: number;
+  output: number;
+}
+
+export function recordAiSuccess(id: string, tokens: TokenCount): void {
+  const today = toDateKey();
+  const store = load();
+  const u = rollUsage(store.usage[id], today);
+  u.requests += 1;
+  u.todayRequests = (u.todayRequests || 0) + 1;
+  u.inputTokens += Math.max(0, tokens.input || 0);
+  u.outputTokens += Math.max(0, tokens.output || 0);
+  u.todayTokens = (u.todayTokens || 0) + Math.max(0, tokens.input || 0) + Math.max(0, tokens.output || 0);
+  u.lastUsedAt = new Date().toISOString();
+  u.cooldownUntil = undefined;
+  persist({ ...store, usage: { ...store.usage, [id]: u } });
+  addDailyUsage(today, tokens);
+}
+
+export function recordAiFailure(id: string, code: string, message: string, cooldownMs: number): void {
+  const store = load();
+  const u = rollUsage(store.usage[id], toDateKey());
+  u.errors += 1;
+  u.lastError = `${code}: ${message}`.slice(0, 240);
+  u.lastErrorAt = new Date().toISOString();
+  if (cooldownMs > 0) u.cooldownUntil = Date.now() + cooldownMs;
+  persist({ ...store, usage: { ...store.usage, [id]: u } });
+}
+
+export function clearAiCooldown(id: string): void {
+  const store = load();
+  const u = store.usage[id];
+  if (!u) return;
+  persist({ ...store, usage: { ...store.usage, [id]: { ...u, cooldownUntil: undefined, lastError: undefined } } });
+}
+
+export function resetAiUsage(): void {
+  const store = load();
+  const usage: Record<string, AiProfileUsage> = {};
+  store.profiles.forEach((p) => {
+    usage[p.id] = { requests: 0, errors: 0, inputTokens: 0, outputTokens: 0, day: toDateKey() };
+  });
+  try {
+    localStorage.removeItem(DAILY_KEY);
+  } catch {
+    // Ignore
+  }
+  persist({ ...store, usage });
+}
+
+function readDaily(): AiDailyUsage[] {
+  try {
+    const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(DAILY_KEY);
+    const parsed = raw ? (JSON.parse(raw) as AiDailyUsage[]) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function addDailyUsage(date: string, tokens: TokenCount): void {
+  try {
+    const list = readDaily();
+    const existing = list.find((d) => d.date === date);
+    const input = Math.max(0, tokens.input || 0);
+    const output = Math.max(0, tokens.output || 0);
+    if (existing) {
+      existing.requests += 1;
+      existing.inputTokens += input;
+      existing.outputTokens += output;
+    } else {
+      list.push({ date, requests: 1, inputTokens: input, outputTokens: output });
+    }
+    const sorted = list.sort((a, b) => b.date.localeCompare(a.date)).slice(0, DAILY_KEEP_DAYS);
+    localStorage.setItem(DAILY_KEY, JSON.stringify(sorted));
+  } catch {
+    // Usage history is informational — ignore storage failures.
+  }
+}
+
+export function getDailyUsage(): AiDailyUsage[] {
+  return readDaily();
+}
+
+/** Tokens used today across every profile (input + output). */
+export function todayTokens(): number {
+  const today = toDateKey();
+  const { usage } = load();
+  return Object.values(usage).reduce(
+    (sum, u) => sum + (u.day === today ? u.todayTokens || 0 : 0),
+    0
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Routing (pure — unit-tested)
+// ---------------------------------------------------------------------------
+
+export interface RouteOptions {
+  /** Background/proactive coaching prefers free tiers and skips paid ones unless nothing else exists. */
+  background?: boolean;
+  now?: number;
+}
+
+/**
+ * Ordered list of profiles that may serve `cap` right now: enabled, with a key, with the
+ * capability, not in cooldown. Free tiers first for background calls; otherwise by priority.
+ */
+export function rankProfiles(
+  profiles: AiProfile[],
+  usage: Record<string, AiProfileUsage>,
+  cap: AiCapability,
+  options: RouteOptions = {}
+): AiProfile[] {
+  const now = options.now ?? Date.now();
+  const ready = profiles.filter((p) => {
+    if (!p.enabled || !p.apiKey) return false;
+    if (!p.caps.includes(cap)) return false;
+    const u = usage[p.id];
+    if (u?.cooldownUntil && u.cooldownUntil > now) return false;
+    if (u?.day === toDateKey(new Date(now)) && p.maxTokensPerDay && (u.todayTokens || 0) >= p.maxTokensPerDay) return false;
+    return true;
+  });
+  const tierRank = (p: AiProfile) => (p.tier === 'paid' ? 1 : 0);
+  const capRank = (p: AiProfile) => (cap === 'vision' ? 0 : 0); // same model serves chat; keep stable sort
+  return ready.sort((a, b) => {
+    if (options.background) {
+      const t = tierRank(a) - tierRank(b);
+      if (t !== 0) return t;
+    }
+    const pr = a.priority - b.priority;
+    if (pr !== 0) return pr;
+    return capRank(a) - capRank(b) || a.label.localeCompare(b.label);
+  });
+}
+
+/** How long the router skips a profile after a failure of this kind. */
+export function cooldownMsFor(code: string, status = 0): number {
+  if (code === 'rate-limit' || status === 429) return 10 * 60 * 1000;
+  if (code === 'bad-key' || status === 401 || status === 403) return 60 * 60 * 1000;
+  if (code === 'quota' || status === 402) return 30 * 60 * 1000;
+  if (code === 'server' || status >= 500) return 2 * 60 * 1000;
+  if (code === 'network' || code === 'offline') return 60 * 1000;
+  if (code === 'model') return 30 * 60 * 1000;
+  return 0;
+}
+
+/** Errors that make the router try the next profile. */
+export function isRotatable(code: string): boolean {
+  return ['rate-limit', 'bad-key', 'quota', 'server', 'network', 'model', 'cors', 'timeout'].includes(code);
+}
+
+export function hasAnyProvider(cap: AiCapability = 'chat'): boolean {
+  const { profiles, usage } = load();
+  return rankProfiles(profiles, usage, cap).length > 0;
+}
+
+/** Number of enabled profiles that hold a key (for the settings status pill). */
+export function configuredProfileCount(): number {
+  return load().profiles.filter((p) => p.enabled && p.apiKey).length;
+}
+
+export function readRouterSettings(settings: Partial<AiRouterSettings> | undefined): Required<AiRouterSettings> {
+  return {
+    aiAutoRotate: settings?.aiAutoRotate !== false,
+    aiDailyTokenBudget: Math.max(10_000, Number(settings?.aiDailyTokenBudget) || 150_000),
+    aiSmartTokens: settings?.aiSmartTokens !== false,
+  };
+}

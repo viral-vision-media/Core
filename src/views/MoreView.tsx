@@ -13,6 +13,7 @@ import {
   Trash2,
   Upload,
   Volume2,
+  X,
 } from 'lucide-react';
 import { MiniRing } from '../components/Charts';
 import { focusActions, focusMode, formatFocusClock, TIMER_MODES, useFocusTimerState } from '../utils/focusTimer';
@@ -27,7 +28,7 @@ import {
   VoiceName,
 } from '../types/core';
 import {
-  getLocalMaleVoices,
+  getAllLocalVoices,
   LocalVoiceOption,
   onLocalVoicesChanged,
   speakCoachSpeech,
@@ -35,7 +36,9 @@ import {
 } from '../utils/audio';
 import { formatShortDate, getMoodLabel, toDateKey } from '../utils/date';
 import { CommitNumberInput } from '../components/CommitNumberInput';
-import { getAiStatus, resetAiRouteCache, testAiConnection } from '../services/ai';
+import { AiProvidersPanel } from '../components/AiProvidersPanel';
+import { SettingSelect, SettingToggle } from '../components/SettingControls';
+import { PermissionsCenter } from '../components/PermissionsCenter';
 
 interface MoreViewProps {
   data: CoreData;
@@ -103,18 +106,17 @@ export const MoreView: React.FC<MoreViewProps> = ({
   const [aiTest, setAiTest] = useState<{ ok: boolean; message: string } | null>(null);
   const [aiTesting, setAiTesting] = useState(false);
   const [showAiKey, setShowAiKey] = useState(false);
-  const [localVoices, setLocalVoices] = useState<LocalVoiceOption[]>(() => getLocalMaleVoices());
+  const [localVoices, setLocalVoices] = useState<LocalVoiceOption[]>(() => getAllLocalVoices());
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const sync = () => setLocalVoices(getLocalMaleVoices());
+    const sync = () => setLocalVoices(getAllLocalVoices());
     sync();
     return onLocalVoicesChanged(sync);
   }, []);
 
   const todayKey = toDateKey();
   const totalSeconds = mode.minutes * 60;
-  const aiStatus = getAiStatus();
 
   const formattedClock = formatFocusClock(secondsLeft);
 
@@ -791,120 +793,8 @@ export const MoreView: React.FC<MoreViewProps> = ({
             </div>
           </section>
 
-          {/* AI Coach Connection: Gemini API key for APK / static hosting (server deployments use their own key) */}
-          <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2 className="text-base font-semibold text-slate-900 dark:text-white inline-flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-teal-500" />
-                  AI Coach Connection
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
-                  Powers the AI Agent chat, Gemini coach voice, photo calorie scan, proof judging, headlines and autopilot.
-                  {aiStatus.native
-                    ? ' This app talks to Gemini directly from your phone — add your free API key once.'
-                    : ' If this copy is served without the Core server, add your free API key.'}{' '}
-                  Get one at{' '}
-                  <a
-                    href="https://aistudio.google.com/apikey"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-teal-600 dark:text-teal-400 underline underline-offset-2"
-                  >
-                    aistudio.google.com/apikey
-                  </a>
-                  . The key is stored only on this device.
-                </p>
-              </div>
-              <span
-                className={`px-2.5 py-1 rounded-full text-[10px] font-mono uppercase tracking-wider shrink-0 ${
-                  aiStatus.hasKey
-                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
-                    : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
-                }`}
-              >
-                {aiStatus.hasKey ? 'AI ready' : 'AI off'}
-              </span>
-            </div>
-
-            <label className="block">
-              <span className="text-xs text-slate-500 dark:text-slate-400">Gemini API key</span>
-              <div className="mt-1 flex gap-2">
-                <input
-                  type={showAiKey ? 'text' : 'password'}
-                  value={aiKeyDraft}
-                  onChange={(e) => setAiKeyDraft(e.target.value)}
-                  onBlur={() => {
-                    const next = aiKeyDraft.trim();
-                    if (next !== (data.settings.geminiApiKey || '')) {
-                      resetAiRouteCache();
-                      onUpdateSettings({ geminiApiKey: next });
-                      setAiTest(null);
-                    }
-                  }}
-                  placeholder="AIza..."
-                  autoComplete="off"
-                  spellCheck={false}
-                  className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 font-mono text-sm"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowAiKey((v) => !v)}
-                  aria-label={showAiKey ? 'Hide API key' : 'Show API key'}
-                  className="h-10 w-10 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800"
-                >
-                  {showAiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </label>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={aiTesting || !aiKeyDraft.trim()}
-                onClick={async () => {
-                  const next = aiKeyDraft.trim();
-                  if (next !== (data.settings.geminiApiKey || '')) {
-                    resetAiRouteCache();
-                    onUpdateSettings({ geminiApiKey: next });
-                  }
-                  setAiTesting(true);
-                  setAiTest(null);
-                  // Let the settings write land in localStorage before the test reads it.
-                  await new Promise((r) => setTimeout(r, 50));
-                  const result = await testAiConnection();
-                  setAiTest(result);
-                  setAiTesting(false);
-                }}
-                className="px-3.5 h-9 rounded-xl bg-teal-600 text-white text-xs font-semibold disabled:opacity-50 hover:bg-teal-700 active:scale-95 transition"
-              >
-                {aiTesting ? 'Testing…' : 'Test connection'}
-              </button>
-              {aiKeyDraft.trim() && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAiKeyDraft('');
-                    onUpdateSettings({ geminiApiKey: '' });
-                    resetAiRouteCache();
-                    setAiTest(null);
-                  }}
-                  className="px-3.5 h-9 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-rose-600 dark:text-rose-400"
-                >
-                  Remove key
-                </button>
-              )}
-              {aiTest && (
-                <span
-                  className={`text-xs leading-snug ${
-                    aiTest.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
-                  }`}
-                >
-                  {aiTest.ok ? `Connected: “${aiTest.message}”` : aiTest.message}
-                </span>
-              )}
-            </div>
-          </section>
+          {/* v2: Multi-provider AI — replaces the single Gemini key card */}
+          <AiProvidersPanel data={data} onUpdateSettings={onUpdateSettings} />
 
           {/* Voice & Phone TTS Engine (Lightweight Local Male TTS for Low-End Phones) */}
           <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
@@ -982,6 +872,17 @@ export const MoreView: React.FC<MoreViewProps> = ({
                 </select>
               </label>
 
+              <div className="block space-y-1.5">
+                <div className="flex justify-between text-xs text-slate-500 dark:text-slate-400">
+                  <span>Local voice volume{data.settings.localVoiceChunking !== false ? ' · chunked reading on' : ''}</span>
+                  <span className="font-mono">{Math.round((data.settings.localVoiceVolume ?? 1) * 100)}%</span>
+                </div>
+                <input type="range" min={0} max={1} step={0.05} value={data.settings.localVoiceVolume ?? 1} onChange={(e) => onUpdateSettings({ localVoiceVolume: Number(e.target.value) })} className="w-full accent-teal-600" />
+                <label className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  <input type="checkbox" checked={data.settings.localVoiceChunking !== false} onChange={(e) => onUpdateSettings({ localVoiceChunking: e.target.checked })} className="accent-teal-600" />
+                  Read long texts sentence-by-sentence (fixes Android stalls)
+                </label>
+              </div>
               <label className="block">
                 <span className="text-xs text-slate-500 dark:text-slate-400">
                   Cloud Male Voice Persona (Hybrid / Gemini)
@@ -1043,6 +944,61 @@ export const MoreView: React.FC<MoreViewProps> = ({
               </button>
             </div>
           </section>
+
+          {/* v2: Coach & 24/7 automation */}
+          <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                Coach &amp; 24/7 automation
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                Core pre-writes tomorrow&rsquo;s coaching lines in one cheap request while you&rsquo;re open, then delivers them by notification when the phone is off. Battery-safe: nothing runs on low battery or over budget.
+              </p>
+            </div>
+            <SettingToggle label="Background coach (pre-generate lines)" hint="One batch per open, free tiers first, max two a day" on={data.settings.backgroundCoachEnabled !== false} onChange={(v) => onUpdateSettings({ backgroundCoachEnabled: v })} />
+            <SettingSelect label="Proactive “what now?” nudges" value={String(data.settings.nudgeEveryMinutes || 0)} onChange={(v) => onUpdateSettings({ nudgeEveryMinutes: Number(v) })} options={[{ value: '0', label: 'Off' }, { value: '60', label: 'Every hour' }, { value: '120', label: 'Every 2 hours' }, { value: '180', label: 'Every 3 hours' }]} />
+            <SettingToggle label="Only when charging" hint="Skip AI nudges & batches on battery" on={Boolean(data.settings.aiNudgesOnlyWhenCharging)} onChange={(v) => onUpdateSettings({ aiNudgesOnlyWhenCharging: v })} />
+            <div className="border-t border-slate-100 dark:border-slate-800 pt-3 space-y-3">
+              <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">“What are you doing right now?” check-ins</p>
+              <SettingToggle label="Check-ins while the app is open" hint="The coach asks on an interval and logs your answer" on={data.settings.activityCheckinEnabled !== false} onChange={(v) => onUpdateSettings({ activityCheckinEnabled: v })} />
+              <SettingSelect label="Check-in interval" value={String(data.settings.activityCheckinMinutes ?? 90)} onChange={(v) => onUpdateSettings({ activityCheckinMinutes: Number(v) })} options={[{ value: '0', label: 'Off' }, { value: '30', label: 'Every 30 min' }, { value: '60', label: 'Every hour' }, { value: '90', label: 'Every 90 min' }, { value: '120', label: 'Every 2 hours' }]} />
+              <SettingToggle label="Ask out loud" hint="Speak the question with the coach voice" on={data.settings.activityCheckinVoice !== false} onChange={(v) => onUpdateSettings({ activityCheckinVoice: v })} />
+              <SettingToggle label="Never inside the sleep window" hint="Quiet hours follow bedtime → wake time" on={data.settings.activityCheckinQuietHours !== false} onChange={(v) => onUpdateSettings({ activityCheckinQuietHours: v })} />
+            </div>
+            <div className="border-t border-slate-100 dark:border-slate-800 pt-3 space-y-3">
+              <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">Music</p>
+              <SettingToggle label="Start workout music with a set" hint="Plays your workout-scope track or the Epic Drive mix" on={data.settings.autoWorkoutMusic !== false} onChange={(v) => onUpdateSettings({ autoWorkoutMusic: v })} />
+              <SettingToggle label="Duck music while the coach speaks" hint="Music lowers automatically when the voice talks" on={data.settings.coachDucksMusic !== false} onChange={(v) => onUpdateSettings({ coachDucksMusic: v })} />
+              <label className="block space-y-1.5">
+                <div className="flex justify-between text-xs text-slate-500 dark:text-slate-400"><span>Music volume</span><span className="font-mono">{Math.round((data.settings.musicVolume ?? 0.7) * 100)}%</span></div>
+                <input type="range" min={0} max={1} step={0.05} value={data.settings.musicVolume ?? 0.7} onChange={(e) => onUpdateSettings({ musicVolume: Number(e.target.value) })} className="w-full accent-teal-600" />
+              </label>
+            </div>
+            <div className="border-t border-slate-100 dark:border-slate-800 pt-3 space-y-3">
+              <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">Place mode</p>
+              <SettingSelect label="Where are you usually now?" value={data.settings.placeMode || 'Home'} onChange={(v) => onUpdateSettings({ placeMode: v as UserSettings['placeMode'] })} options={['Home', 'Gym', 'Office', 'School', 'Outside', 'Other'].map((x) => ({ value: x, label: x }))} />
+            </div>
+            <div className="border-t border-slate-100 dark:border-slate-800 pt-3 space-y-3">
+              <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">Phone Reality (other apps)</p>
+              <SettingToggle label="Read other-app usage (Android)" hint="Needs Usage access — core measures total phone minutes and warns per app" on={Boolean(data.settings.phoneRealityEnabled)} onChange={(v) => onUpdateSettings({ phoneRealityEnabled: v })} />
+              {Object.entries(data.settings.phoneRealityPerAppLimits || {}).length > 0 && (
+                <ul className="space-y-1">
+                  {Object.entries(data.settings.phoneRealityPerAppLimits || {}).map(([app, min]) => (
+                    <li key={app} className="flex items-center justify-between text-xs">
+                      <span className="truncate">{app}</span>
+                      <span className="flex items-center gap-2 font-mono tabular-nums text-slate-500">
+                        {min}m/day
+                        <button type="button" aria-label={`Remove ${app} limit`} onClick={() => { const next = { ...(data.settings.phoneRealityPerAppLimits || {}) }; delete next[app]; onUpdateSettings({ phoneRealityPerAppLimits: next }); }} className="p-1 text-slate-400 hover:text-rose-600"><X className="w-3 h-3" /></button>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="text-[10px] text-slate-400">Ask the AI coach: “limit TikTok to 30 minutes a day”.</p>
+            </div>
+          </section>
+
+          <PermissionsCenter />
 
           {/* Performance & Friction Settings */}
           <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">

@@ -5,7 +5,46 @@
   --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
   --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-bn: "Noto Sans Bengali", "Hind Siliguri", system-ui, sans-serif;
 }
+
+/* Bengali weekday labels (রবি সোম …) render with a proper Bengali face everywhere */
+.font-bn {
+  font-family: var(--font-bn);
+  font-weight: 600;
+}
+
+/* v2: smooth, GPU-friendly micro animations */
+@keyframes v2-fade-up {
+  from { opacity: 0; transform: translate3d(0, 12px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes v2-pulse-ring {
+  0% { box-shadow: 0 0 0 0 rgba(20, 184, 166, 0.45); }
+  70% { box-shadow: 0 0 0 12px rgba(20, 184, 166, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(20, 184, 166, 0); }
+}
+@keyframes v2-shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+.v2-fade-up { animation: v2-fade-up 320ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.v2-pulse-ring { animation: v2-pulse-ring 1.8s ease-out infinite; }
+.v2-stagger > * { animation: v2-fade-up 320ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.v2-stagger > *:nth-child(2) { animation-delay: 40ms; }
+.v2-stagger > *:nth-child(3) { animation-delay: 80ms; }
+.v2-stagger > *:nth-child(4) { animation-delay: 120ms; }
+.v2-stagger > *:nth-child(5) { animation-delay: 160ms; }
+.v2-stagger > *:nth-child(6) { animation-delay: 200ms; }
+
+/* Scroll Shadows for horizontal strips */
+.scroll-x-fade {
+  mask-image: linear-gradient(to right, transparent, black 16px, black calc(100% - 16px), transparent);
+  -webkit-mask-image: linear-gradient(to right, transparent, black 16px, black calc(100% - 16px), transparent);
+}
+
+/* Only transform/opacity are animated on these — compositor friendly */
+.gpu { will-change: transform, opacity; transform: translateZ(0); }
 
 @layer base {
   html {
@@ -205,5 +244,13 @@
 }
 .lite-mode [class*="blur-"] {
   display: none !important;
+}
+.lite-mode .v2-fade-up,
+.lite-mode .v2-stagger > *,
+.lite-mode .v2-pulse-ring {
+  animation: none !important;
+}
+.lite-mode .gpu {
+  will-change: auto;
 }
 

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createEmptyData, createSeedData } from '../data/seed';
 import {
+  ActivitySample,
   BedEscapeState,
   BodyMeasurement,
   BookEntry,
@@ -10,6 +11,7 @@ import {
   CustomAlarm,
   DailyChecklist,
   DailyMetrics,
+  DoseStatus,
   ExpenseEntry,
   FocusSession,
   Goal,
@@ -18,13 +20,18 @@ import {
   JournalEntry,
   MAX_WATER_ML,
   MealEntry,
+  MedicationLog,
+  Medicine,
   ModuleToggles,
+  MusicTrack,
   NightAudit,
   ProofCategory,
   ProofPhoto,
   QuitHabit,
   Reminder,
+  ReminderCategory,
   Routine,
+  Script,
   ShampooTracker,
   Task,
   TriggerLog,
@@ -35,6 +42,8 @@ import {
 import { createId, emptyDailyMetrics, toDateKey } from '../utils/date';
 import { deleteProofImage, saveProofImage } from '../utils/mediaDb';
 import { resetAiRouteCache } from '../services/ai';
+import { migrateLegacyGeminiKey } from '../services/aiProfiles';
+import { logDose as logDosePure, normalizeHhmmList } from '../utils/medicines';
 
 const VALID_MALE_VOICES = new Set<VoiceName>(['Charon', 'Fenrir', 'Puck']);
 
@@ -42,6 +51,9 @@ const STORAGE_KEY = 'core_self_improvement_v1';
 /** Snapshot written just before a backup import so the user can undo a bad import. */
 export const SAFETY_BACKUP_KEY = 'core_self_improvement_safety_v1';
 const SAFETY_BACKUP_AT_KEY = 'core_self_improvement_safety_at_v1';
+/** v2: lines older than this are pruned from the AI line cache. */
+const AI_LINE_KEEP_DAYS = 3;
+const ACTIVITY_KEEP = 2000;
 
 export function getSafetyBackup(): { data: CoreData; savedAt: string } | null {
   try {
@@ -95,6 +107,25 @@ export function normalizeCoreData(input: unknown, fallbackName = 'Friend'): Core
         frictionDelaySeconds: parsed.settings.frictionDelaySeconds ?? 30,
         waterGoalMl: Math.min(MAX_WATER_ML, Math.max(500, parsed.settings.waterGoalMl ?? 2500)),
         voiceName: safeVoice,
+        // ---- v2 defaults ----
+        aiAutoRotate: parsed.settings.aiAutoRotate ?? true,
+        aiDailyTokenBudget: Math.max(10_000, Number(parsed.settings.aiDailyTokenBudget) || 150_000),
+        aiSmartTokens: parsed.settings.aiSmartTokens ?? true,
+        localVoiceVolume: parsed.settings.localVoiceVolume ?? 1,
+        localVoiceChunking: parsed.settings.localVoiceChunking ?? true,
+        musicVolume: parsed.settings.musicVolume ?? 0.7,
+        autoWorkoutMusic: parsed.settings.autoWorkoutMusic ?? true,
+        coachDucksMusic: parsed.settings.coachDucksMusic ?? true,
+        activityCheckinEnabled: parsed.settings.activityCheckinEnabled ?? true,
+        activityCheckinMinutes: parsed.settings.activityCheckinMinutes ?? 90,
+        activityCheckinVoice: parsed.settings.activityCheckinVoice ?? true,
+        activityCheckinQuietHours: parsed.settings.activityCheckinQuietHours ?? true,
+        backgroundCoachEnabled: parsed.settings.backgroundCoachEnabled ?? true,
+        nudgeEveryMinutes: parsed.settings.nudgeEveryMinutes ?? 0,
+        aiNudgesOnlyWhenCharging: parsed.settings.aiNudgesOnlyWhenCharging ?? false,
+        placeMode: parsed.settings.placeMode || 'Home',
+        phoneRealityEnabled: parsed.settings.phoneRealityEnabled ?? false,
+        phoneRealityPerAppLimits: parsed.settings.phoneRealityPerAppLimits || {},
         modules: {
           ...fallback.settings.modules,
           ...(parsed.settings.modules || {}),
@@ -173,6 +204,14 @@ export function normalizeCoreData(input: unknown, fallbackName = 'Friend'): Core
               },
             ],
       workoutLogs: Array.isArray(parsed.workoutLogs) ? parsed.workoutLogs : [],
+      // ---- v2 ----
+      medicines: Array.isArray(parsed.medicines) ? parsed.medicines.filter((m) => m && typeof m.name === 'string' && Array.isArray(m.times)) : [],
+      medicationLogs: parsed.medicationLogs && typeof parsed.medicationLogs === 'object' ? parsed.medicationLogs : {},
+      musicTracks: Array.isArray(parsed.musicTracks) ? parsed.musicTracks.filter((t) => t && typeof t.name === 'string') : [],
+      scripts: Array.isArray(parsed.scripts) ? parsed.scripts.filter((s) => s && typeof s.title === 'string' && typeof s.text === 'string') : [],
+      activitySamples: Array.isArray(parsed.activitySamples) ? parsed.activitySamples.filter((s) => s && typeof s.activity === 'string').slice(0, ACTIVITY_KEEP) : [],
+      aiLines: parsed.aiLines && typeof parsed.aiLines === 'object' && parsed.aiLines.days && typeof parsed.aiLines.days === 'object' ? { days: parsed.aiLines.days } : { days: {} },
+      appUsage: parsed.appUsage && typeof parsed.appUsage === 'object' ? parsed.appUsage : {},
     };
   }
 }
@@ -204,15 +243,41 @@ function loadInitialData(): CoreData {
 
 export function useCoreStore() {
   const [data, setData] = useState<CoreData>(loadInitialData);
+  const dataRef = useRef(data);
+  dataRef.current = data;
 
-  // Persist to localStorage whenever state updates
+  // Persist to localStorage (debounced 250ms — the screen-time meter ticks every minute and
+  // the whole JSON must not be serialised on every keystroke). Flushed immediately on page hide.
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-    } catch {
-      // Storage full or unavailable
-    }
+    const write = () => {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(dataRef.current));
+      } catch {
+        // Storage full or unavailable
+      }
+    };
+    const timer = window.setTimeout(write, 250);
+    const onHide = () => {
+      window.clearTimeout(timer);
+      write();
+    };
+    window.addEventListener('pagehide', onHide);
+    document.addEventListener('visibilitychange', onHide);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pagehide', onHide);
+      document.removeEventListener('visibilitychange', onHide);
+    };
   }, [data]);
+
+  // v2: the v1 single Gemini key becomes a Gemini profile once (the gateway only reads profiles).
+  useEffect(() => {
+    if (data.settings.aiProfilesMigrated) return;
+    migrateLegacyGeminiKey(data.settings.geminiApiKey);
+    resetAiRouteCache();
+    setData((prev) => ({ ...prev, settings: { ...prev.settings, aiProfilesMigrated: true } }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Sync theme and lite-mode classes on <html>
   useEffect(() => {
@@ -1397,6 +1462,186 @@ export function useCoreStore() {
     }));
   }, []);
 
+  // ---- v2 Medicines ----
+  /** One strict, spoken reminder per dose time (weekdays follow the medicine). */
+  function doseRemindersFor(med: Pick<Medicine, 'id' | 'name' | 'times' | 'weekdays'>): Reminder[] {
+    return normalizeHhmmList(med.times).map((time) => ({
+      id: createId('rem'),
+      title: `${med.name} — dose at ${time}`,
+      category: 'Medicine' as ReminderCategory,
+      time,
+      intervalMinutes: 0,
+      enabled: true,
+      strict: true,
+      speakAI: true,
+      repeatDays: med.weekdays && med.weekdays.length && med.weekdays.length < 7 ? [...med.weekdays] : undefined,
+      medicineId: med.id,
+      aiNote: `Time for ${med.name}. Log it as taken or skipped right now.`,
+    }));
+  }
+
+  /** Keeps a medicine's reminders aligned with its dose times / weekday rule. */
+  function syncDoseReminders(reminders: Reminder[], med: Medicine): Reminder[] {
+    const times = normalizeHhmmList(med.times);
+    const weekdays = med.weekdays && med.weekdays.length && med.weekdays.length < 7 ? [...med.weekdays] : undefined;
+    const kept = reminders
+      .filter((r) => !(r.medicineId === med.id) || times.includes(r.time))
+      .map((r) => (r.medicineId === med.id ? { ...r, repeatDays: weekdays, enabled: med.enabled } : r));
+    const have = new Set(kept.filter((r) => r.medicineId === med.id).map((r) => r.time));
+    return [...kept, ...doseRemindersFor(med).filter((r) => !have.has(r.time))];
+  }
+
+  const addMedicine = useCallback((med: Omit<Medicine, 'id' | 'createdAt'>) => {
+    const next: Medicine = { ...med, id: createId('med'), createdAt: new Date().toISOString() };
+    const reminders = doseRemindersFor(next);
+    setData((prev) => ({ ...prev, medicines: [next, ...(prev.medicines || [])], reminders: [...prev.reminders, ...reminders] }));
+    return next.id;
+  }, []);
+
+  const updateMedicine = useCallback((id: string, patch: Partial<Medicine>) => {
+    setData((prev) => {
+      const medicines = (prev.medicines || []).map((m) => (m.id === id ? { ...m, ...patch } : m));
+      const updated = medicines.find((m) => m.id === id);
+      return { ...prev, medicines, reminders: updated ? syncDoseReminders(prev.reminders, updated) : prev.reminders };
+    });
+  }, []);
+
+  const deleteMedicine = useCallback((id: string) => {
+    setData((prev) => ({
+      ...prev,
+      medicines: (prev.medicines || []).filter((m) => m.id !== id),
+      // Remove the reminders the agent created for this medicine (soft match on name).
+      reminders: prev.reminders.filter((r) => !(r.category === 'Medicine' && (r.medicineId ?? '') === id)),
+    }));
+  }, []);
+
+  const logDose = useCallback((dateKey: string, medicineId: string, time: string, status: DoseStatus) => {
+    setData((prev) => {
+      const key = `${medicineId}@${time}`;
+      const nextLogs = logDosePure(prev.medicationLogs, dateKey, key, status);
+      const med = (prev.medicines || []).find((m) => m.id === medicineId);
+      const medicines =
+        status === 'taken' && med && typeof med.stock === 'number'
+          ? (prev.medicines || []).map((m) => (m.id === medicineId ? { ...m, stock: Math.max(0, (m.stock || 0) - (m.stockPerDose || 1)) } : m))
+          : prev.medicines || [];
+      return { ...prev, medicationLogs: nextLogs, medicines };
+    });
+  }, []);
+
+  // ---- v2 Music library ----
+  const addMusicTrack = useCallback((track: Omit<MusicTrack, 'id' | 'addedAt'>) => {
+    const next: MusicTrack = { ...track, id: createId('trk'), addedAt: new Date().toISOString() };
+    setData((prev) => ({ ...prev, musicTracks: [next, ...(prev.musicTracks || [])].slice(0, 200) }));
+    return next.id;
+  }, []);
+
+  const updateMusicTrack = useCallback((id: string, patch: Partial<MusicTrack>) => {
+    setData((prev) => ({
+      ...prev,
+      musicTracks: (prev.musicTracks || []).map((t) => (t.id === id ? { ...t, ...patch } : t)),
+    }));
+  }, []);
+
+  const deleteMusicTrack = useCallback((id: string) => {
+    setData((prev) => ({ ...prev, musicTracks: (prev.musicTracks || []).filter((t) => t.id !== id) }));
+  }, []);
+
+  // ---- v2 Script Library ----
+  const addScript = useCallback((script: Omit<Script, 'id' | 'createdAt'>) => {
+    const next: Script = { ...script, id: createId('sc'), createdAt: new Date().toISOString(), playCount: 0 };
+    setData((prev) => ({ ...prev, scripts: [next, ...(prev.scripts || [])].slice(0, 120) }));
+    return next.id;
+  }, []);
+
+  const updateScript = useCallback((id: string, patch: Partial<Script>) => {
+    setData((prev) => ({ ...prev, scripts: (prev.scripts || []).map((s) => (s.id === id ? { ...s, ...patch } : s)) }));
+  }, []);
+
+  const deleteScript = useCallback((id: string) => {
+    setData((prev) => ({ ...prev, scripts: (prev.scripts || []).filter((s) => s.id !== id) }));
+  }, []);
+
+  const recordScriptPlayed = useCallback((id: string) => {
+    setData((prev) => ({
+      ...prev,
+      scripts: (prev.scripts || []).map((s) =>
+        s.id === id ? { ...s, playCount: (s.playCount || 0) + 1, lastPlayedAt: new Date().toISOString() } : s
+      ),
+    }));
+  }, []);
+
+  // ---- v2 Activity ledger ----
+  const addActivitySample = useCallback((sample: Omit<ActivitySample, 'id'>) => {
+    const next: ActivitySample = { ...sample, id: createId('act') };
+    setData((prev) => ({ ...prev, activitySamples: [next, ...(prev.activitySamples || [])].slice(0, ACTIVITY_KEEP) }));
+    return next.id;
+  }, []);
+
+  const deleteActivitySample = useCallback((id: string) => {
+    setData((prev) => ({ ...prev, activitySamples: (prev.activitySamples || []).filter((s) => s.id !== id) }));
+  }, []);
+
+  const clearActivity = useCallback(() => {
+    setData((prev) => ({ ...prev, activitySamples: [] }));
+  }, []);
+
+  // ---- v2 AI line cache (coach speaks even offline / over budget) ----
+  const setAiLine = useCallback((dateKey: string, key: string, line: string) => {
+    if (!line.trim()) return;
+    setData((prev) => ({
+      ...prev,
+      aiLines: {
+        days: { ...(prev.aiLines?.days || {}), [dateKey]: { ...(prev.aiLines?.days?.[dateKey] || {}), [key]: line.trim().slice(0, 240) } },
+      },
+    }));
+  }, []);
+
+  const setAiLines = useCallback((dateKey: string, lines: Record<string, string>) => {
+    const clean: Record<string, string> = {};
+    for (const [k, v] of Object.entries(lines)) if (typeof v === 'string' && v.trim()) clean[k] = v.trim().slice(0, 240);
+    if (!Object.keys(clean).length) return;
+    const cutoff = toDateKey(new Date(Date.now() - AI_LINE_KEEP_DAYS * 86400000));
+    setData((prev) => {
+      const days = { ...(prev.aiLines?.days || {}), [dateKey]: { ...(prev.aiLines?.days?.[dateKey] || {}), ...clean } };
+      for (const d of Object.keys(days)) if (d < cutoff) delete days[d];
+      return { ...prev, aiLines: { days } };
+    });
+  }, []);
+
+  // ---- v2 Phone reality (other-app usage) ----
+  const logAppUsage = useCallback((dateKey: string, app: string, minutes: number) => {
+    if (!app.trim() || !Number.isFinite(minutes) || minutes <= 0) return;
+    setData((prev) => ({
+      ...prev,
+      appUsage: {
+        ...prev.appUsage,
+        [dateKey]: { ...(prev.appUsage?.[dateKey] || {}), [app.trim().slice(0, 60)]: Math.round((prev.appUsage?.[dateKey]?.[app.trim()] || 0) + minutes) },
+      },
+    }));
+  }, []);
+
+  const mergeAppUsage = useCallback((dateKey: string, usage: Record<string, number>) => {
+    const entries = Object.entries(usage).filter(([k, v]) => k && typeof v === 'number' && v > 0);
+    if (!entries.length) return;
+    setData((prev) => {
+      const day = { ...(prev.appUsage?.[dateKey] || {}) };
+      // Keep the larger of stored vs. freshly measured minutes (both are cumulative per day).
+      for (const [k, v] of entries) day[k] = Math.max(day[k] || 0, Math.round(v));
+      return { ...prev, appUsage: { ...prev.appUsage, [dateKey]: day } };
+    });
+  }, []);
+
+  // ---- v2 quit plan (urge protocol, commitment, recovery) ----
+  const setQuitPlan = useCallback(
+    (id: string, plan: { protocol?: string[]; commitment?: string; recoveryPlan?: string; dailyLimitMinutes?: number }) => {
+      setData((prev) => ({
+        ...prev,
+        quitHabits: (prev.quitHabits || []).map((q) => (q.id === id ? { ...q, ...plan } : q)),
+      }));
+    },
+    []
+  );
+
   // Memoised so consumers that list `store` in effect deps only re-run when data actually changes.
   return useMemo(
     () => ({
@@ -1484,6 +1729,26 @@ export function useCoreStore() {
     deleteCustomAlarm,
     recordWorkoutSetLog,
     deleteWorkoutLog,
+    // v2
+    addMedicine,
+    updateMedicine,
+    deleteMedicine,
+    logDose,
+    addMusicTrack,
+    updateMusicTrack,
+    deleteMusicTrack,
+    addScript,
+    updateScript,
+    deleteScript,
+    recordScriptPlayed,
+    addActivitySample,
+    deleteActivitySample,
+    clearActivity,
+    setAiLine,
+    setAiLines,
+    logAppUsage,
+    mergeAppUsage,
+    setQuitPlan,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [data]

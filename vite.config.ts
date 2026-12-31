@@ -18,9 +18,9 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: base,
-          name: 'Core — Self-Improvement',
+          name: 'Core — 24/7 AI Discipline Coach',
           short_name: 'Core',
-          description: 'A lightweight, personal self-improvement app for habits, counters, tasks, goals, focus, mood, sleep, water, and growth charts.',
+          description: 'The 24/7 AI discipline coach: multi-provider AI agent, medicines, scoped music, AI scripts, activity check-ins, habits, workouts and sleep — offline-first.',
           theme_color: '#0D9488',
           background_color: '#0B0F14',
           display: 'standalone',
