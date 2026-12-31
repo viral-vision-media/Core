@@ -468,6 +468,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
           name: data.settings.name,
           timeText: formatTime12h(wall()),
           zone: currentZone(),
+          timeRule: `The user sleeps ${formatHHMM12h(data.settings.bedTime)} → ${formatHHMM12h(data.settings.wakeTime)}. Right now it is ${formatTime12h(wall())}. Never suggest workouts, tasks, meals or any "do it now" action during those sleep hours — if it is night, tell them to sleep and schedule it for tomorrow after ${formatHHMM12h(data.settings.wakeTime)}. Judge every time you mention against the actual clock.`,
           weather: weather.tempC !== null ? `${weather.tempC}°C ${weather.condition}` : '',
           place: data.settings.placeMode,
           contextSummary: buildSnapshot(),

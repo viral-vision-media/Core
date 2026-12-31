@@ -34,9 +34,19 @@ type SfxName =
   | 'breathOut'
   | 'unlock'
   | 'send'
-  | 'receive';
+  | 'receive'
+  | 'panic'
+  | 'navHome'
+  | 'navTrain'
+  | 'navMind'
+  | 'navData'
+  | 'navBody'
+  | 'contract'
+  | 'goal';
 
 let ctx: AudioContext | null = null;
+/** v5.2: every play gets a slightly different pitch so repeated sounds never feel robotic. */
+let detune = 1;
 let master: GainNode | null = null;
 let enabled = true;
 let volume = 0.6;
@@ -87,13 +97,13 @@ function getNoise(c: AudioContext): AudioBuffer {
   return buf;
 }
 
-/** A single tone with a soft attack and exponential decay. */
+/** A single tone with a soft attack and exponential decay (pitch shifted by the per-play detune). */
 function tone(c: AudioContext, out: GainNode, freq: number, start: number, dur: number, peak: number, type: OscillatorType = 'sine', glideTo?: number): void {
   const osc = c.createOscillator();
   const g = c.createGain();
   osc.type = type;
-  osc.frequency.setValueAtTime(freq, start);
-  if (glideTo) osc.frequency.exponentialRampToValueAtTime(glideTo, start + dur);
+  osc.frequency.setValueAtTime(freq * detune, start);
+  if (glideTo) osc.frequency.exponentialRampToValueAtTime(glideTo * detune, start + dur);
   g.gain.setValueAtTime(0.0001, start);
   g.gain.exponentialRampToValueAtTime(peak, start + 0.012);
   g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
@@ -122,6 +132,23 @@ function noise(c: AudioContext, out: GainNode, start: number, dur: number, peak:
 
 function chord(c: AudioContext, out: GainNode, notes: number[], start: number, step: number, dur: number, peak: number, type: OscillatorType = 'triangle'): void {
   notes.forEach((f, i) => tone(c, out, f, start + i * step, dur, peak, type));
+}
+
+/** A soft water-like blip (used by navBody). */
+function bubble2(c: AudioContext, out: GainNode, freq: number, at: number, peak: number): void {
+  tone(c, out, freq, at, 0.1, peak, 'sine', freq * 2.6);
+}
+
+/** Short drum-style kick (used by navTrain / panic). */
+function kick(c: AudioContext, out: GainNode, at: number, peak: number): void {
+  tone(c, out, 150, at, 0.12, peak, 'sine', 46);
+  noise(c, out, at, 0.04, peak * 0.25, 90, 40, 0.7);
+}
+
+/** Bright bell shimmer. */
+function bell(c: AudioContext, out: GainNode, freq: number, at: number, peak: number): void {
+  tone(c, out, freq, at, 0.6, peak, 'sine');
+  tone(c, out, freq * 2.76, at, 0.25, peak * 0.4, 'sine');
 }
 
 const RECIPES: Record<SfxName, (c: AudioContext, out: GainNode, t: number) => void> = {
@@ -199,6 +226,49 @@ const RECIPES: Record<SfxName, (c: AudioContext, out: GainNode, t: number) => vo
   bubble: (c, o, t) => tone(c, o, 300, t, 0.12, 0.1, 'sine', 900),
   breathIn: (c, o, t) => noise(c, o, t, 0.9, 0.05, 300, 1200, 0.8),
   breathOut: (c, o, t) => noise(c, o, t, 1.1, 0.05, 1200, 250, 0.8),
+  // v5.2: panic reset — its own urgent, descending alarm; completely different from every other sound.
+  panic: (c, o, t) => {
+    for (let i = 0; i < 6; i++) {
+      tone(c, o, 1568 - i * 110, t + i * 0.16, 0.14, 0.16, 'sawtooth', 880 - i * 60);
+      tone(c, o, 784 - i * 55, t + i * 0.16, 0.16, 0.12, 'square');
+    }
+    noise(c, o, t, 1.1, 0.06, 900, 200, 0.7);
+    tone(c, o, 523, t + 1.0, 0.7, 0.14, 'sine', 262);
+  },
+  // Per-page navigation accents — different pages sound different.
+  navHome: (c, o, t) => {
+    tone(c, o, 392, t, 0.09, 0.12, 'triangle');
+    tone(c, o, 587, t + 0.07, 0.22, 0.12, 'triangle');
+  },
+  navTrain: (c, o, t) => {
+    tone(c, o, 220, t, 0.16, 0.16, 'sawtooth', 330);
+    kick(c, o, t + 0.02, 0.5);
+  },
+  navMind: (c, o, t) => {
+    tone(c, o, 528, t, 0.5, 0.08, 'sine', 396);
+    bell(c, o, 792, t + 0.1, 0.05);
+  },
+  navData: (c, o, t) => {
+    tone(c, o, 1200, t, 0.05, 0.1, 'square', 900);
+    tone(c, o, 1500, t + 0.06, 0.05, 0.08, 'square', 1100);
+    tone(c, o, 1800, t + 0.12, 0.08, 0.08, 'square', 1300);
+  },
+  navBody: (c, o, t) => {
+    bubble2(c, o, t, 420, 0.14);
+    bubble2(c, o, t + 0.1, 560, 0.12);
+    bubble2(c, o, t + 0.2, 700, 0.1);
+  },
+  contract: (c, o, t) => {
+    tone(c, o, 262, t, 0.3, 0.14, 'triangle');
+    tone(c, o, 392, t + 0.18, 0.3, 0.14, 'triangle');
+    tone(c, o, 523, t + 0.36, 0.7, 0.14, 'triangle');
+  },
+  goal: (c, o, t) => {
+    tone(c, o, 659, t, 0.1, 0.14, 'triangle');
+    tone(c, o, 880, t + 0.1, 0.1, 0.14, 'triangle');
+    tone(c, o, 1319, t + 0.2, 0.6, 0.14, 'triangle');
+    noise(c, o, t + 0.2, 0.5, 0.04, 5000, 8000, 1.5);
+  },
   unlock: (c, o, t) => {
     noise(c, o, t, 0.08, 0.06, 2000);
     tone(c, o, 1200, t + 0.06, 0.2, 0.1, 'sine', 1800);
@@ -213,6 +283,7 @@ export function playSfx(name: SfxName, delayMs = 0): void {
   const audio = ensure();
   if (!audio) return;
   try {
+    detune = 0.96 + Math.random() * 0.08; // never the exact same pitch twice in a row
     const t = audio.ctx.currentTime + delayMs / 1000;
     RECIPES[name](audio.ctx, audio.master, t);
   } catch {

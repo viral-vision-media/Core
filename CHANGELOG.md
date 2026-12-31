@@ -1,5 +1,33 @@
 # Changelog
 
+## v5.2.0 — the coach finally speaks: real Gemini TTS, time-aware AI, gym overhaul, SFX everywhere
+
+### The voice pipeline, rebuilt on the real API
+- **Text-to-speech now uses the documented Gemini TTS API** (`generateContent` with `responseModalities: ['AUDIO']` + a prebuilt voice — Charon / Fenrir / Puck are genuine Gemini voice names). The previous release fixed the model *ids* but still called an API shape that never worked, so the coach stayed silent. The raw PCM the API returns is now wrapped in a WAV header and played; the lighter TTS model is the automatic fallback.
+- **Speech-to-text** uses `generateContent` with inline audio — this is the engine behind Voice Talk's fallback, so dictation now actually transcribes.
+- **Chat** also moved to `generateContent` (the Interactions shape is gone from the app path); the optional hosted server's voice endpoints were converted too.
+- Live Gemini Voice keeps its correct `live.connect` shape with `responseModalities: ['AUDIO']`.
+
+### Time-aware AI (no more "go exercise" at midnight)
+- The agent prompt now carries the sleep window and the actual clock with a hard rule: never suggest workouts, tasks or "do it now" actions during sleep hours — late-night requests get "sleep now, tomorrow after wake-up".
+- The day planner receives the same rule AND a hard guard: any planned item inside the sleep window is dropped, whatever the model returned.
+- The planner runs on the location clock.
+
+### Gym
+- **Bigger image window** (16:9) with the full figure visible in every exercise — the original two-frame animation, no more cropped heads/feet.
+- **Rest countdown**: beeps at 3 · 2 · 1 and a "GO" fanfare when rest ends.
+- Bigger, bolder rep buttons (±1, +5, +10).
+- AI rep counting and live milestone motivation now actually speak (they were waiting on the TTS fix).
+
+### Sound
+- **Every sound is slightly re-pitched per play** so repeated effects never sound robotic.
+- **Per-page navigation accents**: Home, training, mind, data and body pages each sound different.
+- **Panic Reset has its own urgent descending alarm.**
+- New effects on: meals, medicines taken, journal saved, focus session completed, goal milestones, routine steps, morning contract, night audit, challenge check-ins, book pages, water-goal reached, chart zoom, rest countdown.
+
+### More AI providers
+- **Mistral** (free experiment tier), **Cerebras** (extremely fast Llama, free tier) and **DeepSeek** join Gemini, Z.AI, BigModel, Groq, OpenRouter and custom endpoints.
+
 ## v5.1.0 — the AI actually works: real model ids, AI voice only, install fix, SFX everywhere
 
 ### Fixed — the big ones

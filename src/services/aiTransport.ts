@@ -44,6 +44,15 @@ function toIsoDateKey(d: Date): string {
 }
 
 /** Reads token counts from any provider's response shape (OpenAI usage / Gemini usage). */
+function parseHmLocal(hhmm: string, fallback: number): number {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
+  if (!m) return fallback;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (!Number.isFinite(h) || !Number.isFinite(min) || h > 23 || min > 59) return fallback;
+  return h * 60 + min;
+}
+
 function readTokens(raw: unknown): TokenCount {
   const r = (raw ?? {}) as Record<string, unknown>;
   const u = ((r.usage ?? r.usageMetadata ?? r.usage_metadata ?? {}) as Record<string, unknown>) || {};
@@ -181,19 +190,34 @@ async function geminiClient(apiKey: string, apiVersion?: string): Promise<Gemini
 async function geminiChat(profile: AiProfile, chat: ChatInput): Promise<ChatOutput> {
   const ai = await geminiClient(profile.apiKey);
   try {
-    const interaction = await withTimeout(
-      ai.interactions.create({
+    const parts: Array<Record<string, unknown>> = [];
+    const input = chat.input as Array<Record<string, unknown>> | string;
+    if (typeof input === 'string') parts.push({ text: input });
+    else for (const part of input) parts.push(typeof part === 'string' ? { text: part } : { text: String(part?.text || '') });
+    const response = (await withTimeout(
+      ai.models.generateContent({
         model: profile.model,
-        input: chat.input as never,
-        system_instruction: chat.system,
-        ...(chat.search ? { tools: [{ type: 'google_search' as const }] } : {}),
-        generation_config: { thinking_level: 'low', max_output_tokens: chat.maxTokens },
-        store: false,
+        contents: parts,
+        config: {
+          ...(chat.system ? { systemInstruction: chat.system } : {}),
+          ...(chat.search ? { tools: [{ googleSearch: {} }] } : {}),
+          maxOutputTokens: chat.maxTokens,
+        },
       } as never),
       DEFAULT_TIMEOUT_MS,
       'The AI coach'
-    );
-    return { text: interaction.output_text?.trim() || '', tokens: readTokens(interaction) };
+    )) as unknown as {
+      text?: string;
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      usageMetadata?: Record<string, unknown>;
+    };
+    const text =
+      response.text ??
+      (response.candidates || [])
+        .map((c) => (c.content?.parts || []).map((pt) => pt?.text || '').join(''))
+        .join('')
+        .trim();
+    return { text: (text || '').trim(), tokens: readTokens(response) };
   } catch (err) {
     if (err instanceof AiError) throw err;
     throw formatGeminiError(err, profile.label);
@@ -308,27 +332,40 @@ async function openAiStt(profile: AiProfile, audioBase64: string, mimeType: stri
   return String(data.text || '').trim();
 }
 
+/**
+ * v5.2: speaks with the real Gemini TTS API — `models.generateContent` with
+ * `responseModalities: ['AUDIO']` and a prebuilt voice (Charon / Fenrir / Puck are genuine Gemini
+ * voice names). The API returns raw PCM (audio/L16 at 24 kHz), which we wrap in a WAV header so
+ * any browser can play it. The speaking style is steered with a natural-language lead-in.
+ */
 async function geminiTtsOnce(ai: GeminiClient, model: string, text: string, voice: string, style: string): Promise<{ audioBase64: string; mimeType: string }> {
-  const interaction = await withTimeout(
-    ai.interactions.create({
+  const safeVoice = isAllowedVoice(voice) ? voice : 'Charon';
+  const response = (await withTimeout(
+    ai.models.generateContent({
       model,
-      input: [{ type: 'text' as const, text, annotations: [{ type: 'speech_metadata' as const, style }] }],
-      response_format: { type: 'audio' as const },
-      generation_config: { speech_config: [{ language: 'en-US', voice: isAllowedVoice(voice) ? voice : 'Charon' }] },
-      store: false,
+      contents: [{ text: `Say exactly the following words out loud, in a ${style}. Do not add anything else:\n${text}` }],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: safeVoice } } },
+      },
     } as never),
     DEFAULT_TIMEOUT_MS,
     'Voice generation'
-  );
-  const audio = (interaction as unknown as { output_audio?: { data?: string; mime_type?: string } }).output_audio;
-  if (!audio?.data) throw new AiError('The voice model returned no audio.', 'parse', 502);
-  return { audioBase64: audio.data, mimeType: audio.mime_type || 'audio/wav' };
+  )) as unknown as {
+    candidates?: Array<{ content?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string } }> } }>;
+  };
+  const inline = response.candidates?.[0]?.content?.parts?.find((pt) => pt.inlineData?.data)?.inlineData;
+  if (!inline?.data) throw new AiError('The voice model returned no audio.', 'parse', 502);
+  // Raw PCM → a playable WAV. The mime carries the sample rate, e.g. "audio/L16;codec=pcm;rate=24000".
+  const rate = Number(/rate=(\d+)/.exec(inline.mimeType || '')?.[1]) || 24000;
+  const wav = pcmBase64ToWavBase64(inline.data, rate);
+  return { audioBase64: wav, mimeType: 'audio/wav' };
 }
 
 async function geminiTts(profile: AiProfile, text: string, voice: string, style: string): Promise<{ audioBase64: string; mimeType: string }> {
   const model = profile.ttsModel || AI_MODELS.tts;
-  const ai = await geminiClient(profile.apiKey, 'v1beta');
-  // v5.1: the full-quality voice first; the lighter model when the first is unavailable or over quota.
+  const ai = await geminiClient(profile.apiKey);
+  // Full-quality voice first; the lighter model when the first is unavailable or over quota.
   try {
     return await geminiTtsOnce(ai, model, text, voice, style);
   } catch (err) {
@@ -336,7 +373,7 @@ async function geminiTts(profile: AiProfile, text: string, voice: string, style:
       try {
         return await geminiTtsOnce(ai, AI_MODELS.ttsFallback, text, voice, style);
       } catch {
-        // fall through to the original error
+        // fall through with the original error
       }
     }
     if (err instanceof AiError) throw err;
@@ -345,26 +382,59 @@ async function geminiTts(profile: AiProfile, text: string, voice: string, style:
 }
 
 async function geminiStt(profile: AiProfile, audioBase64: string, mimeType: string): Promise<string> {
-  const model = profile.sttModel || AI_MODELS.transcribe;
-  const ai = await geminiClient(profile.apiKey, 'v1beta');
+  const ai = await geminiClient(profile.apiKey);
   try {
-    const interaction = await withTimeout(
-      ai.interactions.create({
-        model,
-        input: [
-          { type: 'audio' as const, data: audioBase64, mime_type: mimeType.split(';')[0] || 'audio/webm' },
-          { type: 'text' as const, text: 'Transcribe this spoken audio accurately into plain English text only.' },
+    const response = (await withTimeout(
+      ai.models.generateContent({
+        model: profile.sttModel || AI_MODELS.transcribe,
+        contents: [
+          { inlineData: { data: audioBase64, mimeType: (mimeType || 'audio/webm').split(';')[0] } },
+          { text: 'Transcribe this spoken audio. Reply with the exact words only — no commentary, no quotes.' },
         ],
-        store: false,
       } as never),
       DEFAULT_TIMEOUT_MS,
       'Transcription'
-    );
-    return interaction.output_text?.trim() || '';
+    )) as unknown as { text?: string; candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+    const text = response.text ?? (response.candidates || []).map((c) => (c.content?.parts || []).map((pt) => pt?.text || '').join('')).join('');
+    return (text || '').trim();
   } catch (err) {
     if (err instanceof AiError) throw err;
     throw formatGeminiError(err, profile.label);
   }
+}
+
+/** Wraps raw 16-bit little-endian mono PCM (base64) in a WAV container (base64). */
+function pcmBase64ToWavBase64(pcmB64: string, sampleRate: number): string {
+  const bytes = base64ToArrayBuffer(pcmB64);
+  const header = new ArrayBuffer(44);
+  const view = new DataView(header);
+  const ascii = (off: number, str: string) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i));
+  };
+  const dataLen = bytes.byteLength;
+  ascii(0, 'RIFF');
+  view.setUint32(4, 36 + dataLen, true);
+  ascii(8, 'WAVE');
+  ascii(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); // byte rate (16-bit mono)
+  view.setUint16(32, 2, true); // block align
+  view.setUint16(34, 16, true); // bits per sample
+  ascii(36, 'data');
+  view.setUint32(40, dataLen, true);
+  const out = new Uint8Array(44 + dataLen);
+  out.set(new Uint8Array(header), 0);
+  out.set(new Uint8Array(bytes), 44);
+  // Chunked btoa avoids call-stack limits on long audio.
+  let binary = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < out.length; i += CHUNK) {
+    binary += String.fromCharCode(...out.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
 }
 
 // ---------------------------------------------------------------------------
@@ -494,6 +564,7 @@ export function buildAgentConversation(body: Json, smart: boolean, settings: Par
     talkative,
     compact: smart,
     timeText: String(body.timeText || ''),
+    timeRule: String(body.timeRule || ''),
     weatherLine: String(body.weather || ''),
     place: body.place !== undefined ? String(body.place) : settings.placeMode,
     snapshot: String(body.contextSummary || ''),
@@ -829,12 +900,17 @@ export async function handleDirect(path: string, body: Json, profile: AiProfile,
         `Plan today for ${name}.`,
         `Context:\n${String(body.snapshot || '').slice(0, 1800)}`,
         `Already scheduled:\n${String(body.existing || 'nothing').slice(0, 1200)}`,
-        'Create a realistic schedule from now until bedtime using reminders. Avoid duplicates with what already exists. Each item needs a time, a short title, a category (Water, Breathing, Gym, Focus, Sleep, Stoic, Meal, Care, Room, Wake, Posture, Activity, General) and an aiNote coaching line (max 14 words) the coach will say at that moment.',
+        `Current local time: ${String(body.timeText || '').trim()}. The user sleeps from ${String(body.bedTime || '23:00')} to ${String(body.wakeTime || '06:00')} — NEVER plan anything during those hours; it is night, not exercise time.`,
+        'Create a realistic schedule from now until bedtime using reminders. Avoid duplicates with what already exists. Each item needs a time, a short title, a category (Water, Breathing, Gym, Focus, Sleep, Stoic, Meal, Care, Room, Wake, Posture, Activity, General) and an aiNote coaching line (max 14 words) the coach will say at that moment. No item later than bedtime.',
         'Return strict JSON only: {"items": [{"time": "HH:MM 24h", "title": string, "category": string, "aiNote": string}]} — 4 to 9 items.',
       ].join('\n');
       const parsed = await generateJson<Json>(profile, prompt, 'You are Core Coach planning a disciplined day. Return only valid JSON.', 900);
       const items = Array.isArray(parsed?.items) ? (parsed.items as Json[]) : [];
       const nowMin = Number(body.nowMinutes || 0);
+      // v5.2: hard sleep-window guard — a plan item during the user's night is dropped, whatever the model said.
+      const bedMin = parseHmLocal(String(body.bedTime || '23:00'), 23 * 60);
+      const wakeMin = parseHmLocal(String(body.wakeTime || '06:00'), 6 * 60);
+      const inSleep = (min: number) => (bedMin > wakeMin ? min >= bedMin || min < wakeMin : min >= bedMin && min < wakeMin);
       const plan = items
         .map((it) => {
           const time = /^([01]?\d|2[0-3]):[0-5]\d$/.test(String(it.time)) ? String(it.time).padStart(5, '0') : '';
@@ -842,12 +918,13 @@ export async function handleDirect(path: string, body: Json, profile: AiProfile,
           const minutes = Number.isFinite(h) ? h * 60 + m : -1;
           const category = String(it.category || 'General');
           const allowed = ['Water', 'Breathing', 'Gym', 'Focus', 'Sleep', 'Stoic', 'Meal', 'Care', 'Room', 'Wake', 'Posture', 'Activity', 'Medicine', 'General'];
+          const sleepSafe = minutes < 0 || !inSleep(minutes) || category === 'Sleep';
           return {
             time,
             title: textOf(it.title, 80),
             category: allowed.includes(category) ? category : 'General',
             aiNote: textOf(it.aiNote, 120),
-            valid: Boolean(time && minutes >= nowMin && it.title),
+            valid: Boolean(time && minutes >= nowMin && it.title && sleepSafe),
           };
         })
         .filter((p) => p.valid)

@@ -606,8 +606,22 @@ export default function App() {
     return off;
   }, []);
 
+  const openPanic = useCallback(() => {
+    playSfx('panic');
+    setShowPanicModal(true);
+  }, []);
+
   const navigate = useCallback((tab: NavTab) => {
     setActiveTab(tab);
+    // v5.2: every page has its own short accent — the app sounds alive and you can hear where you went.
+    playSfx(
+      tab === 'today' ? 'navHome'
+        : tab === 'gym' || tab === 'timers' ? 'navTrain'
+        : tab === 'sleep' || tab === 'breathing' || tab === 'medicines' ? 'navMind'
+        : tab === 'charts' || tab === 'settings' || tab === 'journal' ? 'navData'
+        : tab === 'water' || tab === 'meals' ? 'navBody'
+        : 'pop'
+    );
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
@@ -1497,7 +1511,7 @@ export default function App() {
           emitWhenReady('shareCard', {});
           break;
         case 'panic':
-          setShowPanicModal(true);
+          openPanic();
           break;
         case 'lock':
           if (hasPin() && dataRef.current.settings.pinLockEnabled) setLocked(true);
@@ -1529,7 +1543,7 @@ export default function App() {
         const target = String(tab) as NavTab;
         if (VALID_TABS.has(target)) navigate(target);
       }),
-      busOn('openPanic', () => setShowPanicModal(true)),
+      busOn('openPanic', () => openPanic()),
       busOn('openBedEscape', () => setShowBedEscapeModal(true)),
       busOn('openCheckIn', ({ prompt }) => setCheckInOpen({ prompt })),
       // ---- v3 ----
@@ -1565,7 +1579,7 @@ export default function App() {
     const handle = () => {
       void takeLaunchAction().then((action) => {
         if (action === 'checkin') setCheckInOpen({ prompt: 'Quick check-in from the shade — what are you doing right now?' });
-        else if (action === 'panic') setShowPanicModal(true);
+        else if (action === 'panic') openPanic();
         else if (action === 'coach') navigate('ai'); // v4 launcher shortcuts
         else if (action === 'today') navigate('today');
       });
@@ -1894,7 +1908,7 @@ export default function App() {
                   const waterRem = data.reminders.find((r) => r.category === 'Water') || data.reminders[0];
                   if (waterRem) pushLockAlert({ kind: 'reminder', title: waterRem.title, message: `It’s ${formatTime12h(wall())}. Check in to build relentless daily discipline.`, reminder: waterRem, quote: getRandomStoicQuote().text });
                 }}
-                onOpenPanic={() => setShowPanicModal(true)}
+                onOpenPanic={openPanic}
                 onToggleBooster={store.toggleBooster}
                 onToggleCare={store.toggleCareCheck}
                 onSetBedStatus={store.setBedStatus}
@@ -1920,7 +1934,7 @@ export default function App() {
             )}
             {activeTab === 'breathing' && <BreathingPage data={data} onOpenReminders={() => navigate('reminders')} />}
             {activeTab === 'discipline' && (
-              <DisciplinePage data={data} onOpenPanic={() => setShowPanicModal(true)} onToast={showToast}
+              <DisciplinePage data={data} onOpenPanic={openPanic} onToast={showToast}
                 onAddStake={store.addStake} onSetStakeVerdict={store.setStakeVerdict} onToggleStake={(id: string, active: boolean) => store.updateStake(id, { active })} onDeleteStake={store.deleteStake} onLogPenalty={store.logPenalty}
                 onAddReward={store.addReward} onClaimReward={store.claimReward} onDeleteReward={store.deleteReward}
                 onSaveReview={(review: Omit<WeeklyReview, 'id' | 'createdAt'>) => {
@@ -1978,7 +1992,7 @@ export default function App() {
         </div>
       )}
 
-      <BottomDock activeTab={activeTab} onSelect={(tab) => { setShowPagesHub(false); navigate(tab); }} onOpenAllPages={() => setShowPagesHub(true)} onOpenPanic={() => setShowPanicModal(true)} />
+      <BottomDock activeTab={activeTab} onSelect={(tab) => { setShowPagesHub(false); navigate(tab); }} onOpenAllPages={() => setShowPagesHub(true)} onOpenPanic={openPanic} />
 
       {/* Global music mini player */}
       <MusicPlayerBar />
@@ -2028,7 +2042,7 @@ export default function App() {
             <button type="button" onClick={() => setShield(null)} aria-label="Dismiss urge shield" className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white"><X className="w-4 h-4" /></button>
           </div>
           <div className="flex items-center gap-2">
-            <button type="button" onClick={() => { setShield(null); setShowPanicModal(true); }} className="flex-1 h-9 rounded-xl bg-rose-600 text-white text-xs font-semibold">Open Panic Reset</button>
+            <button type="button" onClick={() => { setShield(null); openPanic(); }} className="flex-1 h-9 rounded-xl bg-rose-600 text-white text-xs font-semibold">Open Panic Reset</button>
             <button type="button" onClick={() => setShield(null)} className="px-3 h-9 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium">I'm clear</button>
           </div>
         </div>
@@ -2116,7 +2130,7 @@ export default function App() {
         {!isOnline && (
           <div className="fixed bottom-20 md:bottom-5 left-4 right-4 sm:right-auto z-50 px-3.5 py-2 rounded-xl bg-amber-600 text-white text-xs font-medium shadow-lg">Offline mode — all changes save on your device.</div>
         )}
-        <PagesHubModal open={showPagesHub} activeTab={activeTab} data={data} onSelect={navigate} onClose={() => setShowPagesHub(false)} onOpenPanic={() => setShowPanicModal(true)} />
+        <PagesHubModal open={showPagesHub} activeTab={activeTab} data={data} onSelect={navigate} onClose={() => setShowPagesHub(false)} onOpenPanic={openPanic} />
         <InstallModal open={showInstallModal} onClose={() => setShowInstallModal(false)} isInstallable={isInstallable} isInstalled={isInstalled} isIOS={isIOS} onInstallNative={install} />
       </Suspense>
     </div>

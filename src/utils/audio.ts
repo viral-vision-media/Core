@@ -1063,7 +1063,7 @@ export const COUNT_STYLE = 'Confident, energetic male personal trainer speaking 
  * Generates "1"…"max" once per session in the background (the AI voice, so every number sounds
  * like the coach). Numbers already cached are reused, so the count is instant from rep one on.
  */
-export function primeRepCountVoice(max = 40, voice: VoiceName = 'Charon'): Promise<void> {
+export function primeRepCountVoice(max = 20, voice: VoiceName = 'Charon'): Promise<void> {
   if (countPriming) return countPriming;
   countPriming = (async () => {
     for (let n = 1; n <= max; n++) {

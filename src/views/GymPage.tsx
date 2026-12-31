@@ -46,6 +46,7 @@ import {
   speakRepCount,
   repMilestone,
 } from '../utils/audio';
+import { playSfx } from '../utils/sfx';
 import { addDays, formatHHMM12h, formatTime12h, toDateKey } from '../utils/date';
 import { parseQuickLocalCommand, parseWorkoutVoiceCommand } from '../utils/quickCommand';
 
@@ -347,7 +348,7 @@ export const GymPage: React.FC<GymPageProps> = ({
   // background so the count is instant from the first tap; motivation is generated live at milestones.
   useEffect(() => {
     if (!voiceEnabled || (data.settings.ttsEngine || 'gemini') === 'local') return;
-    void primeRepCountVoice(40, data.settings.voiceName || 'Charon');
+    void primeRepCountVoice(20, data.settings.voiceName || 'Charon');
   }, [data.settings.ttsEngine, data.settings.voiceName, voiceEnabled]);
 
   const schedule = useMemo(
@@ -657,18 +658,32 @@ export const GymPage: React.FC<GymPageProps> = ({
     [clearCoachLoop, selected.unit, speakDynamicMotivation]
   );
 
-  // Rest countdown ticker (deadline-based — survives background throttling)
+  // Rest countdown ticker (deadline-based — survives background throttling) with 3-2-1 beeps + GO
+  const lastBeepedSecRef = useRef(-1);
   useEffect(() => {
-    if (challengeState !== 'resting') return;
+    if (challengeState !== 'resting') {
+      lastBeepedSecRef.current = -1;
+      return;
+    }
     const id = window.setInterval(() => {
-      setRestLeft(Math.max(0, Math.ceil((restEndsAtRef.current - Date.now()) / 1000)));
+      setRestLeft((prev) => {
+        const next = Math.max(0, Math.ceil((restEndsAtRef.current - Date.now()) / 1000));
+        if (next !== prev && next <= 3 && next > 0 && next !== lastBeepedSecRef.current) {
+          lastBeepedSecRef.current = next;
+          if (data.settings.soundAlerts) playSfx('countdown');
+        }
+        return next;
+      });
     }, 250);
     return () => window.clearInterval(id);
-  }, [challengeState]);
+  }, [challengeState, data.settings.soundAlerts]);
 
   useEffect(() => {
     if (challengeState === 'resting' && restLeft === 0) {
-      if (data.settings.soundAlerts) playReminderChime();
+      if (data.settings.soundAlerts) {
+        playSfx('repPr');
+        playSfx('complete', 150);
+      }
       setChallengeState('idle');
       speakRealAI('Rest over. Get back in position.');
     }
@@ -1357,8 +1372,8 @@ export const GymPage: React.FC<GymPageProps> = ({
                   <>
                     <button
                       type="button"
-                      onClick={() => setReps((r) => Math.max(0, r - 1))}
-                      className="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-600 dark:text-slate-300"
+                      onClick={() => { setReps((r) => Math.max(0, r - 1)); playSfx('tick'); }}
+                      className="h-12 px-4 rounded-2xl border border-slate-200 dark:border-slate-700 text-sm font-mono text-slate-600 dark:text-slate-300 active:scale-95 transition"
                     >
                       −1
                     </button>
@@ -1377,7 +1392,7 @@ export const GymPage: React.FC<GymPageProps> = ({
                           const milestone = repMilestone(next, targetReps);
                           if (milestone && burst === 1) void speakDynamicMotivation(`is at ${next} of ${targetReps} reps mid-set (${milestone})`, next);
                         }}
-                        className="h-9 px-3.5 rounded-xl bg-slate-900 dark:bg-teal-500/20 text-white dark:text-teal-300 border border-transparent dark:border-teal-500/40 text-xs font-mono font-bold active:scale-95 transition"
+                        className="h-12 min-w-[76px] px-5 rounded-2xl bg-slate-900 dark:bg-teal-500/20 text-white dark:text-teal-300 border border-transparent dark:border-teal-500/40 text-base font-mono font-bold active:scale-95 transition shadow-lg shadow-slate-900/20 dark:shadow-teal-500/10"
                       >
                         +{burst}
                       </button>
@@ -1595,13 +1610,13 @@ export const GymPage: React.FC<GymPageProps> = ({
                     : 'border-slate-200 dark:border-slate-800 hover:border-teal-500/50'
                 }`}
               >
-                <div className="aspect-[16/10] w-full overflow-hidden bg-[#0f172a] relative">
+                <div className="aspect-[16/9] w-full overflow-hidden bg-[#0f172a] relative">
                   <img
                     src={assetUrl(ex.image)}
                     alt={ex.name}
                     referrerPolicy="no-referrer"
                     className="h-full w-auto max-w-none group-hover:scale-[1.03] transition-transform duration-300"
-                    style={{ transform: 'translateX(-30.3%)' }}
+                    style={{ transform: 'translateX(-50%)' }}
                     loading="lazy"
                   />
                   <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-lg bg-slate-950/75 text-[10px] font-mono text-teal-300">

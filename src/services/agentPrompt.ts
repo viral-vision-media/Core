@@ -18,6 +18,8 @@ export interface AgentPromptInput {
   memory?: string;
   /** v5: IANA zone the clock is using (location-based). */
   zone?: string;
+  /** v5.2: bedtime/wake rule line computed by the caller. */
+  timeRule?: string;
 }
 
 const PERSONA_FULL = [
@@ -47,6 +49,7 @@ export function buildAgentSystemPrompt(input: AgentPromptInput): string {
     'Be transparent that web browsers only track screen time spent inside Core unless the user logs device totals or enables Phone Reality on Android.',
     'Medicine questions: give general education (timing, food rules, common interactions) and always advise confirming with a doctor or pharmacist — never change a prescribed dose yourself.',
     `Current local time: ${input.timeText}.`,
+    input.timeRule || 'You are time-aware: judge every suggestion against the clock. Never suggest workouts, tasks or "now" actions during the user\'s sleep window — if it is late, the answer is sleep, and the task moves to tomorrow after wake-up.',
     input.weatherLine ? `Weather: ${input.weatherLine}.` : '',
     input.place && input.place !== 'Other' ? `User's current place mode: ${input.place}.` : '',
     `Live Core Snapshot:\n${input.snapshot}`,

@@ -132,6 +132,9 @@ jobs:
             echo "### Changes in this build"
             git log -n 20 --pretty='- %s (`%h`)'
             echo
+            echo "### v5.2 — the coach finally speaks"
+            echo "**Real Gemini TTS** (the previous releases called an API shape that never worked) — chat, voice, transcription and live voice all use the documented generateContent / live APIs now. · **Time-aware AI** — no more suggestions to exercise at midnight. · **Gym**: bigger 16:9 exercise images, rest-countdown beeps + GO, bold rep buttons, AI rep counting out loud. · **Sound everywhere**: per-page navigation accents, panic alarm, effects on meals/medicines/journal/focus/milestones/contract/audit/water-goal, and every sound is re-pitched so it never repeats identically. · **More providers**: Mistral, Cerebras, DeepSeek."
+            echo
             echo "### Fixed in v5.1"
             echo "**The Gemini AI now works** — the app had been calling model ids that do not exist since v1, so chat, photo analysis, speech-to-text and live voice all failed. Real ids + a built-in key, so it works from the first launch. · **AI voice only** (no more robotic device voice). · **Voice Talk no longer switches off** on Android. · **Install fix**: removed the permissions that made Android block the sideload with a *harmful app* warning. · Full-figure gym images, **AI rep counter** that counts aloud, honest day-one stats, meal presets for every type, proactive time-aware coach, sound effects everywhere, 3 more workout mixes, chart zoom & pan, storage mirror."
             echo

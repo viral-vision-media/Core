@@ -7,6 +7,8 @@ import { CalendarCheck, RefreshCw, Sparkles, X } from 'lucide-react';
 import type { CoreData } from '../../types/core';
 import { aiRequest } from '../../services/ai';
 import { buildContextSnapshot, plannerExistingText } from '../../utils/aiSnapshot';
+import { formatTime12h } from '../../utils/date';
+import { wall } from '../../utils/clock';
 import { Btn, Chip } from './v3ui';
 
 export interface PlannerItem {
@@ -40,11 +42,14 @@ export const DayPlannerModal: React.FC<DayPlannerModalProps> = ({ open, data, we
     setBusy(true);
     setError('');
     try {
-      const now = new Date();
+      const now = wall();
       const res = await aiRequest<{ items?: PlannerItem[] }>('/api/coach/plan-day', {
         name: data.settings.name,
         snapshot: buildContextSnapshot(data, weatherText, now),
         existing: plannerExistingText(data, now),
+        timeText: formatTime12h(now),
+        bedTime: data.settings.bedTime,
+        wakeTime: data.settings.wakeTime,
         nowMinutes: now.getHours() * 60 + now.getMinutes() + 5,
       }, 45000);
       const list = Array.isArray(res.items) ? res.items : [];

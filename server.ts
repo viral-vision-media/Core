@@ -26,6 +26,24 @@ const audioAi = new GoogleGenAI({
   httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
 });
 
+function pcmToWavBase64(pcmB64: string, sampleRate: number): string {
+  const pcm = Buffer.from(pcmB64, 'base64');
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]).toString('base64');
+}
 
 interface HistoryMessage {
   role: 'user' | 'assistant';
@@ -349,34 +367,22 @@ async function startServer() {
         req.body?.style || 'Deep, calm, authoritative, grounded male Stoic mentor voice'
       );
 
-      const interaction = await audioAi.interactions.create({
+      const response = (await audioAi.models.generateContent({
         model: AI_MODELS.tts,
-        input: [
-          {
-            type: 'text',
-            text,
-            annotations: [
-              {
-                type: 'speech_metadata',
-                style,
-              },
-            ],
-          },
-        ],
-        response_format: { type: 'audio' },
-        generation_config: {
-          speech_config: [
-            {
-              language: 'en-US',
-              voice,
-            },
-          ],
+        contents: [{ text: `Say exactly the following words out loud, in a ${style}. Do not add anything else:\n${text}` }],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
         },
-        store: false,
-      });
-
-      const audio = interaction.output_audio;
-      if (!audio?.data) {
+      } as never)) as { candidates?: Array<{ content?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string } }> } }> };
+      const inline = response.candidates?.[0]?.content?.parts?.find((pt) => pt.inlineData?.data)?.inlineData;
+      if (!inline?.data) {
+        res.status(502).json({ error: 'Voice model returned no audio.' });
+        return;
+      }
+      const rate = Number(/rate=(\d+)/.exec(inline.mimeType || '')?.[1]) || 24000;
+      const audio = { data: pcmToWavBase64(inline.data, rate), mime_type: 'audio/wav' };
+      if (!audio.data) {
         res.status(502).json({ error: 'Voice model returned no audio.' });
         return;
       }
@@ -407,23 +413,14 @@ async function startServer() {
         return;
       }
 
-      const interaction = await audioAi.interactions.create({
-        model: AI_MODELS.transcribe,
-        input: [
-          {
-            type: 'audio',
-            data: audioBase64,
-            mime_type: mimeType,
-          },
-          {
-            type: 'text',
-            text: 'Transcribe this spoken audio accurately into plain English text only.',
-          },
-        ],
-        store: false,
-      });
-
-      res.json({ text: interaction.output_text?.trim() || '' });
+      const response = (await audioAi.models.generateContent({
+          model: AI_MODELS.transcribe,
+          contents: [
+            { inlineData: { data: audioBase64, mimeType } },
+            { text: 'Transcribe this spoken audio. Reply with the exact words only — no commentary, no quotes.' },
+          ],
+        } as never)) as { text?: string };
+      res.json({ text: String(response?.text || '').trim() });
     } catch (err) {
       const { status, message } = formatApiError(err);
       res.status(status).json({ error: message });

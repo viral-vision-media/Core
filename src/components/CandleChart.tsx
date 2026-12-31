@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { playSfx } from '../utils/sfx';
 import { CandlestickChart } from 'lucide-react';
 import type { CoreData } from '../types/core';
 import type { Candle, CandleRange, CandleResolution, CandleSeries } from '../utils/candles';
@@ -326,7 +327,10 @@ export const CandleChart: React.FC<CandleChartProps> = ({ data, todayKey, classN
     const count = Math.max(1, Math.ceil(allCandles.length / z));
     return { zoom: z, offset: Math.max(0, Math.min(allCandles.length - count, Math.round(off))) };
   };
-  const zoomBy = (factor: number) => setView((v) => clampView(v.zoom * factor, v.offset));
+  const zoomBy = (factor: number) => {
+    playSfx('pop');
+    setView((v) => clampView(v.zoom * factor, v.offset));
+  };
   const panBy = (dxPixels: number) => {
     if (view.zoom <= 1 || !geometry) return;
     setView((v) => clampView(v.zoom, v.offset + dxPixels / geometry.slot));

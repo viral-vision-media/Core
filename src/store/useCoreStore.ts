@@ -536,6 +536,12 @@ export function useCoreStore() {
   // Hard 6L (6000 ml) safety lock on water intake
   const addWater = useCallback((dateKey: string, amountMl: number) => {
     playSfx('water');
+    // v5.2: reaching the day's water goal gets its own fanfare
+    {
+      const before = dataRef.current.dailyLogs[dateKey]?.waterMl || 0;
+      const goal = dataRef.current.settings.waterGoalMl || 2500;
+      if (before < goal && before + amountMl >= goal) playSfx('streak');
+    }
     setData((prev) => {
       const current = prev.dailyLogs[dateKey] || emptyDailyMetrics();
       const nextWater = Math.min(MAX_WATER_ML, Math.max(0, current.waterMl + amountMl));
@@ -636,6 +642,7 @@ export function useCoreStore() {
   }, []);
 
   const toggleMilestone = useCallback((goalId: string, milestoneId: string) => {
+    playSfx('goal');
     setData((prev) => ({
       ...prev,
       goals: prev.goals.map((g) => {
@@ -670,6 +677,7 @@ export function useCoreStore() {
 
   // Routines
   const toggleRoutineStep = useCallback((routineId: string, stepId: string) => {
+    playSfx('pop');
     setData((prev) => ({
       ...prev,
       routines: prev.routines.map((r) => {
@@ -724,6 +732,7 @@ export function useCoreStore() {
 
   // Focus Sessions
   const logFocusSession = useCallback((session: Omit<FocusSession, 'id' | 'completedAt'>) => {
+    playSfx(session.mode === 'Focus' || session.mode === 'Deep' ? 'levelUp' : 'tick');
     const next: FocusSession = {
       ...session,
       id: createId('fc'),
@@ -749,6 +758,7 @@ export function useCoreStore() {
 
   // Journal
   const addJournalEntry = useCallback((entry: Omit<JournalEntry, 'id' | 'createdAt'>) => {
+    playSfx('success');
     const next: JournalEntry = {
       ...entry,
       id: createId('jr'),
@@ -763,6 +773,7 @@ export function useCoreStore() {
 
   // Meals & Daily Care Checklist
   const addMeal = useCallback((meal: Omit<MealEntry, 'id'>) => {
+    playSfx('complete');
     const next: MealEntry = { ...meal, id: createId('ml') };
     setData((prev) => ({ ...prev, meals: [next, ...prev.meals] }));
   }, []);
@@ -1180,6 +1191,7 @@ export function useCoreStore() {
 
   // Discipline System Actions
   const saveMorningContract = useCallback((dateKey: string, wins: string[], locked = true) => {
+    playSfx('contract');
     const cleanWins = wins.map((w) => w.trim()).filter(Boolean).slice(0, 3);
     setData((prev) => ({
       ...prev,
@@ -1196,6 +1208,7 @@ export function useCoreStore() {
   }, []);
 
   const saveNightAudit = useCallback((audit: Omit<NightAudit, 'createdAt'>) => {
+    playSfx('bell');
     const now = new Date().toISOString();
     const entry: NightAudit = { ...audit, createdAt: now };
     setData((prev) => {
@@ -1405,6 +1418,7 @@ export function useCoreStore() {
   }, []);
 
   const checkInChallengeDay = useCallback((dateKey: string) => {
+    playSfx('complete');
     setData((prev) => {
       if (!prev.challenge) return prev;
       const done = Boolean(prev.challenge.checkIns[dateKey]);
@@ -1696,6 +1710,7 @@ export function useCoreStore() {
   }, []);
 
   const logBookPages = useCallback((bookId: string, pages: number, dateKey = toDateKey()) => {
+    playSfx('tick');
     const delta = Math.max(1, Math.round(pages));
     setData((prev) => {
       const updatedBooks = (prev.books || []).map((b) => {
@@ -1846,6 +1861,7 @@ export function useCoreStore() {
   }, []);
 
   const logDose = useCallback((dateKey: string, medicineId: string, time: string, status: DoseStatus) => {
+    if (status === 'taken') playSfx('success');
     setData((prev) => {
       const key = `${medicineId}@${time}`;
       const nextLogs = logDosePure(prev.medicationLogs, dateKey, key, status);

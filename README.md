@@ -44,6 +44,9 @@ Open **Settings → AI Providers** and add **one or more free keys**. Core uses 
 | **Z.AI · GLM** | Free chat (OpenAI-compatible) | [z.ai](https://z.ai/manage-apikey/apikey-list) |
 | **GLM · BigModel** | Free chat + **free vision model** | [open.bigmodel.cn](https://open.bigmodel.cn/usercenter/apikeys) |
 | **Groq** | Fast chat + PlayAI TTS voice + Whisper speech-to-text | [console.groq.com/keys](https://console.groq.com/keys) |
+| **Mistral** | Free experiment tier chat | [console.mistral.ai/api-keys](https://console.mistral.ai/api-keys) |
+| **Cerebras** | Extremely fast chat (free tier) | [cloud.cerebras.ai](https://cloud.cerebras.ai) |
+| **DeepSeek** | Cheap, strong chat | [platform.deepseek.com](https://platform.deepseek.com/api_keys) |
 | **OpenRouter** | Hundreds of `:free` models with one key | [openrouter.ai/keys](https://openrouter.ai/keys) |
 | **Custom** | Any OpenAI-compatible endpoint (base URL + model) | your provider |
 
