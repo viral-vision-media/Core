@@ -18,6 +18,8 @@ import {
 } from '../src/utils/recurrence';
 import { createSchedulerState, runSchedulerTick, type SchedulerCallbacks } from '../src/utils/scheduler';
 import { pickProactiveNudge } from '../src/utils/proactiveCoach';
+import { earliestEvidenceDate, formatSinceLong, formatSinceShort, sinceParts } from '../src/utils/timeSince';
+import { looksLikeEcho } from '../src/utils/speech';
 
 // ---------------------------------------------------------------------------
 // Clock — location zone
@@ -426,5 +428,61 @@ describe('v5.1 storage compaction', () => {
     assert.equal(compact.proofs?.[0]?.mediaId, 'm1', 'the IndexedDB reference is kept');
     assert.deepEqual(compact.aiLines, { days: {} });
     assert.deepEqual(compact.habitLogs, { '2026-01-01': { h: 1 } });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// v5.3 — time-since + echo rejection
+// ---------------------------------------------------------------------------
+
+describe('v5.3 time since', () => {
+  const iso = (s: string) => new Date(s).toISOString();
+  it('formats short since strings', () => {
+    const start = iso('2026-01-01T10:00:00');
+    assert.equal(formatSinceShort(new Date('2026-01-01T10:45:00').getTime() - new Date(start).getTime(), start), '45m');
+    assert.equal(formatSinceShort(new Date('2026-01-01T12:25:00').getTime() - new Date(start).getTime(), start), '2h 25m');
+    assert.equal(formatSinceShort(new Date('2026-01-21T12:25:00').getTime() - new Date(start).getTime(), start), '20d 2h 25m');
+    assert.equal(formatSinceShort(new Date('2027-01-21T12:25:00').getTime() - new Date(start).getTime(), start), '1y 20d 2h 25m');
+  });
+  it('formats the long spoken form with correct plurals', () => {
+    const start = iso('2026-01-01T10:00:00');
+    assert.equal(formatSinceLong(new Date('2026-01-01T10:01:00').getTime() - new Date(start).getTime(), start), '1 minute');
+    assert.equal(formatSinceLong(new Date('2026-01-02T11:02:00').getTime() - new Date(start).getTime(), start), '1 day, 1 hour, 2 minutes');
+  });
+  it('never goes negative', () => {
+    const start = iso('2026-01-05T00:00:00');
+    const p = sinceParts(-1000, start);
+    assert.equal(p.totalDays, 0);
+  });
+  it('borrows month lengths correctly', () => {
+    const start = iso('2026-01-31T00:00:00');
+    const p = sinceParts(new Date('2026-03-01T00:00:00').getTime() - new Date(start).getTime(), start);
+    assert.equal(p.months, 1);
+    assert.equal(p.days, 1);
+  });
+  it('finds the earliest evidence date', () => {
+    assert.equal(earliestEvidenceDate({ habitLogs: { '2026-01-03': {}, '2026-01-02': {} } }), iso('2026-01-02'));
+    assert.equal(earliestEvidenceDate({}), null);
+    const withJournal = earliestEvidenceDate({ journal: [{ createdAt: iso('2025-12-29T08:00:00') }], habitLogs: { '2026-01-02': {} } });
+    assert.equal(withJournal, iso('2025-12-29T08:00:00'));
+  });
+});
+
+describe('v5.3 echo rejection', () => {
+  const ended = Date.now() - 300; // the coach's voice ended 300 ms ago
+  it('rejects our own voice right after playback', () => {
+    assert.equal(looksLikeEcho('keep going you are doing great work today', 'Keep going, you are doing great work today!', ended), true);
+  });
+  it('accepts genuinely different speech', () => {
+    assert.equal(looksLikeEcho('hey coach what should I do next for my workout', 'Keep going, you are doing great work today!', ended), false);
+  });
+  it('outside the echo window only word-overlap matters', () => {
+    const longAgo = Date.now() - 60_000;
+    assert.equal(looksLikeEcho('keep going you are doing great work today', 'Keep going, you are doing great work today!', longAgo), true, 'an exact repeat is still an echo');
+    assert.equal(looksLikeEcho('what is my water count today', 'Keep going, you are doing great work today!', longAgo), false);
+  });
+  it('empty inputs never count', () => {
+    assert.equal(looksLikeEcho('', 'anything', ended), false);
+    assert.equal(looksLikeEcho('something', '', ended), false);
   });
 });

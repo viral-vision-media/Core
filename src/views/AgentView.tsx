@@ -43,7 +43,8 @@ import { configuredProfileCount, hasAnyProvider, useAiProfiles } from '../servic
 import { medicinesToText } from '../utils/medicines';
 import { activityToText } from '../utils/activity';
 import { currentZone, wall } from '../utils/clock';
-import { STT_LANGUAGES, canRecord, detectSttEngine, hasSttProvider, listen, recordUntil, transcribeWithProvider } from '../utils/speech';
+import { STT_LANGUAGES, canRecord, hasSttProvider, listen, looksLikeEcho, recordUntil, transcribeWithProvider } from '../utils/speech';
+import { appAudioEndedAtMs, isAppAudioPlaying, micSafeToOpen } from '../utils/audio';
 import { getAiProfiles } from '../services/aiProfiles';
 
 export interface AgentAction {
@@ -134,6 +135,9 @@ export const AgentView: React.FC<AgentViewProps> = ({
   const speechRecoRef = useRef<{ stop: () => void; abort: () => void } | null>(null);
   const providerStopRef = useRef(false);
   const watchdogRef = useRef<number | null>(null);
+  const coachLastLineRef = useRef('');
+  const emptyTurnsRef = useRef(0);
+  const oneShotRef = useRef(false);
   const [heardText, setHeardText] = useState('');
   const [micLevel, setMicLevel] = useState(0);
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -369,6 +373,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
       try {
         unlockAudio();
         stopActiveSpeech();
+        coachLastLineRef.current = text;
         const voiceSpec = VOICES.find((v) => v.id === data.settings.voiceName) || VOICES[0];
         setSpeakingId(msgId);
         await speakCoachSpeech(text, data.settings, voiceSpec.style, {
@@ -558,12 +563,31 @@ export const AgentView: React.FC<AgentViewProps> = ({
     setMicLevel(0);
   }, []);
 
+  /** A transcript that is really the user's voice: not our own echo coming back. */
+  const acceptTranscript = useCallback((text: string): boolean => {
+    const said = text.trim();
+    if (!said) return false;
+    if (looksLikeEcho(said, coachLastLineRef.current, appAudioEndedAtMs())) {
+      // Our own voice through the speaker — ignore and keep listening; this is the bug where
+      // Voice Talk "thought the user always talked" and stopped after starting.
+      return false;
+    }
+    emptyTurnsRef.current = 0;
+    if (!busyRef.current) void sendMessage(said);
+    return true;
+  }, [sendMessage]);
+
   /** Re-arms the mic after the coach has finished speaking, so the conversation stays hands-free. */
   const rearmVoiceTalk = useCallback(() => {
     window.setTimeout(function rearm() {
       if (!voiceTalkOnRef.current) return;
-      if (busyRef.current || speakingIdRef.current) {
+      if (busyRef.current || speakingIdRef.current || isAppAudioPlaying() || !micSafeToOpen()) {
         window.setTimeout(rearm, 400);
+        return;
+      }
+      // One-shot tap-to-talk does not re-arm; it stops cleanly after one exchange.
+      if (oneShotRef.current) {
+        stopVoiceTalk();
         return;
       }
       voiceTalkOnRef.current = false;
@@ -589,11 +613,14 @@ export const AgentView: React.FC<AgentViewProps> = ({
     providerStopRef.current = false;
     setVoiceTalk(true);
     setHeardText('Listening… just speak, it stops when you pause.');
-    let rearm = true;
     void (async () => {
+      // Never open the microphone while our own voice is still playing (echo) or within its tail.
+      for (let i = 0; i < 50 && !micSafeToOpen(); i++) await new Promise((r) => setTimeout(r, 200));
+      if (!voiceTalkOnRef.current) return;
       const rec = await recordUntil(() => providerStopRef.current, 30_000, {
         onLevel: (lvl) => setMicLevel(lvl),
         onSpeechStart: () => setHeardText('Listening…'),
+        openDelayMs: 250,
       });
       setMicLevel(0);
       if (!voiceTalkOnRef.current || providerStopRef.current) return; // the user tapped stop
@@ -606,17 +633,23 @@ export const AgentView: React.FC<AgentViewProps> = ({
       const text = await transcribeWithProvider(rec);
       if (!voiceTalkOnRef.current) return;
       setHeardText('');
-      if (text) {
-        if (!busyRef.current) void sendMessage(text);
+      if (text && acceptTranscript(text)) {
         rearmVoiceTalk();
-      } else if (rec.durationMs < 2500) {
-        // Nothing was said — keep listening rather than switching off.
+      } else if (text) {
+        // Our own echo came back — keep listening without burning a turn.
         if (voiceTalkOnRef.current) startProviderListening();
+      } else if ((rec as { tooShort?: boolean }).tooShort || rec.durationMs < 2500) {
+        emptyTurnsRef.current++;
+        if (emptyTurnsRef.current >= 4 && !oneShotRef.current) {
+          setVoiceTalkError('Voice Talk kept hearing its own voice. Tap the mic to restart it, or use Tap-to-talk.');
+          stopVoiceTalk();
+        } else if (voiceTalkOnRef.current) {
+          startProviderListening();
+        }
       } else {
         setVoiceTalkError('Nothing was heard. Speak a little louder, closer to the microphone.');
         stopVoiceTalk();
       }
-      void rearm;
     })();
   }, [rearmVoiceTalk, stopVoiceTalk]);
 
@@ -651,7 +684,16 @@ export const AgentView: React.FC<AgentViewProps> = ({
       onFinal: (said) => {
         gotResult = true;
         setHeardText('');
-        if (said && !busyRef.current) void sendMessage(said);
+        if (said) {
+          const accepted = acceptTranscript(said);
+          if (!accepted) {
+            emptyTurnsRef.current++;
+            if (emptyTurnsRef.current >= 3 && !oneShotRef.current) {
+              setVoiceTalkError('Voice Talk kept hearing its own voice. Tap the mic to restart it, or use Tap-to-talk.');
+              stopVoiceTalk();
+            }
+          }
+        }
       },
       onError: (msg) => setVoiceTalkError(msg),
       onEnd: () => {
@@ -685,10 +727,24 @@ export const AgentView: React.FC<AgentViewProps> = ({
     setErrorMsg('');
     setVoiceTalkError('');
     setHeardText('');
+    emptyTurnsRef.current = 0;
     if (voiceTalk || voiceTalkOnRef.current) {
       stopVoiceTalk();
       return;
     }
+    oneShotRef.current = false;
+    startVoiceTalk();
+  };
+
+  /** v5.3: Tap-to-talk — one exchange, no auto re-arm, no echo risk. The always-working fallback. */
+  const tapToTalk = () => {
+    unlockAudio();
+    setErrorMsg('');
+    setVoiceTalkError('');
+    setHeardText('');
+    emptyTurnsRef.current = 0;
+    if (voiceTalk || voiceTalkOnRef.current) stopVoiceTalk();
+    oneShotRef.current = true;
     startVoiceTalk();
   };
 
@@ -932,6 +988,15 @@ export const AgentView: React.FC<AgentViewProps> = ({
             >
               <Mic className="w-3.5 h-3.5" />
               {voiceTalk ? 'Stop Voice Talk' : 'Voice Talk'}
+            </button>
+            {/* v5.3: Tap-to-talk — one question, one answer, always safe from echo */}
+            <button
+              type="button"
+              onClick={tapToTalk}
+              className="h-11 px-5 rounded-2xl bg-slate-800 text-white dark:bg-teal-500 dark:text-slate-950 text-xs font-semibold inline-flex items-center gap-2"
+            >
+              <Mic className="w-3.5 h-3.5" />
+              Tap-to-talk
             </button>
             {/* v5: speech language — Bangla, Hindi, English and more */}
             <select

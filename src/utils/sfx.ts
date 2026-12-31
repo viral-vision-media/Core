@@ -35,6 +35,7 @@ type SfxName =
   | 'unlock'
   | 'send'
   | 'receive'
+  | 'shutter'
   | 'panic'
   | 'navHome'
   | 'navTrain'
@@ -226,6 +227,11 @@ const RECIPES: Record<SfxName, (c: AudioContext, out: GainNode, t: number) => vo
   bubble: (c, o, t) => tone(c, o, 300, t, 0.12, 0.1, 'sine', 900),
   breathIn: (c, o, t) => noise(c, o, t, 0.9, 0.05, 300, 1200, 0.8),
   breathOut: (c, o, t) => noise(c, o, t, 1.1, 0.05, 1200, 250, 0.8),
+  // v5.3: camera shutter — the mechanical double click.
+  shutter: (c, o, t) => {
+    noise(c, o, t, 0.03, 0.16, 4500, 2000, 2.2);
+    noise(c, o, t + 0.06, 0.05, 0.12, 3200, 900, 2.0);
+  },
   // v5.2: panic reset — its own urgent, descending alarm; completely different from every other sound.
   panic: (c, o, t) => {
     for (let i = 0; i < 6; i++) {

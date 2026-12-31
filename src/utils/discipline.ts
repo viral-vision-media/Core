@@ -349,6 +349,7 @@ export const DEFAULT_CHALLENGE_PRESETS: Array<{
 ];
 
 export const PROOF_CATEGORIES: ProofCategory[] = [
+  'Body Progress',
   'Wake Up',
   'Make Bed',
   'Meal',

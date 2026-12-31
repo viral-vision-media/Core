@@ -278,6 +278,7 @@ export interface TriggerLog {
 }
 
 export type ProofCategory =
+  | 'Body Progress'
   | 'Wake Up'
   | 'Make Bed'
   | 'Workout'
@@ -912,6 +913,8 @@ export interface UserSettings {
   ttsEngineChosen?: boolean;
   /** v5: also use the device's built-in voice when the AI voice is unavailable (offline / over quota). Off by default. */
   localVoiceFallback?: boolean;
+  /** v5.3: when Core was first installed (ISO) — powers the "20 days 2 h 25 m" timer. */
+  installedAt?: string;
   /** v5: interface sound effects (default true). */
   sfx?: boolean;
   /** v5: sound-effects volume 0..1 (default 0.6). */
@@ -980,6 +983,10 @@ export interface CoreData {
   reminderLogs?: ReminderLogs;
   /** v5: intraday snapshots that power the candlestick chart (pruned to ~120 days). */
   scoreSamples?: ScoreSamples;
+  /** v5.3: quitId → dateKey → ISO — the "I renew my pledge today" ritual (I-Am-Sober style). */
+  quitPledges?: Record<string, Record<string, string>>;
+  /** v5.3: milestone days (1, 3, 7…) already celebrated, per quit clock. */
+  quitMilestonesSeen?: Record<string, number[]>;
 }
 
 /** v5: data shape version written by this release. */

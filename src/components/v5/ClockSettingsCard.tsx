@@ -3,6 +3,7 @@ import { Clock, Crosshair, Loader2, MapPin, RefreshCw, Trash2, Wifi, WifiOff } f
 import type { CoreData, UserSettings } from '../../types/core';
 import { currentZone, currentZoneSource, detectZone, deviceClockSkewSeconds, isNetworkSynced, networkSyncedAt, syncNetworkTime, zoneLabel, zoneOffsetText } from '../../utils/clock';
 import { createSeedData } from '../../data/seed';
+import { SinceTimer } from './SinceTimer';
 
 interface ClockSettingsCardProps {
   data: CoreData;
@@ -98,6 +99,9 @@ export const ClockSettingsCard: React.FC<ClockSettingsCardProps> = ({ data, onUp
           <h2 className="text-base font-semibold text-slate-900 dark:text-white inline-flex items-center gap-2">
             <Clock className="w-4 h-4 text-teal-500" />Clock & location
           </h2>
+          <div className="rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/70 px-3 py-2">
+            <SinceTimer sinceIso={data.settings.installedAt} label="You have been building with Core for" tone="teal" size="sm" />
+          </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Core reads the time zone from your location and corrects the clock with network time — so reminders fire at the right moment even if the phone's clock is wrong.</p>
         </div>
         <button type="button" onClick={() => void reDetect()} disabled={busy} className="shrink-0 h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-[11px] font-semibold inline-flex items-center gap-1.5 hover:border-teal-500/50 disabled:opacity-60 active:scale-95">

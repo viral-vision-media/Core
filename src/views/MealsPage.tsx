@@ -288,6 +288,19 @@ export const MealsPage: React.FC<MealsPageProps> = ({
     );
   }, [todayMeals]);
 
+  // v5.3: today's counts + the meal streak for the push cards
+  const mealsToday = todayMeals.length;
+  const mealStreak = (() => {
+    const days = new Set(meals.map((m2) => m2.date));
+    let streak = 0;
+    let cursor = toDateKey();
+    if (!days.has(cursor)) cursor = new Date(new Date(cursor).getTime() - 86400000).toISOString().slice(0, 10);
+    while (days.has(cursor)) {
+      streak++;
+      cursor = new Date(new Date(cursor).getTime() - 86400000).toISOString().slice(0, 10);
+    }
+    return streak;
+  })();
   const calPct = Math.min(100, Math.round((totals.calories / Math.max(1, calorieGoal)) * 100));
   const proteinPct = Math.min(
     100,
@@ -469,6 +482,34 @@ export const MealsPage: React.FC<MealsPageProps> = ({
               {totals.protein}g protein
             </span>
           </div>
+        </div>
+      </div>
+
+      {/* v5.3: what is left today + the meal streak */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-2xl px-4 py-3">
+          <p className="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">Calories left today</p>
+          <p className={`text-2xl font-bold font-mono tabular-nums ${totals.calories > calorieGoal ? 'text-rose-600 dark:text-rose-300' : 'text-amber-600 dark:text-amber-300'}`}>
+            {Math.max(0, calorieGoal - totals.calories)}
+            <span className="text-xs font-normal text-slate-400 ml-1">kcal</span>
+          </p>
+          <p className="text-[10px] text-slate-500 dark:text-slate-400">{totals.calories > calorieGoal ? `${totals.calories - calorieGoal} over the goal` : 'of the daily goal left'}</p>
+        </div>
+        <div className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-2xl px-4 py-3">
+          <p className="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">Protein left today</p>
+          <p className="text-2xl font-bold font-mono tabular-nums text-teal-600 dark:text-teal-300">
+            {Math.max(0, (proteinGoalGrams || 130) - totals.protein)}
+            <span className="text-xs font-normal text-slate-400 ml-1">g</span>
+          </p>
+          <p className="text-[10px] text-slate-500 dark:text-slate-400">{proteinGoalGrams || 130}g daily goal</p>
+        </div>
+        <div className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-2xl px-4 py-3">
+          <p className="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">Meal streak</p>
+          <p className="text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-300">
+            {mealStreak}
+            <span className="text-xs font-normal text-slate-400 ml-1">{mealStreak === 1 ? 'day' : 'days'}</span>
+          </p>
+          <p className="text-[10px] text-slate-500 dark:text-slate-400">{mealsToday ? `${mealsToday} logged today — snap a photo of the next one` : 'nothing logged yet — eat & snap it'}</p>
         </div>
       </div>
 

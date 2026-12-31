@@ -74,6 +74,18 @@ Underneath it all is a **Discipline Score (0–100)** computed daily from habits
 
 ---
 
+## 🆕 What v5.3 adds
+
+| | |
+|---|---|
+| **Voice Talk** | never listens to its own echo again (central audio tracking + echo rejection); needs real speech; stops cleanly with a reason after 3 empty turns; **Tap-to-talk** one-shot mode. |
+| **Photos** | **Body Progress** first-vs-latest comparison, lightbox gallery with prev/next, proof streak, shutter sound. |
+| **Quit** | daily **pledge** ritual, milestone fanfares (1 → 365 days), per-clock timers. |
+| **Timers** | live **since-install** counter ("20 days 2 h 25 m"), backfilled for existing users; also on challenges. |
+| **Quotes** | 146 across 9 themes. |
+| **Agent** | `make_todo_list`, `build_routine`, `motivate_me`; weather-aware coaching. |
+| **Meals** | calories / protein left today, meal streak, photo nudge. |
+
 ## 🆕 What v5.1 fixes and adds
 
 | | |
@@ -207,7 +219,7 @@ GEMINI_API_KEY=your_key npm run dev      # http://localhost:3000
 
 ```bash
 npm install
-npm run typecheck && npm test   # type check + 203 unit tests (router, medicines, coach rules, gateway, rank, insights, clock & DST, recurrence, candles, presets…)
+npm run typecheck && npm test   # type check + 212 unit tests (router, medicines, coach rules, gateway, rank, insights, clock & DST, recurrence, candles, presets…)
 npm run build                   # static site in dist/
 npm run preview                 # then: node scripts/smoke.mjs http://127.0.0.1:4173/ (runtime smoke test)
                                 #       node scripts/flows-v3.mjs · scripts/flows-v4.mjs (feature flows) · scripts/audit-ui.mjs (UI audit)

@@ -50,7 +50,7 @@ export function buildAgentSystemPrompt(input: AgentPromptInput): string {
     'Medicine questions: give general education (timing, food rules, common interactions) and always advise confirming with a doctor or pharmacist — never change a prescribed dose yourself.',
     `Current local time: ${input.timeText}.`,
     input.timeRule || 'You are time-aware: judge every suggestion against the clock. Never suggest workouts, tasks or "now" actions during the user\'s sleep window — if it is late, the answer is sleep, and the task moves to tomorrow after wake-up.',
-    input.weatherLine ? `Weather: ${input.weatherLine}.` : '',
+    input.weatherLine ? `Weather: ${input.weatherLine}. Use it naturally: hot day → push water and early-morning training; rain → indoor training ideas; cold → warm-up emphasis. Never ignore the conditions.` : '',
     input.place && input.place !== 'Other' ? `User's current place mode: ${input.place}.` : '',
     `Live Core Snapshot:\n${input.snapshot}`,
     'v3 tools to remember: remember_fact (durable personal facts the user shares: goals, struggles, health notes, preferences — keep it to what matters), plan_day (AI plans the day), break_down_goal, build_workout_plan, add_stake (commitment with a consequence), log_stake (kept/broke), add_reward, log_fast, set_fasting, set_strictness, start_nap, add_shopping.',

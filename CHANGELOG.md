@@ -1,5 +1,40 @@
 # Changelog
 
+## v5.3.0 — Voice Talk goes bulletproof, progress photos, quit pledges, install timer, 146 quotes
+
+### Voice Talk — the echo bug is dead
+- **The microphone never listens to its own voice again.** Every sound the app plays (coach voice, rep counts, script narration) is now tracked centrally; Voice Talk only opens the mic after our audio fully ended plus a settle gap, and any transcript that repeats the coach's last line inside the echo window is rejected and re-listened instead of being sent as if you spoke.
+- Recordings need **real speech** (shorter bursts are treated as noise), and after three empty/echo turns Voice Talk stops with a clear message instead of silently dying.
+- **Tap-to-talk**: a one-question button — one exchange, no auto re-arm, immune to echo. The always-safe fallback.
+
+### Photos (the new centrepiece)
+- **Body Progress**: a dedicated proof category with a first-vs-latest side-by-side mirror and one big "Take today's progress photo" button — the transformation feature every fitness app charges for.
+- **Lightbox gallery**: tap any proof photo for a full-screen view with previous / next.
+- **Proof streak**: consecutive days with at least one photo, plus a "no photo today yet" push.
+- Camera **shutter sound** on capture; photos keep living in the on-device vault.
+
+### Quit (I-Am-Sober / Quitzilla feature set)
+- **Daily pledge**: one tap renews the day's commitment per quit clock; the coach reads your own oath back to you.
+- **Milestone celebrations**: 1 / 3 / 7 / 14 / 30 / 60 / 90 / 180 / 365 days now trigger a fanfare + banner (they were computed but never celebrated before).
+- The install timer also runs per challenge and per quit clock — every long run is visible in days, hours, minutes.
+
+### Motivation & quotes
+- **146 quotes** across 9 themes (was 19) — Marcus Aurelius, Seneca, Epictetus, Confucius, Rumi, Lao Tzu, Bruce Lee, Goggins, Jocko, Lombardi, Mandela, Churchill, and more.
+- **"Building with Core for 20 days 2 h 25 m"** — a live since-install counter on Home and in Settings, backfilled from your earliest recorded day for existing users.
+
+### AI agent
+- `make_todo_list` — "add buy eggs, wash the car, read 10 pages" creates every task in one call.
+- `build_routine` — "my mornings: cold shower 5 minutes, journal 10" builds the routine.
+- `motivate_me` — a quote picked for the moment, applied to what you are doing.
+- The coach is now **weather-aware** too: hot day → water and early training; rain → indoor plans; cold → warm-up emphasis.
+
+### Meals
+- "Calories left today" and "Protein left today" cards plus a **meal streak**, with a photo nudge on every meal.
+
+### Also
+- LiveStatsStrip and Settings show the since-install timer; the quit page pledge and milestone UI; SFX: shutter, swipe in the lightbox.
+- Tests: 212 (was 203) — time-since calendar math (month-end borrow, DST-safe), echo rejection, earliest-evidence backfill.
+
 ## v5.2.0 — the coach finally speaks: real Gemini TTS, time-aware AI, gym overhaul, SFX everywhere
 
 ### The voice pipeline, rebuilt on the real API

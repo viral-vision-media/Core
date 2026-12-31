@@ -21,11 +21,13 @@ import {
   Tv,
   Volume2,
   Wind,
+  Trophy,
 } from 'lucide-react';
 import { BedEscapeState, CoreData, HealthBooster, NavTab, QuitHabit, Reminder, UserSettings } from '../types/core';
 import { QuitPlanCard } from '../components/QuitPlanCard';
 import { playTone, speakCoachSpeech, unlockAudio } from '../utils/audio';
 import { toDateKey } from '../utils/date';
+import { playSfx } from '../utils/sfx';
 
 interface AddictionPageProps {
   data: CoreData;
@@ -43,6 +45,9 @@ interface AddictionPageProps {
   onNavigate: (tab: NavTab) => void;
   /** v2 */
   onSetQuitPlan?: (id: string, plan: { protocol?: string[]; commitment?: string; recoveryPlan?: string; dailyLimitMinutes?: number }) => void;
+  /** v5.3 */
+  onRenewPledge?: (quitId: string) => boolean;
+  onCelebrateMilestones?: () => Array<{ title: string; days: number }>;
   onUpdateSettings?: (patch: Partial<UserSettings>) => void;
   /** v4: creates the urge-shield reminder. */
   onAddReminder?: (rem: Omit<Reminder, 'id'> & { id?: string }) => void;
@@ -140,6 +145,8 @@ export const AddictionPage: React.FC<AddictionPageProps> = ({
   onOpenBedEscape,
   onOpenPanicReset,
   onNavigate,
+  onRenewPledge,
+  onCelebrateMilestones,
   onSetQuitPlan,
   onUpdateSettings,
   onAddReminder,
@@ -150,6 +157,7 @@ export const AddictionPage: React.FC<AddictionPageProps> = ({
   const [urgeHabitId, setUrgeHabitId] = useState<string | null>(null);
   const [resetLockHabit, setResetLockHabit] = useState<QuitHabit | null>(null);
   const [resetCountdown, setResetCountdown] = useState(0);
+  const [milestoneBanner, setMilestoneBanner] = useState('');
 
   useEffect(() => {
     if (!resetLockHabit) {
@@ -197,6 +205,18 @@ export const AddictionPage: React.FC<AddictionPageProps> = ({
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
+  }, []);
+
+  // v5.3: celebrate newly reached quit milestones once (I-Am-Sober style) — fanfare + banner.
+  useEffect(() => {
+    if (!onCelebrateMilestones) return;
+    const hits = onCelebrateMilestones();
+    if (!hits.length) return;
+    playSfx('levelUp');
+    playSfx('reward', 600);
+    setMilestoneBanner(hits.map((h) => `${h.days} day${h.days === 1 ? '' : 's'} clean — ${h.title}`).join(' · '));
+    window.setTimeout(() => setMilestoneBanner(''), 6000);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -291,6 +311,16 @@ export const AddictionPage: React.FC<AddictionPageProps> = ({
 
   return (
     <div className="space-y-8">
+      {/* v5.3: milestone celebration banner */}
+      {milestoneBanner && (
+        <div className="rounded-3xl bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 p-5 shadow-xl flex items-center gap-4 animate-slide-up" role="status">
+          <Trophy className="w-8 h-8 shrink-0" />
+          <div>
+            <p className="text-sm font-black uppercase tracking-wider">Milestone unlocked</p>
+            <p className="text-sm font-semibold mt-0.5">{milestoneBanner}</p>
+          </div>
+        </div>
+      )}
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
@@ -671,6 +701,27 @@ export const AddictionPage: React.FC<AddictionPageProps> = ({
                         <p className="text-xs font-mono text-rose-600 dark:text-rose-400">
                           {q.category} · {q.cravingsDefeated} cravings beaten
                         </p>
+                        {(() => {
+                          const pledged = Boolean(data.quitPledges?.[q.id]?.[toDateKey()]);
+                          return (
+                            <div className="mt-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!onRenewPledge) return;
+                                  const first = onRenewPledge(q.id);
+                                  playSfx(first ? 'contract' : 'tick');
+                                  if (first && q.commitment) {
+                                    void speakCoachSpeech(`Pledge renewed. ${q.commitment}`, data.settings, undefined, { isCue: true }).catch(() => undefined);
+                                  }
+                                }}
+                                className={`h-9 px-3.5 rounded-xl text-[11px] font-bold inline-flex items-center gap-1.5 transition active:scale-95 ${pledged ? 'bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40' : 'bg-teal-600 text-white hover:bg-teal-700'}`}
+                              >
+                                {pledged ? '✓ Pledged today' : 'Renew today\'s pledge'}
+                              </button>
+                            </div>
+                          );
+                        })()}
                         <h3 className="mt-0.5 text-xl font-bold text-slate-900 dark:text-white">
                           {q.title}
                         </h3>

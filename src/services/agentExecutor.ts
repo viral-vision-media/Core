@@ -11,6 +11,7 @@ import { playByRequest, stopMusic, type ProceduralKind } from '../utils/music';
 import { emit } from '../utils/appBus';
 import { normalizeHhmmList } from '../utils/medicines';
 import { addDays, toDateKey, weekStartKey } from '../utils/date';
+import { getRandomStoicQuote } from '../data/stoic';
 import { habitMissedPeriods, isReminderDueOn, outcomeStats } from '../utils/recurrence';
 
 export type StoreApi = ReturnType<typeof useCoreStore>;
@@ -226,6 +227,45 @@ export function executeAgentActions(actions: AgentAction[], data: CoreData, stor
             });
             labels.push(`Reminder "${title}" at ${time}`);
           }
+          break;
+        }
+        case 'make_todo_list': {
+          const raw = Array.isArray(a.items) ? a.items : [];
+          const titles = raw.map((t) => String(t ?? '').trim().slice(0, 120)).filter(Boolean).slice(0, 12);
+          const priority = ['High', 'Medium', 'Low'].includes(String(a.priority)) ? (String(a.priority) as TaskPriority) : 'Medium';
+          const due = /^\d{4}-\d{2}-\d{2}$/.test(String(a.dueDate || '')) ? String(a.dueDate) : toDateKey();
+          if (!titles.length) {
+            labels.push('Nothing to add — the list looked empty.');
+            break;
+          }
+          for (const title of titles) store.addTask({ title, priority, category: 'Personal', dueDate: due });
+          labels.push(`Added ${titles.length} tasks to the to-do list`);
+          break;
+        }
+        case 'build_routine': {
+          const period = String(a.period).toLowerCase().includes('evening') ? 'Evening' : 'Morning';
+          const raw = Array.isArray(a.steps) ? a.steps : [];
+          const steps = raw
+            .map((st) => {
+              const str = String(st ?? '').trim();
+              const m = /^(.*?):\s*(\d{1,2})$/.exec(str);
+              return m ? { title: m[1].slice(0, 80), minutes: Math.max(1, Math.min(90, Number(m[2]))) } : { title: str.slice(0, 80), minutes: 5 };
+            })
+            .filter((st) => st.title)
+            .slice(0, 10)
+            .map((st, i) => ({ id: `st_${Date.now()}_${i}`, title: st.title, minutes: st.minutes, done: false }));
+          if (!steps.length) {
+            labels.push('No steps were given for the routine.');
+            break;
+          }
+          store.addRoutine({ title: `${period} flow`, period, steps });
+          labels.push(`Built a ${period} routine with ${steps.length} steps`);
+          break;
+        }
+        case 'motivate_me': {
+          const focus = String(a.focus || 'discipline').slice(0, 60);
+          const q = getRandomStoicQuote();
+          labels.push(`“${q.text}” — ${q.author}. Applied to ${focus} right now.`);
           break;
         }
         case 'remove_habit': {

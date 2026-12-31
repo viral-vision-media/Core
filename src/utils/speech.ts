@@ -189,6 +189,10 @@ export interface RecordOptions {
   silenceMs?: number;
   /** Level above which the input counts as speech (0..1, default 0.12). */
   speechLevel?: number;
+  /** v5.3: a recording shorter than this after speech started is treated as noise (default 700 ms). */
+  minSpeechMs?: number;
+  /** v5.3: how long the mic must be quiet before recording starts (guards against hearing our own tail). */
+  openDelayMs?: number;
   onLevel?: (level: number) => void;
   onSpeechStart?: () => void;
 }
@@ -201,8 +205,11 @@ export async function recordUntil(shouldStop: () => boolean, maxMs = 30_000, opt
   if (!canRecord()) return null;
   const silenceMs = opts.silenceMs ?? 1400;
   const speechLevel = opts.speechLevel ?? 0.12;
+  const minSpeechMs = opts.minSpeechMs ?? 700;
+  if (opts.openDelayMs) await new Promise((r) => setTimeout(r, opts.openDelayMs));
   let spoke = false;
   let spokeFor = 0;
+  let speechMs = 0;
   let silentSince = 0;
   let stream: MediaStream;
   try {
@@ -240,6 +247,7 @@ export async function recordUntil(shouldStop: () => boolean, maxMs = 30_000, opt
         opts.onLevel?.(level);
         if (level > speechLevel) {
           spokeFor += 32;
+          speechMs += 32;
           if (!spoke && spokeFor > 240) {
             spoke = true;
             silentSince = 0;
@@ -281,7 +289,34 @@ export async function recordUntil(shouldStop: () => boolean, maxMs = 30_000, opt
   stream.getTracks().forEach((t) => t.stop());
   if (ctx) void ctx.close().catch(() => undefined);
   if (!chunks.length) return null;
-  return { blob: new Blob(chunks, { type: mime || 'audio/webm' }), mime: mime || 'audio/webm', durationMs: Date.now() - started };
+  const recording = { blob: new Blob(chunks, { type: mime || 'audio/webm' }), mime: mime || 'audio/webm', durationMs: Date.now() - started };
+  if (spoke && speechMs < minSpeechMs) return { ...recording, tooShort: true } as Recording & { tooShort: true };
+  return recording;
+}
+
+export interface SpeechPart {
+  text: string;
+}
+
+/**
+ * v5.3 echo rejection — decides whether a transcript is really the USER or the app's own voice
+ * coming back through the microphone. True when (a) it arrived within `echoWindowMs` of the app's
+ * last sound ending, or (b) it repeats what the coach just said (>= 55 % shared meaningful words).
+ */
+export function looksLikeEcho(transcript: string, coachLastLine: string, appAudioEndedAt: number, now = Date.now(), echoWindowMs = 900): boolean {
+  const clean = (t: string) => t.toLowerCase().replace(/[^a-z\s]/g, '').split(/\s+/).filter((w) => w.length > 2);
+  const said = clean(coachLastLine || '');
+  const heard = clean(transcript || '');
+  if (said.length === 0 || heard.length === 0) return false;
+  if (appAudioEndedAt > 0 && now - appAudioEndedAt < echoWindowMs) {
+    // inside the echo window it only counts as echo when the words overlap at all
+    const setSaid = new Set(said);
+    const overlap = heard.filter((w) => setSaid.has(w)).length;
+    return overlap >= Math.min(3, Math.floor(said.length * 0.3));
+  }
+  const setSaid = new Set(said);
+  const overlap = heard.filter((w) => setSaid.has(w)).length;
+  return overlap / Math.max(1, Math.min(said.length, heard.length)) >= 0.55;
 }
 
 function blobToBase64(blob: Blob): Promise<string> {

@@ -5,6 +5,7 @@ import { addDays, toDateKey } from '../../utils/date';
 import { calculateDisciplineScore } from '../../utils/discipline';
 import { isReminderDueOn } from '../../utils/recurrence';
 import { zoneLabel } from '../../utils/clock';
+import { SinceTimer } from './SinceTimer';
 
 // The chart is a separate chunk so Home still paints first.
 const CandleChart = lazy(() => import('../CandleChart').then((m) => ({ default: m.CandleChart })));
@@ -57,9 +58,12 @@ export const LiveStatsStrip: React.FC<LiveStatsStripProps> = ({ data, todayKey, 
             <MapPin className="w-3 h-3" />{zoneLabel()}
           </p>
         </div>
-        <button type="button" onClick={() => onNavigate('charts')} className="text-[11px] font-semibold text-teal-600 dark:text-teal-300 hover:underline">
-          Open full chart →
-        </button>
+        <div className="flex items-center gap-4">
+          <SinceTimer sinceIso={data.settings.installedAt} label="Building with Core for" tone="teal" size="sm" />
+          <button type="button" onClick={() => onNavigate('charts')} className="text-[11px] font-semibold text-teal-600 dark:text-teal-300 hover:underline">
+            Open full chart →
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">

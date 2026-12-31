@@ -920,6 +920,7 @@ export function createEmptyData(existingName = 'Friend'): CoreData {
       },
       // ---- v3 / v5 ----
       schemaVersion: 5,
+      installedAt: new Date().toISOString(),
       onboarded: false,
       strictness: 'normal',
       coachInitiative: true,
@@ -999,5 +1000,8 @@ export function createEmptyData(existingName = 'Friend'): CoreData {
     // ---- v5 ----
     reminderLogs: {},
     scoreSamples: {},
+    // ---- v5.3 ----
+    quitPledges: {},
+    quitMilestonesSeen: {},
   };
 }

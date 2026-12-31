@@ -2,6 +2,44 @@ import { aiRequest } from '../services/ai';
 import { duckMusic } from './music';
 import { ScriptSection, TTSEngine, UserSettings, VoiceName } from '../types/core';
 
+// ---------------------------------------------------------------------------
+// v5.3: central registry of every sound the APP itself is playing (coach voice, rep counts,
+// script narration). Voice Talk consults it so the microphone never listens to our own voice —
+// the echo that used to make the conversation collapse ("it thinks I always talk").
+// ---------------------------------------------------------------------------
+let appAudioPlays = 0;
+let appAudioEndedAt = 0;
+
+/** Must wrap every playback the app starts. Call the returned release exactly once. */
+export function beginAppPlayback(): () => void {
+  appAudioPlays++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    appAudioPlays = Math.max(0, appAudioPlays - 1);
+    appAudioEndedAt = Date.now();
+  };
+}
+
+/** True while the coach (or any app audio) is speaking. */
+export function isAppAudioPlaying(): boolean {
+  return appAudioPlays > 0;
+}
+
+/** When the last app sound finished (ms timestamp; 0 when never). */
+export function appAudioEndedAtMs(): number {
+  return appAudioEndedAt;
+}
+
+/**
+ * True when it is safe to open the microphone: nothing of ours is playing and the last sound has
+ * been over for at least `settleMs` (the tail of "…good." must not be heard as the user talking).
+ */
+export function micSafeToOpen(settleMs = 450): boolean {
+  return appAudioPlays === 0 && Date.now() - appAudioEndedAt > settleMs;
+}
+
 let sharedCtx: AudioContext | null = null;
 
 function getSharedAudioCtx(): AudioContext | null {
@@ -741,6 +779,7 @@ export async function speakLocalMale(text: string, opts: LocalSpeakOptions = {})
     return;
   }
   stopActiveSpeech();
+  const release = beginAppPlayback();
   const session = speakSession;
   await waitForLocalVoices();
   if (session !== speakSession) {
@@ -750,7 +789,11 @@ export async function speakLocalMale(text: string, opts: LocalSpeakOptions = {})
   const chunks = opts.chunk === false ? [clean] : chunkSpeech(clean);
   let started = false;
   for (const [i, chunk] of chunks.entries()) {
-    if (session !== speakSession) break;
+    if (session !== speakSession) {
+      release();
+      opts.onEnd?.();
+      return;
+    }
     await new Promise<void>((resolve) => {
       // 25ms settle delay after cancel() fixes Android Chrome skipping utterances
       window.setTimeout(resolve, i === 0 ? 25 : 60);
@@ -760,6 +803,7 @@ export async function speakLocalMale(text: string, opts: LocalSpeakOptions = {})
     started = true;
   }
   clearLocalResumeTimer();
+  release();
   if (activeLocalUtterance && session === speakSession) activeLocalUtterance = null;
   if (session === speakSession) opts.onEnd?.();
 }
@@ -801,9 +845,12 @@ export async function speakWithCloud(text: string, voice: VoiceName = 'Charon', 
   const dataUrl = await fetchCloudAudioDataUrl(text, voice, style);
   const audio = new Audio(dataUrl);
   activeAudio = audio;
+  const release = beginAppPlayback();
   audio.onended = () => {
+    release();
     if (activeAudio === audio) activeAudio = null;
   };
+  audio.onerror = () => audio.onended?.(new Event('error'));
   await audio.play();
   return audio;
 }
@@ -1093,9 +1140,12 @@ export async function speakRepCount(n: number, voice: VoiceName = 'Charon'): Pro
     const audio = new Audio(url);
     audio.volume = Math.min(1, Math.max(0, 1));
     countAudio = audio;
+    const release = beginAppPlayback();
     audio.onended = () => {
+      release();
       if (countAudio === audio) countAudio = null;
     };
+    audio.onerror = () => audio.onended?.(new Event('error'));
     await audio.play();
   } catch {
     // Silent — the visual counter still updates

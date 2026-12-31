@@ -173,6 +173,9 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   enumTool('set_habit_frequency', 'Change how often an existing habit is due (daily / weekly / monthly = times per period).', { titleMatch: S, frequency: S, target: N }, { frequency: ['daily', 'weekly', 'monthly'] }, ['titleMatch', 'frequency']),
   tool('toggle_habit', 'Mark an existing habit completed or incomplete for today by matching its title.', { titleMatch: S, completed: B }, ['titleMatch', 'completed']),
   tool('add_task', 'Create a new to-do task (due today unless a date is given).', { title: S, priority: S, category: S }, ['title']),
+  tool('make_todo_list', 'Create several to-do tasks in one call (e.g. the user lists their day). `items` is a JSON array of strings; priority and due date optional.', { items: A, priority: S, dueDate: S }, ['items']),
+  tool('build_routine', 'Create a Morning or Evening routine from a list of steps (each "title:minutes"). E.g. the user says their morning flow in one sentence.', { period: S, steps: A }, ['period', 'steps']),
+  tool('motivate_me', 'Hit the user with one hard-hitting motivational quote picked for this exact moment (state why it applies now in one clause first).', { focus: S }, []),
   tool('complete_task', 'Mark a task as completed by matching its title.', { titleMatch: S }, ['titleMatch']),
   tool('add_counter', 'Create a custom counter or clean-streak tracker.', { title: S, unit: S, step: N, goal: N, type: S }, ['title']),
   tool('update_counter', 'Increment or decrement an existing counter by a delta amount.', { titleMatch: S, delta: N }, ['titleMatch', 'delta']),
@@ -259,6 +262,7 @@ export type AgentToolName =
   | 'set_quit_plan' | 'set_nudge_cadence'
   // v5
   | 'set_habit_frequency' | 'log_reminder_done' | 'review_missed'
+  | 'make_todo_list' | 'build_routine' | 'motivate_me'
   // v3
   | 'remember_fact' | 'forget_fact' | 'add_stake' | 'remove_stake' | 'log_stake' | 'add_reward' | 'claim_reward'
   | 'log_fast' | 'set_fasting' | 'set_strictness' | 'plan_day' | 'break_down_goal' | 'build_workout_plan'

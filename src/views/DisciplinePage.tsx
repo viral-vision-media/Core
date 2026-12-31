@@ -1,4 +1,5 @@
 import { CommitNumberInput } from '../components/CommitNumberInput';
+import { SinceTimer } from '../components/v5/SinceTimer';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 const RankCard = React.lazy(() => import('../components/v4/RankCard').then((m) => ({ default: m.RankCard })));
 import {
@@ -692,7 +693,7 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <p className="text-[11px] font-mono uppercase tracking-widest text-teal-600 dark:text-teal-400">
-                    Active Challenge · Started {challenge.startDate}
+                    <span className="inline-flex items-center gap-2">Active Challenge · <SinceTimer sinceIso={new Date(challenge.startDate).toISOString()} label="running" tone="amber" size="sm" /></span>
                   </p>
                   <h2 className="text-xl font-bold text-slate-900 dark:text-white">{challenge.title}</h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 font-mono mt-0.5">

@@ -59,6 +59,7 @@ import { addDays, createId, emptyDailyMetrics, toDateKey } from '../utils/date';
 import { now as clockNow, todayKey as clockTodayKey, wall } from '../utils/clock';
 import { DEFAULT_MISSED_GRACE_MIN, habitProgress, isHabitCompleteOn, isReminderDueOn, missedReminders, reminderFrequency } from '../utils/recurrence';
 import { calculateDisciplineScore } from '../utils/discipline';
+import { dueMilestones } from '../utils/quitEngine';
 import { STARTER_DAY_PRESETS, presetToReminder, reminderMatchesPreset } from '../utils/reminderPresets';
 import { accentMetaColor, applyAccent } from '../utils/accents';
 import { encryptText, isEncryptedBackup } from '../utils/secureBackup';
@@ -67,6 +68,7 @@ import { resetAiRouteCache } from '../services/ai';
 import { ensurePresetProfile, migrateLegacyGeminiKey } from '../services/aiProfiles';
 import { playSfx } from '../utils/sfx';
 import { compactForStorage, mirrorRead, mirrorWrite } from '../utils/storageMirror';
+import { earliestEvidenceDate } from '../utils/timeSince';
 import { logDose as logDosePure, normalizeHhmmList } from '../utils/medicines';
 
 const VALID_MALE_VOICES = new Set<VoiceName>(['Charon', 'Fenrir', 'Puck']);
@@ -124,6 +126,7 @@ export function normalizeCoreData(input: unknown, fallbackName = 'Friend'): Core
         ttsEngine: parsed.settings.ttsEngineChosen && parsed.settings.ttsEngine ? parsed.settings.ttsEngine : 'gemini',
         ttsEngineChosen: Boolean(parsed.settings.ttsEngineChosen),
         localVoiceFallback: parsed.settings.localVoiceFallback === true,
+        installedAt: typeof parsed.settings.installedAt === 'string' ? parsed.settings.installedAt : '',
         sfx: parsed.settings.sfx ?? true,
         sfxVolume: typeof parsed.settings.sfxVolume === 'number' ? Math.max(0, Math.min(1, parsed.settings.sfxVolume)) : 0.6,
         localVoiceURI: parsed.settings.localVoiceURI || '',
@@ -263,6 +266,8 @@ export function normalizeCoreData(input: unknown, fallbackName = 'Friend'): Core
       // ---- v5 ----
       reminderLogs: parsed.reminderLogs && typeof parsed.reminderLogs === 'object' ? parsed.reminderLogs : {},
       scoreSamples: parsed.scoreSamples && typeof parsed.scoreSamples === 'object' ? parsed.scoreSamples : {},
+      quitPledges: parsed.quitPledges && typeof parsed.quitPledges === 'object' ? parsed.quitPledges : {},
+      quitMilestonesSeen: parsed.quitMilestonesSeen && typeof parsed.quitMilestonesSeen === 'object' ? parsed.quitMilestonesSeen : {},
     };
   }
 }
@@ -372,6 +377,22 @@ export function useCoreStore() {
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // v5.3: backfill the install date once — existing users get their earliest recorded day, not "today".
+  useEffect(() => {
+    if (data.settings.installedAt) return;
+    const evidence = earliestEvidenceDate({
+      habitLogs: data.habitLogs,
+      dailyLogs: data.dailyLogs,
+      journal: data.journal,
+      reminders: data.reminders,
+      quitHabits: data.quitHabits,
+      customAlarms: data.customAlarms,
+      focusSessions: data.focusSessions,
+    });
+    setData((prev) => ({ ...prev, settings: { ...prev.settings, installedAt: evidence || clockNow().toISOString() } }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1513,10 +1534,41 @@ export function useCoreStore() {
   }, []);
 
   const updateQuitHabit = useCallback((id: string, patch: Partial<QuitHabit>) => {
+    setData((prev) => ({ ...prev, quitHabits: (prev.quitHabits || []).map((q) => (q.id === id ? { ...q, ...patch } : q)) }));
+  }, []);
+
+  /** v5.3: the daily pledge ritual — "today I renew my decision". Once per clock per day. */
+  const renewQuitPledge = useCallback((quitId: string): boolean => {
+    const key = clockTodayKey();
+    if (Boolean(dataRef.current.quitPledges?.[quitId]?.[key])) return false;
     setData((prev) => ({
       ...prev,
-      quitHabits: (prev.quitHabits || []).map((q) => (q.id === id ? { ...q, ...patch } : q)),
+      quitPledges: { ...(prev.quitPledges || {}), [quitId]: { ...((prev.quitPledges || {})[quitId] || {}), [key]: clockNow().toISOString() } },
     }));
+    return true;
+  }, []);
+
+  /** v5.3: celebrate newly reached milestones (I-Am-Sober style) — returns what was reached now. */
+  const celebrateQuitMilestones = useCallback((): Array<{ title: string; days: number }> => {
+    const latest = dataRef.current;
+    const out: Array<{ title: string; days: number }> = [];
+    const seen: Record<string, number[]> = { ...(latest.quitMilestonesSeen || {}) };
+    for (const q of latest.quitHabits || []) {
+      const due = dueMilestones(q);
+      if (!due.length) continue;
+      seen[q.id] = [...(q.milestonesHit || []), ...due];
+      for (const d of due) out.push({ title: q.title, days: d });
+    }
+    if (!out.length) return [];
+    setData((prev) => ({
+      ...prev,
+      quitMilestonesSeen: seen,
+      quitHabits: (prev.quitHabits || []).map((h) => {
+        const extra = out.filter((o) => o.title === h.title).map((o) => o.days);
+        return extra.length ? { ...h, milestonesHit: [...new Set([...(h.milestonesHit || []), ...extra])] } : h;
+      }),
+    }));
+    return out;
   }, []);
 
   // Natural Health Boosters (Garlic, Ginger, Lemon Water, etc.)
@@ -2308,6 +2360,8 @@ export function useCoreStore() {
     addTrainingSlot,
     addHabitFromPreset,
     updateHabit,
+    renewQuitPledge,
+    celebrateQuitMilestones,
     removePrebuiltItems,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
