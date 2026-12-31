@@ -42,6 +42,7 @@ import {
   QuitHabit,
   Reminder,
   ReminderCategory,
+  RankLogEntry,
   Routine,
   Script,
   ShampooTracker,
@@ -53,6 +54,8 @@ import {
   WorkoutLogEntry,
 } from '../types/core';
 import { createId, emptyDailyMetrics, toDateKey } from '../utils/date';
+import { accentMetaColor, applyAccent } from '../utils/accents';
+import { encryptText, isEncryptedBackup } from '../utils/secureBackup';
 import { deleteProofImage, saveProofImage } from '../utils/mediaDb';
 import { resetAiRouteCache } from '../services/ai';
 import { migrateLegacyGeminiKey } from '../services/aiProfiles';
@@ -256,6 +259,9 @@ export function normalizeCoreData(input: unknown, fallbackName = 'Friend'): Core
       audits: parsed.audits && typeof parsed.audits === 'object' ? parsed.audits : {},
       refill: { notifiedAtStock: { ...(parsed.refill?.notifiedAtStock || {}) } },
       shopping: Array.isArray(parsed.shopping) ? parsed.shopping.filter((x) => typeof x === 'string') : [],
+      rankLog: Array.isArray((parsed as { rankLog?: unknown }).rankLog)
+        ? ((parsed as { rankLog: unknown[] }).rankLog as unknown[]).filter((e) => e && typeof e === 'object' && typeof (e as { id?: unknown }).id === 'string').slice(-100) as RankLogEntry[]
+        : [],
     };
   }
 }
@@ -336,11 +342,12 @@ export function useCoreStore() {
       root.classList.remove('dark');
     }
     root.classList.toggle('lite-mode', Boolean(data.settings.liteMode));
+    applyAccent(root, data.settings.accent);
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute('content', data.settings.theme === 'dark' ? '#0B0F14' : '#0D9488');
+      meta.setAttribute('content', data.settings.theme === 'dark' ? '#0B0F14' : accentMetaColor(data.settings.accent));
     }
-  }, [data.settings.theme, data.settings.liteMode]);
+  }, [data.settings.theme, data.settings.liteMode, data.settings.accent]);
 
   // Auto-reset routine checkboxes on a new calendar day
   useEffect(() => {
@@ -760,13 +767,16 @@ export function useCoreStore() {
   }, [data]);
 
   const importData = useCallback(
-    (jsonText: string): { ok: boolean; error?: string } => {
+    (jsonText: string): { ok: boolean; error?: string; encrypted?: boolean } => {
       try {
         let parsed: unknown;
         try {
           parsed = JSON.parse(jsonText);
         } catch {
           return { ok: false, error: 'Could not read that JSON file. Make sure it is an unedited Core backup.' };
+        }
+        if (isEncryptedBackup(parsed)) {
+          return { ok: false, encrypted: true, error: 'This backup is encrypted — type its passphrase.' };
         }
         // Reject anything that is not clearly a Core backup (strict check before normalising).
         if (!looksLikeCoreBackup(parsed)) {
@@ -791,6 +801,34 @@ export function useCoreStore() {
     },
     [data]
   );
+
+  /** v4: AES-GCM encrypted export (.corelock) — for backups that leave the device. */
+  const exportEncrypted = useCallback(
+    async (passphrase: string): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const bundle = await encryptText(JSON.stringify(data), passphrase);
+        const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `core-backup-${toDateKey()}.corelock`;
+        a.click();
+        URL.revokeObjectURL(url);
+        return { ok: true };
+      } catch (e) {
+        return { ok: false, error: e instanceof Error ? e.message : 'Could not encrypt the backup.' };
+      }
+    },
+    [data],
+  );
+
+  const appendRankLog = useCallback((ids: string[]) => {
+    if (!ids.length) return;
+    const at = new Date().toISOString();
+    setData((prev) => ({ ...prev, rankLog: [...(prev.rankLog || []), ...ids.map((id) => ({ id, at }))] }));
+  }, []);
+
+  const clearAiLines = useCallback(() => setData((prev) => ({ ...prev, aiLines: { days: {} } })), []);
 
   const resetToEmpty = useCallback(() => {
     setData((prev) => ({
@@ -888,6 +926,9 @@ export function useCoreStore() {
           ...sample.settings,
           name: prev.settings.name || sample.settings.name,
           theme: prev.settings.theme,
+          accent: prev.settings.accent,
+          onboarded: prev.settings.onboarded,
+          schemaVersion: prev.settings.schemaVersion,
           voiceName: prev.settings.voiceName,
           autoSpeak: prev.settings.autoSpeak,
           soundAlerts: prev.settings.soundAlerts,
@@ -1916,6 +1957,9 @@ export function useCoreStore() {
     saveMorningContract,
     saveNightAudit,
     addTriggerLog,
+    exportEncrypted,
+    appendRankLog,
+    clearAiLines,
     deleteTriggerLog,
     addProofPhoto,
     updateProofVerification,

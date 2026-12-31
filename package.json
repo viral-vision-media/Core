@@ -1,7 +1,7 @@
 {
   "name": "core",
   "private": true,
-  "version": "3.0.0",
+  "version": "4.0.0",
   "description": "Core \u2014 the 24/7 AI discipline coach: multi-provider agent, medicines, scoped music, AI scripts, habits, workouts and sleep (PWA + Android)",
   "type": "module",
   "scripts": {

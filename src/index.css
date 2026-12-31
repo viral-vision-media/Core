@@ -8,6 +8,78 @@
   --font-bn: "Noto Sans Bengali", "Hind Siliguri", system-ui, sans-serif;
 }
 
+/* v4 accent themes: every teal-* utility reads from --acc-* so one attribute on <html> recolours the app */
+@theme inline {
+  --color-teal-50: var(--acc-50);
+  --color-teal-100: var(--acc-100);
+  --color-teal-200: var(--acc-200);
+  --color-teal-300: var(--acc-300);
+  --color-teal-400: var(--acc-400);
+  --color-teal-500: var(--acc-500);
+  --color-teal-600: var(--acc-600);
+  --color-teal-700: var(--acc-700);
+  --color-teal-800: var(--acc-800);
+  --color-teal-900: var(--acc-900);
+  --color-teal-950: var(--acc-950);
+}
+:root {
+  --acc-50: #f0fdfa; --acc-100: #ccfbf1; --acc-200: #99f6e4; --acc-300: #5eead4; --acc-400: #2dd4bf;
+  --acc-500: #14b8a6; --acc-600: #0d9488; --acc-700: #0f766e; --acc-800: #115e59; --acc-900: #134e4a; --acc-950: #042f2e;
+}
+html[data-accent='ocean'] {
+  --acc-50: #eff6ff; --acc-100: #dbeafe; --acc-200: #bfdbfe; --acc-300: #93c5fd; --acc-400: #60a5fa;
+  --acc-500: #3b82f6; --acc-600: #2563eb; --acc-700: #1d4ed8; --acc-800: #1e40af; --acc-900: #1e3a8a; --acc-950: #172554;
+}
+html[data-accent='violet'] {
+  --acc-50: #f5f3ff; --acc-100: #ede9fe; --acc-200: #ddd6fe; --acc-300: #c4b5fd; --acc-400: #a78bfa;
+  --acc-500: #8b5cf6; --acc-600: #7c3aed; --acc-700: #6d28d9; --acc-800: #5b21b6; --acc-900: #4c1d95; --acc-950: #2e1065;
+}
+html[data-accent='emerald'] {
+  --acc-50: #ecfdf5; --acc-100: #d1fae5; --acc-200: #a7f3d0; --acc-300: #6ee7b7; --acc-400: #34d399;
+  --acc-500: #10b981; --acc-600: #059669; --acc-700: #047857; --acc-800: #065f46; --acc-900: #064e3b; --acc-950: #022c22;
+}
+
+/* v4: page enter + skeleton loader */
+@keyframes v4-page-in {
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+.page-in { animation: v4-page-in 260ms cubic-bezier(0.16, 1, 0.3, 1); }
+.sk {
+  background-image: linear-gradient(90deg, rgba(148, 163, 184, 0.16), rgba(148, 163, 184, 0.38), rgba(148, 163, 184, 0.16));
+  background-size: 200% 100%;
+  animation: v2-shimmer 1.4s linear infinite;
+}
+.dark .sk {
+  background-image: linear-gradient(90deg, rgba(51, 65, 85, 0.5), rgba(100, 116, 139, 0.7), rgba(51, 65, 85, 0.5));
+}
+
+/* v4: caret while a coach reply types out */
+.typed-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -0.15em;
+  background: currentColor;
+  animation: v4-caret 0.9s steps(1) infinite;
+}
+@keyframes v4-caret { 50% { opacity: 0; } }
+
+/* v4: comfortable tap targets on touch screens (layout unchanged on desktop).
+   :where() keeps specificity at zero, so any utility that sets the same property still wins.
+   Only the height is forced: a fixed min-width would let text chips shrink below their label. */
+@media (pointer: coarse) {
+  :where(button:not([role='switch']):not([class*='h-1']):not([class*='h-2']), [role='button']:not([role='switch']):not([class*='h-1']):not([class*='h-2'])) {
+    min-height: 32px;
+  }
+  /* icon-only buttons get the width too; engines without :has() drop this rule and keep the height */
+  :where(button:not([role='switch']):has(> svg:only-child)) {
+    min-width: 32px;
+  }
+}
+
+
 /* Bengali weekday labels (রবি সোম …) render with a proper Bengali face everywhere */
 .font-bn {
   font-family: var(--font-bn);

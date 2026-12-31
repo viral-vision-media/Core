@@ -2,11 +2,11 @@
 
 <img src="public/pwa-512x512.png" alt="Core" width="96" height="96" />
 
-# Core v3
+# Core v4
 
 ### The 24/7 AI discipline coach that lives on your phone.
 
-**First-day wizard · strictness levels · stakes & rewards · surprise audits · a coach that decides, remembers and plans · multi-provider AI · medicines · scoped music · habits · hard alarms · quit clocks · workouts · sleep — offline-first, no account, no ads, your data never leaves your device.**
+**Rank & badges · routine Run mode · zero-token insight cards · urge-risk forecast that warns before the slip · encrypted backups · first-day wizard · strictness levels · stakes & rewards · surprise audits · a coach that decides, remembers and plans · multi-provider AI · medicines · scoped music · habits · hard alarms · quit clocks · workouts · sleep — offline-first, no account, no ads, your data never leaves your device.**
 
 [![Download APK](https://img.shields.io/badge/Android-Download%20APK-14B8A6?style=for-the-badge&logo=android&logoColor=white)](https://github.com/viral-vision-media/Core/releases/latest)
 [![Latest release](https://img.shields.io/github/v/release/viral-vision-media/Core?style=flat-square&color=0F172A)](https://github.com/viral-vision-media/Core/releases/latest)
@@ -26,8 +26,9 @@
 3. Open the file and tap **Install** (allow *Install from this source*).
 4. Open Core. The **first-day wizard** sets you up in about two minutes (name, sleep, goals, a starter pack, how hard it should push, an AI key), then asks for the permissions the 24/7 coach needs — notifications, exact alarms and "ignore battery optimisation". Android 7.0+.
 5. Optional: edit the Quick Settings shade and drag in **Core check-in** and **Core panic reset** — one tap opens the check-in card or the 90-second panic reset.
+6. Long-press the Core icon for **launcher shortcuts**: Today · Panic reset · AI coach.
 
-Every release is signed with the same release key, so a new version **installs as an update over the old one** — history, photos, music and settings stay intact. A `.sha256` file ships with each APK.
+Every release is signed with the same release key, so a new version **installs as an update over the old one** — history, photos, music and settings stay intact. A `.sha256` file ships with each APK. Upgrading from v3 keeps everything; v4 only changes the dock and shows a one-time "badges unlocked" toast.
 
 ### Install as a web app (PWA)
 Open **[viral-vision-media.github.io/Core](https://viral-vision-media.github.io/Core/)** in Chrome → **Add to Home screen**.
@@ -52,7 +53,7 @@ Base URL, model ids, TTS voice and STT model are all editable. Keys stay on the 
 
 The brain wants comfort. Most self-improvement apps are trackers — they record what you did and hope you do better tomorrow. **Core is a discipline system** that puts a structure in front of every moment where willpower fails, and an AI coach that *acts* instead of just talking.
 
-| The moment | What Core v3 does |
+| The moment | What Core does |
 |---|---|
 | You reach for the phone at 6 a.m. | Hard alarm lock (math / *I AM AWAKE*), loudness overdrive, your own song, a spoken wake-up briefing — and it still rings while the phone is off. |
 | You are still in bed scrolling | Bed-Loop Breaker: 60-second escape mission, daytime "you're in bed" voice alerts, streaks. |
@@ -68,9 +69,24 @@ Underneath it all is a **Discipline Score (0–100)** computed daily from habits
 
 ---
 
-## 🆕 What v3 adds
+## 🆕 What v4 adds
 
-| Area | New in v3 |
+| Area | New in v4 |
+|---|---|
+| **Progress you can see** | **Rank & badges** — XP and levels recomputed from your own logs, 22 badges from Seven Straight to Unbreakable, unlock announcements, rank line in every AI prompt |
+| **Routines** | **Run mode** — one step at a time, per-step countdown, pause / skip / done, coach voice calling each step |
+| **Insights** | **Zero-token insight cards** (trend, best / worst weekday, sleep payoff, training → focus, water, gratitude → mood, live streak) · **12-week habit heatmap** |
+| **Quit** | **Urge-risk forecast** (next risky hour / weekday) · **Urge shield** banner + spoken warning 15 min before · one-tap **shield reminder** |
+| **Data** | **Encrypted backups** (`.corelock`, AES-GCM + PBKDF2) · **Storage on this phone** with two-tap cleanup |
+| **Journal** | **Prompt suggestions** rotated daily (win / lesson / gratitude / free text) |
+| **Look & feel** | **New 5-slot phone dock** · **accent themes** (teal / ocean / violet / emerald) · page transitions · skeleton loader · typewriter coach replies · 32 px tap targets on touch screens · all tabs visible on phones |
+| **Android** | **Launcher shortcuts** (long-press Core) |
+
+Full details in [CHANGELOG.md](CHANGELOG.md); what is queued next in [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## What v3 added
+
+| Area | Added in v3 |
 |---|---|
 | **Day one** | First-day wizard · starter packs (Morning Ritual, Student, Athlete, Quit Phone, Early Bird) |
 | **How hard it pushes** | **Strictness levels** Relaxed → Extreme: dismiss friction, snooze rules, check-in cadence, coach tone, alarm boost, surprise-audit count |
@@ -79,11 +95,9 @@ Underneath it all is a **Discipline Score (0–100)** computed daily from habits
 | **Body** | **Sleep debt** (14 days) · naps 20 / 90 min · **fasting window** · protein by body weight · refill → **shopping list** · focus-hours insight |
 | **Insights & system** | **24-hour time-use strip** · **command palette** (Ctrl-K) · **share card PNG** · **PIN lock** · **backup snapshots + CSV + printable monthly report** · haptics · **Android Quick Settings tiles** |
 
-Full details in [CHANGELOG.md](CHANGELOG.md); what is queued next in [docs/ROADMAP.md](docs/ROADMAP.md).
-
 ---
 
-## 🧭 Everything inside Core v3
+## 🧭 Everything inside Core v4
 
 ### 🏠 Home — the cockpit
 - Live clock, discipline ring, body pulse, weather-aware coaching.
@@ -111,8 +125,10 @@ Full details in [CHANGELOG.md](CHANGELOG.md); what is queued next in [docs/ROADM
 - Ask the coach to write a **motivation, morning, night, bedtime, workout, meditation or habit script**; it is read section by section by the coach voice with progress and a sleep timer. Write your own too. The chat can save any text as a script and play it back.
 
 ### 🛡️ Discipline HQ · Quit & Bed Escape
+- **Rank & badges**: level ring, XP sources and 22 badges, all earned from your own history.
 - Discipline Score breakdown, Morning Contract, Night Audit, 7/30/75-day challenges, money / reading / body trackers, 100+ day Proof Vault judged by AI vision, book tracker.
 - **Quit clocks v2**: milestones (1 → 365 days), best streak, **urge protocol**, daily commitment, relapse recovery plan, risk-hour heatmap, **AI review** that builds a plan for you.
+- **Urge-risk forecast** and the **Urge shield**: the coach warns you 15 minutes before your risky hour opens; a shield reminder works with the app closed.
 - **Phone Reality** (Android): real foreground minutes of *other* apps via Usage Access, per-app limits, voice warnings; manual logging elsewhere.
 
 ### 🏋️ Workout · 💧 Water · 🍽️ Meals · 😴 Sleep · ⏱️ Timers
@@ -120,6 +136,7 @@ Full details in [CHANGELOG.md](CHANGELOG.md); what is queued next in [docs/ROADM
 - AI photo calorie & protein scanner (vision), water ring with the 6 L safety cap, care checklist, shampoo cadence.
 - Hard morning alarm with custom song & loudness overdrive, multi-alarms, Night Guard, bedtime by voice ("set my bedtime to 11"), ambient soundscapes.
 - HIIT / Tabata, countdown, stopwatch; focus timer with commitment lock and `start_focus` from the agent.
+- **Routine Run mode**: one step at a time with a countdown and the coach voice.
 
 ### 🔔 Reminders & the 24/7 coach
 - Full-day schedule with **weekday rules (Bangla labels)**, strict check-in locks, intervals, spoken lines, quick presets.
@@ -130,7 +147,8 @@ Full details in [CHANGELOG.md](CHANGELOG.md); what is queued next in [docs/ROADM
 ### 🧘 Breathing · 📊 Charts · ✍️ Journal · 🔒 Data
 - Six guided breath patterns with organic airflow, meditation-scope music.
 - Consistency, heatmap, mood/energy correlation, radar, focus & sleep bars, time ledger stats.
-- Export / import JSON backups with a safety copy, sample data, Lite mode for low-end phones.
+- **Zero-token insight cards** and a **12-week habit heatmap** — patterns from your own logs, no AI key needed.
+- Export / import JSON backups with a safety copy, **encrypted backups** (`.corelock`, passphrase), **storage cleanup**, sample data, Lite mode for low-end phones.
 
 ---
 
@@ -156,9 +174,10 @@ GEMINI_API_KEY=your_key npm run dev      # http://localhost:3000
 
 ```bash
 npm install
-npm run typecheck && npm test   # type check + 42 unit tests (router, medicines, coach rules, scheduler…)
+npm run typecheck && npm test   # type check + 119 unit tests (router, medicines, coach rules, gateway, rank, insights…)
 npm run build                   # static site in dist/
-npm run preview                 # then: node scripts/smoke.mjs http://localhost:4173/ (runtime smoke test)
+npm run preview                 # then: node scripts/smoke.mjs http://127.0.0.1:4173/ (runtime smoke test)
+                                #       node scripts/flows-v3.mjs · scripts/flows-v4.mjs (feature flows) · scripts/audit-ui.mjs (UI audit)
 ```
 
 ### Android APK
@@ -181,7 +200,8 @@ Every push to `main` runs **Build Android APK**: typecheck → tests → web bui
 │  ├─ App.tsx                     # shell: scheduler tick, medicine safety-net, check-ins, coach initiative, audits, sunset, bus, music bar
 │  ├─ views/                      # one file per screen (Today, Medicines, Music, Scripts, Gym, Sleep…)
 │  ├─ components/                  # AiProvidersPanel, HomeV2Widgets, MusicPlayerBar, CoachCheckInModal, PermissionsCenter…
-│  │   └─ v3/                     # OnboardingWizard, DayPlannerModal, SurpriseAuditModal, CommandPalette, AppLockGate, StrictnessCard, BackupsCard…
+│  │   ├─ v3/                     # OnboardingWizard, DayPlannerModal, SurpriseAuditModal, CommandPalette, AppLockGate, StrictnessCard, BackupsCard…
+│  │   └─ v4/                     # RankCard, RunRoutineModal, InsightCards, StorageCard, DecryptModal, AccentPicker, TypedText
 │  ├─ store/useCoreStore.ts        # single data store + persistence + backup normalisation
 │  ├─ services/
 │  │   ├─ aiCore.ts                # AiError + HTTP primitives (shared)
@@ -199,13 +219,15 @@ Every push to `main` runs **Build Android APK**: typecheck → tests → web bui
 │  │   ├─ strictness.ts · audits.ts · agentMemory.ts · starterPacks.ts · weekly.ts · timeline.ts
 │  │   ├─ sleepDebt.ts · fasting.ts · rewards.ts · workoutPlan.ts · smartTargets.ts · searchIndex.ts
 │  │   ├─ appLock.ts · snapshots.ts · reportData.ts · csv.ts · shareCard.ts · haptics.ts
+│  │   ├─ xp.ts (rank & badges) · insights.ts · urgeRisk.ts · runMode.ts · secureBackup.ts · journalPrompts.ts · accents.ts
 │  │   ├─ medicines.ts · quitEngine.ts · activity.ts · music.ts · audio.ts · scheduler.ts
 │  └─ android/app/.../CoreDevicePlugin.java   # battery optimisation, usage stats, exact alarms, launch action
 │     …/CheckInTileService.java, PanicTileService.java   # v3 Quick Settings tiles
+│     …/MainActivity.java   # v4 launcher shortcuts (Today · Panic reset · AI coach)
 ├─ server.ts                      # optional Express + Gemini relay (hosted deployments)
-├─ tests/logic.test.ts, v2.test.ts, v3.test.ts, v3.gateway.test.ts
-├─ scripts/smoke.mjs (all pages) · scripts/flows-v3.mjs (v3 flows with a mock provider)
-├─ docs/ROADMAP.md                # what shipped in v3 and what is queued next
+├─ tests/logic.test.ts, v2.test.ts, v3.test.ts, v3.gateway.test.ts, v4.test.ts
+├─ scripts/smoke.mjs (all pages) · flows-v3.mjs (mock provider) · flows-v4.mjs (v4 flows) · audit-ui.mjs (UI audit)
+├─ docs/ROADMAP.md                # what shipped in v3 / v4 and what is queued next
 └─ .github/workflows/build-android-apk.yml
 ```
 
@@ -229,8 +251,8 @@ Every push to `main` runs **Build Android APK**: typecheck → tests → web bui
 ---
 
 ## 🗺️ Roadmap
-- Home-screen widgets and Quick Settings tiles (Android)
-- Wear OS companion · CSV / monthly PDF export · more translations
+- Home-screen widgets (Android) · Wear OS companion
+- Streaming replies · more translations · full themes beyond accents
 
 Ideas and bug reports are welcome in **[Issues](https://github.com/viral-vision-media/Core/issues)**.
 

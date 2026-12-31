@@ -1080,5 +1080,6 @@ export function createEmptyData(existingName = 'Friend'): CoreData {
     audits: {},
     refill: { notifiedAtStock: {} },
     shopping: [],
+    rankLog: [],
   };
 }

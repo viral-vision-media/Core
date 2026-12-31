@@ -9,6 +9,8 @@ import {
   RadarChart,
 } from '../components/Charts';
 import { CoreData, HabitCategory } from '../types/core';
+const InsightCards = React.lazy(() => import('../components/v4/InsightCards').then((m) => ({ default: m.InsightCards })));
+const StreakStrip12w = React.lazy(() => import('../components/v4/InsightCards').then((m) => ({ default: m.StreakStrip12w })));
 const TimeUseTimeline = React.lazy(() => import('../components/v3/TimeUseTimeline').then((m) => ({ default: m.TimeUseTimeline })));
 import { addDays, formatShortDate, getLastNDays, isHabitComplete, toDateKey } from '../utils/date';
 
@@ -291,6 +293,14 @@ export const ChartsView: React.FC<ChartsViewProps> = ({ data, showTimeline }) =>
           <TimeUseTimeline data={data} />
         </React.Suspense>
       )}
+
+      {/* v4: zero-token insight cards + 12-week habit heatmap */}
+      <React.Suspense fallback={null}>
+        <InsightCards data={data} />
+      </React.Suspense>
+      <React.Suspense fallback={null}>
+        <StreakStrip12w data={data} />
+      </React.Suspense>
 
       {/* Summary metrics */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">

@@ -78,9 +78,9 @@ export const MusicPage: React.FC<MusicPageProps> = ({ data, onAddTrack, onDelete
         </div>
       </div>
 
-      <div className="flex gap-1.5 overflow-x-auto no-scrollbar -mx-1 px-1">
+      <div className="flex flex-wrap gap-1.5">
         {MUSIC_SCOPES.map((s) => (
-          <button key={s.id} type="button" onClick={() => setScope(s.id)} className={`px-3 h-9 rounded-xl text-xs font-semibold whitespace-nowrap transition ${scope === s.id ? 'bg-teal-600 text-white' : 'bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'}`}>
+          <button key={s.id} type="button" onClick={() => setScope(s.id)} className={`flex-1 min-w-[108px] max-w-[190px] px-3 h-9 rounded-xl text-xs font-semibold whitespace-nowrap transition ${scope === s.id ? 'bg-teal-600 text-white' : 'bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'}`}>
             {s.label}
             <span className="ml-1 opacity-70 tabular-nums">{tracksForScope(tracks, s.id).length}</span>
           </button>

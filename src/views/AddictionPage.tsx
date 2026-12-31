@@ -22,7 +22,7 @@ import {
   Volume2,
   Wind,
 } from 'lucide-react';
-import { BedEscapeState, CoreData, HealthBooster, NavTab, QuitHabit, UserSettings } from '../types/core';
+import { BedEscapeState, CoreData, HealthBooster, NavTab, QuitHabit, Reminder, UserSettings } from '../types/core';
 import { QuitPlanCard } from '../components/QuitPlanCard';
 import { playTone, speakCoachSpeech, unlockAudio } from '../utils/audio';
 import { toDateKey } from '../utils/date';
@@ -44,6 +44,8 @@ interface AddictionPageProps {
   /** v2 */
   onSetQuitPlan?: (id: string, plan: { protocol?: string[]; commitment?: string; recoveryPlan?: string; dailyLimitMinutes?: number }) => void;
   onUpdateSettings?: (patch: Partial<UserSettings>) => void;
+  /** v4: creates the urge-shield reminder. */
+  onAddReminder?: (rem: Omit<Reminder, 'id'> & { id?: string }) => void;
 }
 
 const SMOKING_MILESTONES = [
@@ -140,6 +142,7 @@ export const AddictionPage: React.FC<AddictionPageProps> = ({
   onNavigate,
   onSetQuitPlan,
   onUpdateSettings,
+  onAddReminder,
 }) => {
   const [section, setSection] = useState<'bed' | 'quit' | 'boosters'>('bed');
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -801,7 +804,7 @@ export const AddictionPage: React.FC<AddictionPageProps> = ({
       {section === 'quit' && quitHabits.length > 0 && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           {quitHabits.map((q) => (
-            <QuitPlanCard key={q.id} habit={q} data={data} onSetPlan={(id, plan) => onSetQuitPlan?.(id, plan)} onOpenPanic={onOpenPanicReset} />
+            <QuitPlanCard key={q.id} habit={q} data={data} onSetPlan={(id, plan) => onSetQuitPlan?.(id, plan)} onOpenPanic={onOpenPanicReset} onAddShield={onAddReminder} />
           ))}
           <PhoneRealityCard data={data} onUpdateSettings={onUpdateSettings} />
         </div>

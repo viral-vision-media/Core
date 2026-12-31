@@ -14,6 +14,8 @@ import {
   Upload,
   Volume2,
   X,
+  KeyRound,
+  Lightbulb,
 } from 'lucide-react';
 import { MiniRing } from '../components/Charts';
 import { focusActions, focusMode, formatFocusClock, TIMER_MODES, useFocusTimerState } from '../utils/focusTimer';
@@ -43,6 +45,11 @@ import type { AgentMemoryCategory, AgentMemoryEntry } from '../types/core';
 const StrictnessCard = React.lazy(() => import('../components/v3/StrictnessCard').then((m) => ({ default: m.StrictnessCard })));
 const AgentMemoryPanel = React.lazy(() => import('../components/v3/AgentMemoryPanel').then((m) => ({ default: m.AgentMemoryPanel })));
 const BackupsCard = React.lazy(() => import('../components/v3/BackupsCard').then((m) => ({ default: m.BackupsCard })));
+import { AccentPicker } from '../components/v4/AccentPicker';
+const StorageCard = React.lazy(() => import('../components/v4/StorageCard').then((m) => ({ default: m.StorageCard })));
+import { DecryptModal } from '../components/v4/DecryptModal';
+import { decryptText } from '../utils/secureBackup';
+import { promptsFor, type JournalField } from '../utils/journalPrompts';
 
 interface MoreViewProps {
   data: CoreData;
@@ -59,7 +66,7 @@ interface MoreViewProps {
   onAddJournal: (entry: Omit<JournalEntry, 'id' | 'createdAt'>) => void;
   onDeleteJournal: (id: string) => void;
   onExport: () => void;
-  onImport: (text: string) => { ok: boolean; error?: string };
+  onImport: (text: string) => { ok: boolean; error?: string; encrypted?: boolean };
   onResetEmpty: () => void;
   onRestoreSample: () => void;
   forcedSection?: 'focus' | 'journal' | 'settings';
@@ -69,6 +76,11 @@ interface MoreViewProps {
   onRestoreSnapshot?: (raw: unknown) => void;
   onToast?: (text: string, kind?: 'info' | 'success' | 'warn') => void;
   onRunWizard?: () => void;
+  /** v4 */
+  onExportEncrypted?: (passphrase: string) => Promise<{ ok: boolean; error?: string }>;
+  onRemoveTrack?: (id: string) => void;
+  onDeleteProof?: (id: string) => void;
+  onClearAiLines?: () => void;
 }
 
 export const MoreView: React.FC<MoreViewProps> = ({
@@ -95,6 +107,10 @@ export const MoreView: React.FC<MoreViewProps> = ({
   onRestoreSnapshot,
   onToast,
   onRunWizard,
+  onExportEncrypted,
+  onRemoveTrack,
+  onDeleteProof,
+  onClearAiLines,
 }) => {
   const [localSection, setLocalSection] = useState<'focus' | 'journal' | 'settings'>('focus');
   const section = forcedSection || localSection;
@@ -115,6 +131,15 @@ export const MoreView: React.FC<MoreViewProps> = ({
 
   // Backup feedback
   const [feedback, setFeedback] = useState('');
+  const [pendingEncrypted, setPendingEncrypted] = useState('');
+  const [encPass, setEncPass] = useState('');
+  const journalPrompts = useMemo(() => promptsFor(), []);
+  // named handler: the minifier must keep it (an inline async IIFE after `void` was dropped)
+  const exportEncryptedClick = async () => {
+    if (!onExportEncrypted) return;
+    const res = await onExportEncrypted(encPass);
+    setFeedback(res.ok ? 'Encrypted backup downloaded (.corelock).' : res.error || 'Could not encrypt.');
+  };
   const [confirmClear, setConfirmClear] = useState(false);
   const [confirmSample, setConfirmSample] = useState(false);
   const [aiKeyDraft, setAiKeyDraft] = useState(() => data.settings.geminiApiKey || '');
@@ -174,8 +199,15 @@ export const MoreView: React.FC<MoreViewProps> = ({
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
-      const result = onImport(String(reader.result || ''));
-      setFeedback(result.ok ? 'Backup restored successfully.' : result.error || 'Import failed.');
+      const text = String(reader.result || '');
+      const result = onImport(text);
+      if (result.encrypted) {
+        setPendingEncrypted(text);
+        setEncPass('');
+        setFeedback('This backup is encrypted — type its passphrase.');
+      } else {
+        setFeedback(result.ok ? 'Backup restored successfully.' : result.error || 'Import failed.');
+      }
     };
     reader.readAsText(file);
     e.target.value = '';
@@ -432,6 +464,26 @@ export const MoreView: React.FC<MoreViewProps> = ({
             <h2 className="text-base font-semibold text-slate-900 dark:text-white">
               Daily Reflection
             </h2>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-[11px] text-slate-400"><Lightbulb className="w-3.5 h-3.5" /> Need a prompt?</span>
+              {(['win', 'lesson', 'gratitude', 'note'] as JournalField[]).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => {
+                    const text = journalPrompts[f];
+                    if (f === 'win') setJWin(text);
+                    else if (f === 'lesson') setJLesson(text);
+                    else if (f === 'gratitude') setJGratitude(text);
+                    else setJNote(text);
+                  }}
+                  aria-label={`Use the ${f} prompt`}
+                  className="px-2 py-1 rounded-lg bg-teal-50 dark:bg-teal-500/10 text-teal-700 dark:text-teal-300 text-[11px] font-medium hover:bg-teal-100 dark:hover:bg-teal-500/20 transition"
+                >
+                  {journalPrompts[f].replace(/…$/, '')}
+                </button>
+              ))}
+            </div>
 
             <div>
               <label className="text-xs text-slate-500 dark:text-slate-400 block mb-1.5">
@@ -629,6 +681,7 @@ export const MoreView: React.FC<MoreViewProps> = ({
                 )}
               </button>
             </div>
+            <AccentPicker value={data.settings.accent} onChange={(accent) => onUpdateSettings({ accent })} />
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
               <label className="block">
@@ -1029,6 +1082,11 @@ export const MoreView: React.FC<MoreViewProps> = ({
               <BackupsCard data={data} onRestore={onRestoreSnapshot} onToast={onToast || (() => {})} />
             </React.Suspense>
           )}
+          {onClearAiLines && onRemoveTrack && onDeleteProof && (
+            <React.Suspense fallback={<span className="text-xs text-slate-400">Loading storage…</span>}>
+              <StorageCard data={data} onRemoveTrack={onRemoveTrack} onDeleteProof={onDeleteProof} onClearAiLines={onClearAiLines} onToast={onToast} />
+            </React.Suspense>
+          )}
           {onRunWizard && (
             <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
               <div>
@@ -1156,6 +1214,29 @@ export const MoreView: React.FC<MoreViewProps> = ({
                 <Download className="w-4 h-4" />
                 Export Backup
               </button>
+              {onExportEncrypted && (
+                <div className="flex items-center gap-2">
+                  <input
+                    type="password"
+                    value={encPass}
+                    onChange={(e) => setEncPass(e.target.value)}
+                    placeholder="Passphrase (6+ chars)"
+                    aria-label="Backup passphrase"
+                    autoComplete="new-password"
+                    className="flex-1 min-w-0 h-11 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 text-xs"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Export encrypted backup"
+                    title="Export encrypted backup (.corelock)"
+                    onClick={() => void exportEncryptedClick()}
+                    className="h-11 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium inline-flex items-center justify-center gap-2 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0"
+                  >
+                    <KeyRound className="w-4 h-4" />
+                    Encrypted
+                  </button>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => fileRef.current?.click()}
@@ -1171,6 +1252,23 @@ export const MoreView: React.FC<MoreViewProps> = ({
                 onChange={handleImportFile}
                 className="hidden"
               />
+              {pendingEncrypted && (
+                <DecryptModal
+                  onClose={() => setPendingEncrypted('')}
+                  onSubmit={async (pass) => {
+                    try {
+                      const plain = await decryptText(JSON.parse(pendingEncrypted) as Parameters<typeof decryptText>[0], pass);
+                      const res = onImport(plain);
+                      if (!res.ok) return { ok: false, error: res.error || 'Import failed.' };
+                      setPendingEncrypted('');
+                      setFeedback('Encrypted backup restored successfully.');
+                      return { ok: true };
+                    } catch (e) {
+                      return { ok: false, error: e instanceof Error ? e.message : 'Wrong passphrase.' };
+                    }
+                  }}
+                />
+              )}
             </div>
 
             <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center gap-2">

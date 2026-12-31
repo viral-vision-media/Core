@@ -108,6 +108,6 @@ export function takeLaunchAction(): Promise<string | null> {
   return call(async (m) => {
     const r = await m.CoreDevice.getLaunchAction();
     const action = r && typeof r.action === 'string' ? r.action : null;
-    return action === 'checkin' || action === 'panic' ? action : null;
+    return action === 'checkin' || action === 'panic' || action === 'coach' || action === 'today' ? action : null;
   }, null);
 }

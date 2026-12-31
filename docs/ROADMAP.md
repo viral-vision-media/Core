@@ -1,8 +1,24 @@
 # Core — Roadmap
 
-The full upgrade list for v3 and beyond. Items marked **✅ v3.0** ship in this release; the rest are queued in priority order.
+The upgrade list for v3 and beyond. Items under **✅ v4.0** and **✅ v3.0** have shipped; the rest are queued in priority order.
 
 ---
+
+## ✅ Shipping in v4.0
+
+1. **Rank & badges** — XP recomputed from the user's own logs (habits, perfect days, sets, focus, water, journal, audits, quit clocks, goals, proofs); levels from 100 XP; ten rank titles; 22 badges; one-time unlock toast; rank line in every AI prompt.
+2. **Routine Run mode** — full-screen one-step-at-a-time runner with per-step countdown, pause / skip / done and the coach voice.
+3. **Zero-token insight cards** — trend month over month, best / worst weekday, sleep payoff, training → focus, water, gratitude → mood, live streak; minimum samples enforced.
+4. **12-week habit heatmap** on Charts.
+5. **Urge-risk forecast** — learned risky hour / weekday from urge + relapse logs; countdown on the Quit plan card.
+6. **Urge shield** — banner + spoken warning 15 minutes before the window opens (once per window) with Panic Reset.
+7. **Shield reminder** — one tap arms an Alerts reminder 15 minutes before the window with a weekday rule.
+8. **Encrypted backups** — `.corelock` export (AES-GCM, PBKDF2-SHA-256 150 000) and passphrase import dialog.
+9. **Storage on this phone** — usage by category with two-tap cleanup (music, proof photos, snapshots, AI line cache).
+10. **Journal prompt suggestions** — daily rotated pools for win / lesson / gratitude / free text.
+11. **Accent themes** — teal / ocean / violet / emerald via CSS variables (settings, backups, Android theme colour).
+12. **Launcher shortcuts** (Android 7.1+) — Today · Panic reset · AI coach.
+13. **UI polish** — 5-slot phone dock, page-enter animation, skeleton loader, typewriter coach replies, 32 px tap targets on touch screens, 3 + 2 Discipline tabs, wrapping Music scopes, fixed sleep-timer chips, chat scrolls inside its own list.
 
 ## ✅ Shipping in v3.0
 
@@ -52,11 +68,11 @@ The full upgrade list for v3 and beyond. Items marked **✅ v3.0** ship in this 
 - Streaming agent replies and on-device speech-to-text for offline Voice Talk
 - Guided onboarding for medicines / music / scripts inside the wizard
 - Multiple profiles per device · family / accountability partner sharing
-- CSV import, Google Drive auto-backup, encrypted backup file
+- CSV import and Google Drive auto-backup (encrypted backup file shipped in v4.0)
 - Habit stacking graph, skill-tree view, "life areas" wheel with quarterly reviews
 - Recovery / training-load model for workouts, RPE logging, deload weeks
-- Urge-risk prediction model (local) that pre-warns before risky hours
+- Urge-risk model that also reads app-usage and sleep data (hour / weekday forecast shipped in v4.0)
 - Full Bengali / Hindi / Spanish UI translations (Bengali weekdays already in)
-- Themes beyond light / dark (accent colour picker), reorderable Home widgets
+- Full themes beyond accent colours, reorderable Home widgets
 - Calendar integration (read events for the day planner), timezone-aware travel mode
 - Focus modes per place (Office / Study) with automatic per-app limits

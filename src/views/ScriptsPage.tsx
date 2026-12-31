@@ -204,9 +204,9 @@ export const ScriptsPage: React.FC<ScriptsPageProps> = ({ data, settings, onAdd,
 
       {/* Sleep timer */}
       <section className="rounded-2xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 p-4 flex flex-wrap items-center gap-2 text-xs">
-        <span className="text-slate-500 dark:text-slate-400">Stop playback after</span>
+        <span className="basis-full sm:basis-auto text-slate-500 dark:text-slate-400">Stop playback after</span>
         {[0, 10, 20, 30, 45].map((m) => (
-          <button key={m} type="button" onClick={() => setSleepMin(m)} className={`px-2.5 h-8 rounded-lg font-medium ${sleepMin === m ? 'bg-teal-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>{m ? `${m}m` : 'off'}</button>
+          <button key={m} type="button" onClick={() => setSleepMin(m)} className={`flex-1 min-w-[52px] sm:flex-none sm:min-w-0 sm:px-2.5 px-2 h-9 sm:h-8 rounded-lg font-medium transition ${sleepMin === m ? 'bg-teal-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>{m ? `${m}m` : 'off'}</button>
         ))}
       </section>
 

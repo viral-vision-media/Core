@@ -13,6 +13,8 @@ import { sleepDebt, sleepDebtToText } from './sleepDebt';
 import { auditsPerDay } from './strictness';
 import { todaySession } from './workoutPlan';
 import { assessmentToText, weeklyAssessment } from './weekly';
+import { rankLine, rankState } from './xp';
+import { formatMinutesAway, topRiskWindow } from './urgeRisk';
 
 /** Lines describing everything v3 added (used by the chat agent and the background features). */
 export function v3ContextLines(data: CoreData, now: Date = new Date()): string[] {
@@ -46,6 +48,14 @@ export function v3ContextLines(data: CoreData, now: Date = new Date()): string[]
   lines.push(focusHoursToText(focusHourStats(data.focusSessions, today, 30)));
   lines.push(sleepDebtToText(sleepDebt(data.dailyLogs, data.settings.sleepGoalHours, today, 14)));
   lines.push(`Last 7 days: ${assessmentToText(weeklyAssessment(data, today))}`);
+  // v4: rank / badges + urge-risk forecast (zero tokens, shared by agent, planner, initiative, review)
+  try {
+    lines.push(rankLine(rankState(data)));
+    const risk = topRiskWindow(data.triggers, now);
+    if (risk) lines.push(`Urge-risk forecast: next risky window ${risk.label} (${formatMinutesAway(risk.minutesUntil ?? 0)}, ${risk.count} logged slips).`);
+  } catch {
+    // rank is an extra — never block the snapshot
+  }
   return lines;
 }
 

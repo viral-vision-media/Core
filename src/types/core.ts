@@ -724,6 +724,8 @@ export interface TrainingSlot {
   enabled: boolean;
 }
 
+export type AccentId = 'teal' | 'ocean' | 'violet' | 'emerald';
+
 export interface UserSettings {
   name: string;
   theme: ThemeMode;
@@ -796,6 +798,9 @@ export interface UserSettings {
   // ---- v2 screen reality (Android usage stats) ----
   phoneRealityEnabled?: boolean; // default false — needs Usage Access
   phoneRealityPerAppLimits?: Record<string, number>; // package -> minutes/day
+  // ---- v4 ----
+  /** Accent colour for every teal-* utility (default teal). */
+  accent?: AccentId;
   // ---- v3 ----
   /** Data shape version: 3 from this release on. Absent on data saved by v1/v2. */
   schemaVersion?: number;
@@ -874,4 +879,12 @@ export interface CoreData {
   audits?: AuditLog;
   refill?: RefillState;
   shopping?: string[];
+  // ---- v4 ----
+  /** Badge unlocks the user has already been told about ({ id, at }). */
+  rankLog?: RankLogEntry[];
+}
+
+export interface RankLogEntry {
+  id: string;
+  at: string; // ISO
 }

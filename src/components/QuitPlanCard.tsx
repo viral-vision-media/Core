@@ -1,14 +1,17 @@
 import React, { useState } from 'react';
 import { AlertTriangle, Flame, LoaderCircle, ShieldCheck, Sparkles, Target } from 'lucide-react';
-import type { CoreData, QuitHabit } from '../types/core';
+import type { CoreData, QuitHabit, Reminder } from '../types/core';
 import { aiRequest } from '../services/ai';
 import { QUIT_MILESTONES, cleanDays, riskHours, riskWindowLabel } from '../utils/quitEngine';
+import { RISK_LEAD_MINUTES, formatMinutesAway, shieldReminderTime, topRiskWindow } from '../utils/urgeRisk';
 
 interface QuitPlanCardProps {
   habit: QuitHabit;
   data: CoreData;
   onSetPlan: (id: string, plan: { protocol?: string[]; commitment?: string; recoveryPlan?: string; dailyLimitMinutes?: number }) => void;
   onOpenPanic: () => void;
+  /** v4: arm a reminder 15 min before the learned risky window (system notification, works with the app closed). */
+  onAddShield?: (reminder: Omit<Reminder, 'id'>) => void;
 }
 
 interface QuitReview {
@@ -20,7 +23,7 @@ interface QuitReview {
 }
 
 /** v2: per-habit recovery plan — milestones, urge protocol, daily commitment, AI review. */
-export const QuitPlanCard: React.FC<QuitPlanCardProps> = ({ habit, data, onSetPlan, onOpenPanic }) => {
+export const QuitPlanCard: React.FC<QuitPlanCardProps> = ({ habit, data, onSetPlan, onOpenPanic, onAddShield }) => {
   const days = cleanDays(habit.startedAt);
   const [review, setReview] = useState<QuitReview | null>(null);
   const [busy, setBusy] = useState(false);
@@ -59,6 +62,8 @@ export const QuitPlanCard: React.FC<QuitPlanCardProps> = ({ habit, data, onSetPl
   };
 
   const hours = riskHours(data.triggers, 3);
+  const [armed, setArmed] = useState(false);
+  const window = topRiskWindow(data.triggers);
 
   return (
     <div className="rounded-3xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 p-5 space-y-4">
@@ -85,8 +90,44 @@ export const QuitPlanCard: React.FC<QuitPlanCardProps> = ({ habit, data, onSetPl
         </div>
       </div>
 
-      {/* Risk hours */}
-      <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1"><AlertTriangle className="w-3 h-3 text-amber-500" /> {riskWindowLabel(hours)}</p>
+      {/* Risk hours + v4 forecast */}
+      <div className="rounded-2xl border border-amber-200/70 dark:border-amber-500/25 bg-amber-50/60 dark:bg-amber-950/20 p-3 space-y-1.5">
+        <p className="text-[11px] text-slate-600 dark:text-slate-300 flex items-center gap-1"><AlertTriangle className="w-3 h-3 text-amber-500" /> {riskWindowLabel(hours)}</p>
+        {window && (
+          <>
+            <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+              Next risky window {window.label} — {formatMinutesAway(window.minutesUntil ?? 0)}
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {window.count} logged slips in this window. The coach warns you {RISK_LEAD_MINUTES} minutes before it opens while the app is open.
+            </p>
+            {onAddShield && (
+              <button
+                type="button"
+                disabled={armed}
+                onClick={() => {
+                  onAddShield({
+                    title: `Urge shield — ${habit.title}`,
+                    category: 'General',
+                    time: shieldReminderTime(window.hour),
+                    intervalMinutes: 0,
+                    enabled: true,
+                    strict: false,
+                    speakAI: false,
+                    repeatDays: window.weekday === null ? undefined : [window.weekday],
+                    aiNote: `Risky window ${window.label}. Move away from the trigger now.${habit.why ? ` Your why: ${habit.why}` : ''}`,
+                  });
+                  setArmed(true);
+                }}
+                className="h-9 px-3 rounded-xl bg-amber-500 text-slate-950 text-xs font-semibold disabled:opacity-60 inline-flex items-center gap-1.5 active:scale-95 transition"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                {armed ? 'Shield reminder armed' : 'Arm a shield reminder'}
+              </button>
+            )}
+          </>
+        )}
+      </div>
 
       {editing ? (
         <div className="space-y-2">

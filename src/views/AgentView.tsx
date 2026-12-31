@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { TypedText } from '../components/v4/TypedText';
 import {
   CheckSquare,
   ImagePlus,
@@ -149,15 +150,35 @@ export const AgentView: React.FC<AgentViewProps> = ({
 
   const messagesRef = useRef(messages);
   const busyRef = useRef(false);
-  const scrollEndRef = useRef<HTMLDivElement>(null);
 
   const talkative = data.settings.talkativeCoach ?? true;
   const ttsEngine: TTSEngine = data.settings.ttsEngine || 'local';
 
+  // v4: scroll the conversation list itself (not the page) and keep it pinned to the newest line
+  // while a reply types out — unless the user scrolled up to read.
+  const listRef = useRef<HTMLDivElement>(null);
+  const stickRef = useRef(true);
   useEffect(() => {
-    messagesRef.current = messages;
-    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+    stickRef.current = true;
+    const el = listRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [messages.length]);
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const target = el.firstElementChild as Element | null;
+    if (!target || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (stickRef.current) el.scrollTop = el.scrollHeight;
+    });
+    ro.observe(target);
+    return () => ro.disconnect();
+  }, []);
+  const onListScroll = () => {
+    const el = listRef.current;
+    if (!el) return;
+    stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 56;
+  };
 
   const buildSnapshot = useCallback(() => {
     const today = toDateKey();
@@ -839,8 +860,9 @@ export const AgentView: React.FC<AgentViewProps> = ({
 
         {/* Right: Conversation + Actions */}
         <section className="lg:col-span-7 bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 flex flex-col justify-between gap-4 min-h-[430px]">
-          <div className="flex-1 space-y-3.5 overflow-y-auto max-h-[400px] pr-1">
-            {messages.map((msg) => (
+          <div ref={listRef} onScroll={onListScroll} className="flex-1 overflow-y-auto max-h-[400px] pr-1">
+            <div className="space-y-3.5">
+            {messages.map((msg, i) => (
               <div
                 key={msg.id}
                 className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'} animate-slide-up`}
@@ -855,7 +877,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
                   }`}
                 >
                   {msg.photo && <img src={msg.photo} alt="Attached photo" className="max-h-44 rounded-xl mb-2 border border-white/10" />}
-                  <p>{msg.text}</p>
+                  {msg.role === 'assistant' && !msg.error && i === messages.length - 1 ? <TypedText text={msg.text} /> : <p>{msg.text}</p>}
                   {msg.actions && msg.actions.length > 0 && (
                     <div className="mt-2 pt-2 border-t border-slate-200/70 dark:border-slate-700 text-xs font-mono text-teal-700 dark:text-teal-300 space-y-1">
                       {msg.actions.map((a, i) => (
@@ -876,7 +898,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
                 )}
               </div>
             ))}
-            <div ref={scrollEndRef} />
+            </div>
           </div>
 
           <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">

@@ -28,8 +28,11 @@ import {
   Utensils,
   Wind,
   X,
+  ShieldAlert,
 } from 'lucide-react';
 import { BottomDock } from './components/BottomDock';
+import { newBadgeIds, rankState } from './utils/xp';
+import { shieldDue, shieldKey, shieldLine, topRiskWindow, MIN_TRIGGERS, type RiskWindow } from './utils/urgeRisk';
 import { ActiveLockAlert, DisciplineLockModal } from './components/DisciplineLockModal';
 import { MusicPlayerBar } from './components/MusicPlayerBar';
 import { CoachCheckInModal } from './components/CoachCheckInModal';
@@ -138,12 +141,30 @@ const CommandPalette = lazy(() => import('./components/v3/CommandPalette').then(
 const TrackersView = lazy(() => import('./views/TrackersView').then((m) => ({ default: m.TrackersView })));
 const WaterPage = lazy(() => import('./views/WaterPage').then((m) => ({ default: m.WaterPage })));
 
+// v4: skeleton of a typical page instead of a lone spinner
 function PageFallback() {
   return (
-    <div className="flex items-center justify-center py-24" role="status" aria-label="Loading page">
-      <span className="w-8 h-8 rounded-full border-2 border-teal-500 border-t-transparent animate-spin" />
+    <div className="space-y-5" role="status" aria-label="Loading page" aria-busy="true">
+      <div className="space-y-2.5">
+        <div className="sk h-8 w-40 max-w-full rounded-lg" />
+        <div className="sk h-4 w-72 max-w-full rounded-md" />
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="sk h-24 rounded-2xl" />
+        ))}
+      </div>
+      <div className="sk h-48 rounded-3xl" />
     </div>
   );
+}
+
+/** Mounted as the last child of the page boundary — reports when the page content is actually on screen. */
+function PageReady({ onReady }: { onReady: () => void }) {
+  useEffect(() => {
+    onReady();
+  }, [onReady]);
+  return null;
 }
 
 const SIDEBAR_GROUPS: Array<{
@@ -359,6 +380,39 @@ export default function App() {
   const [showPlanner, setShowPlanner] = useState(false);
   const [audit, setAudit] = useState<AuditRequest | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+
+  // v4: play the page-enter animation when the new page is actually on screen (after its lazy chunk loads)
+  const pageRef = useRef<HTMLDivElement>(null);
+  const [pageReady, setPageReady] = useState(0);
+  const onPageReady = useCallback(() => setPageReady((n) => n + 1), []);
+  useEffect(() => {
+    const el = pageRef.current;
+    if (!el || !pageReady) return;
+    el.classList.remove('page-in');
+    void el.offsetWidth; // restart the CSS animation
+    el.classList.add('page-in');
+  }, [pageReady]);
+
+  // v4: urge shield banner — warns before a learned risky window opens (see the minute tick)
+  const [shield, setShield] = useState<{ window: RiskWindow; why: string } | null>(null);
+  const shieldRef = useRef<string | null>(null);
+
+  // v4: badges — computed from history; a newly unlocked badge is logged and announced once.
+  const badgeTimer = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    window.clearTimeout(badgeTimer.current);
+    badgeTimer.current = window.setTimeout(() => {
+      const state = rankState(data);
+      const ids = newBadgeIds(state, data.rankLog);
+      if (!ids.length) return;
+      store.appendRankLog(ids);
+      const titles = ids.map((id) => state.badges.find((b) => b.id === id)?.title || '').filter(Boolean);
+      showToast(ids.length === 1 ? `Badge unlocked — ${titles[0]}` : `${ids.length} badges unlocked — see Rank in Discipline HQ`, 'success');
+      haptic('success', data.settings);
+    }, 2500);
+    return () => window.clearTimeout(badgeTimer.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
   const [dimmed, setDimmed] = useState(false);
 
   const battery = useBattery();
@@ -808,6 +862,22 @@ export default function App() {
         }
       }
 
+      // v4: urge shield — 15 minutes before a learned risky window opens, once per window.
+      if ((latest.triggers || []).length >= MIN_TRIGGERS) {
+        const win = topRiskWindow(latest.triggers, now);
+        if (win && shieldDue(win)) {
+          const key = shieldKey(win);
+          if (shieldRef.current !== key) {
+            shieldRef.current = key;
+            const why = (latest.quitHabits || []).map((q) => q.why).filter(Boolean).join(' ');
+            setShield({ window: win, why });
+            if (latest.settings.stoicAutoVoice !== false) void speakCoachSpeech(shieldLine(win, why), latest.settings, undefined, { isCue: true });
+          }
+        } else if (!win) {
+          shieldRef.current = null;
+        }
+      }
+
       // v2: quit milestones (zero-token celebration) + best-streak bookkeeping.
       for (const q of latest.quitHabits || []) {
         const due = dueMilestones(q, now);
@@ -1201,6 +1271,8 @@ export default function App() {
       void takeLaunchAction().then((action) => {
         if (action === 'checkin') setCheckInOpen({ prompt: 'Quick check-in from the shade — what are you doing right now?' });
         else if (action === 'panic') setShowPanicModal(true);
+        else if (action === 'coach') navigate('ai'); // v4 launcher shortcuts
+        else if (action === 'today') navigate('today');
       });
     };
     const t = window.setTimeout(handle, 800);
@@ -1337,6 +1409,10 @@ export default function App() {
       onForget: store.forgetFact,
       onRestoreSnapshot: (raw: unknown) => store.importData(JSON.stringify(raw)),
       onToast: showToast,
+      onExportEncrypted: store.exportEncrypted,
+      onRemoveTrack: store.deleteMusicTrack,
+      onDeleteProof: store.deleteProofPhoto,
+      onClearAiLines: store.clearAiLines,
       onRunWizard: () => {
         store.updateSettings({ onboarded: false });
         setWizardOpen(true);
@@ -1438,7 +1514,7 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="flex-1 min-w-0 px-4 sm:px-8 lg:px-12 py-6 sm:py-9 pb-24 md:pb-14">
-        <div className="max-w-6xl mx-auto">
+        <div ref={pageRef} className="max-w-6xl mx-auto">
           <Suspense fallback={<PageFallback />}>
             {activeTab === 'today' && (
               <TodayView
@@ -1508,7 +1584,7 @@ export default function App() {
                 onSaveContract={store.saveMorningContract} onSaveNightAudit={store.saveNightAudit} onAddTrigger={store.addTriggerLog} onDeleteTrigger={store.deleteTriggerLog} onAddProof={store.addProofPhoto} onUpdateProofVerification={store.updateProofVerification} onDeleteProof={store.deleteProofPhoto} onAddExpense={store.addExpense} onDeleteExpense={store.deleteExpense} onToggleNoSpend={store.toggleNoSpendDay} onUpdateDailyMetrics={store.updateDailyMetrics} onToggleCareCheck={store.toggleCareCheck} onUpdateSettings={store.updateSettings} onAddMeasurement={store.addMeasurement} onDeleteMeasurement={store.deleteMeasurement} onStartChallenge={store.startChallenge} onCheckInChallenge={store.checkInChallengeDay} onResetChallenge={store.resetChallenge} onAddBook={store.addBook} onLogBookPages={store.logBookPages} onDeleteBook={store.deleteBook} />
             )}
             {activeTab === 'quit' && (
-              <AddictionPage data={data} onAddQuitHabit={store.addQuitHabit} onDeleteQuitHabit={store.deleteQuitHabit} onRecordCravingDefeated={store.recordCravingDefeated} onResetQuitHabit={store.resetQuitHabit} onToggleBooster={store.toggleBooster} onAddHealthBooster={store.addHealthBooster} onDeleteHealthBooster={store.deleteHealthBooster} onSetBedStatus={store.setBedStatus} onUpdateBedEscapeSettings={store.updateBedEscapeSettings} onOpenBedEscape={() => setShowBedEscapeModal(true)} onOpenPanicReset={() => setShowPanicModal(true)} onNavigate={navigate} onSetQuitPlan={store.setQuitPlan} onUpdateSettings={store.updateSettings} />
+              <AddictionPage data={data} onAddQuitHabit={store.addQuitHabit} onDeleteQuitHabit={store.deleteQuitHabit} onRecordCravingDefeated={store.recordCravingDefeated} onResetQuitHabit={store.resetQuitHabit} onToggleBooster={store.toggleBooster} onAddHealthBooster={store.addHealthBooster} onDeleteHealthBooster={store.deleteHealthBooster} onSetBedStatus={store.setBedStatus} onUpdateBedEscapeSettings={store.updateBedEscapeSettings} onOpenBedEscape={() => setShowBedEscapeModal(true)} onOpenPanicReset={() => setShowPanicModal(true)} onNavigate={navigate} onSetQuitPlan={store.setQuitPlan} onUpdateSettings={store.updateSettings} onAddReminder={store.addReminder} />
             )}
             {activeTab === 'gym' && (
               <GymPage data={data} onAddWorkoutMinutes={store.addWorkoutMinutes} onUpdateSettings={store.updateSettings} onOpenTimers={() => navigate('timers')} onRecordOverload={store.recordExerciseOverload} onAddProof={store.addProofPhoto} onRecordWorkoutSetLog={store.recordWorkoutSetLog} onDeleteWorkoutLog={store.deleteWorkoutLog} onSetWorkoutPlan={store.setWorkoutPlan} onToast={showToast} />
@@ -1535,6 +1611,7 @@ export default function App() {
             {activeTab === 'focus' && <MoreView {...memoMore.focus} />}
             {activeTab === 'journal' && <MoreView {...memoMore.journal} />}
             {activeTab === 'settings' && <MoreView {...memoMore.settings} />}
+            <PageReady onReady={onPageReady} />
           </Suspense>
         </div>
       </main>
@@ -1576,6 +1653,27 @@ export default function App() {
               <button type="button" onClick={() => { store.addWater(toDateKey(), 250); setActiveAlert(null); }} className="flex-1 h-9 rounded-xl bg-sky-600 text-white text-xs font-medium">Log +250ml</button>
             )}
             <button type="button" onClick={() => { store.snoozeReminder(activeAlert.id, 10); setActiveAlert(null); }} className="px-3 h-9 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium">Snooze 10m</button>
+          </div>
+        </div>
+      )}
+
+      {/* v4: Urge shield — pre-warning before a risky hour */}
+      {shield && (
+        <div className="fixed top-16 md:top-5 right-4 left-4 sm:left-auto sm:w-96 z-50 bg-white dark:bg-[#121820] border border-amber-400/70 dark:border-amber-500/50 rounded-2xl p-4 shadow-2xl animate-slide-up space-y-3" role="alert">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert className="w-4 h-4 text-amber-500 mt-0.5 shrink-0" />
+              <div>
+                <p className="text-xs font-mono text-amber-700 dark:text-amber-300">Urge shield · {shield.window.count} logged slips</p>
+                <p className="text-sm font-semibold text-slate-900 dark:text-white">Risky window {shield.window.label} opens in {shield.window.minutesUntil ?? 0} min</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Move away from the trigger now.{shield.why ? ` Your why: ${shield.why}` : ''}</p>
+              </div>
+            </div>
+            <button type="button" onClick={() => setShield(null)} aria-label="Dismiss urge shield" className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white"><X className="w-4 h-4" /></button>
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => { setShield(null); setShowPanicModal(true); }} className="flex-1 h-9 rounded-xl bg-rose-600 text-white text-xs font-semibold">Open Panic Reset</button>
+            <button type="button" onClick={() => setShield(null)} className="px-3 h-9 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium">I'm clear</button>
           </div>
         </div>
       )}

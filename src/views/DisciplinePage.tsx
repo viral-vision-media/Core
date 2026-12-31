@@ -1,5 +1,6 @@
 import { CommitNumberInput } from '../components/CommitNumberInput';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+const RankCard = React.lazy(() => import('../components/v4/RankCard').then((m) => ({ default: m.RankCard })));
 import {
   AlertTriangle,
   BookOpen,
@@ -353,15 +354,15 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
         </div>
       </div>
 
-      {/* Section Segmented Nav */}
-      <div className="flex gap-1.5 p-1 rounded-2xl bg-slate-200/70 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto no-scrollbar">
+      {/* Section Segmented Nav — v4: a 3 + 2 grid on phones (every tab visible, no truncation), one row on larger screens */}
+      <div className="grid grid-cols-6 sm:grid-cols-5 gap-1.5 p-1 rounded-2xl bg-slate-200/70 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
         {[
-          { id: 'command' as const, label: 'Score & Contracts', icon: Shield },
-          { id: 'commit' as const, label: 'Stakes · Rewards · Review', icon: Gift },
-          { id: 'challenge' as const, label: 'Challenges', icon: Flame },
-          { id: 'pillars' as const, label: 'Money · Read · Body', icon: Wallet },
-          { id: 'proof' as const, label: 'Triggers & Proof', icon: Camera },
-        ].map((tab) => {
+          { id: 'command' as const, label: 'Score & Contracts', short: 'Score', icon: Shield },
+          { id: 'commit' as const, label: 'Stakes · Rewards · Review', short: 'Stakes', icon: Gift },
+          { id: 'challenge' as const, label: 'Challenges', short: 'Challenges', icon: Flame },
+          { id: 'pillars' as const, label: 'Money · Read · Body', short: 'Money · Body', icon: Wallet },
+          { id: 'proof' as const, label: 'Triggers & Proof', short: 'Triggers & Proof', icon: Camera },
+        ].map((tab, i) => {
           const Icon = tab.icon;
           const active = section === tab.id;
           return (
@@ -369,14 +370,18 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setSection(tab.id)}
-              className={`flex-1 min-w-[110px] h-10 px-3 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition ${
+              aria-label={tab.label}
+              className={`h-11 sm:h-10 px-2 sm:px-3 min-w-0 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition ${
+                i < 3 ? 'col-span-2 sm:col-span-1' : 'col-span-3 sm:col-span-1'
+              } ${
                 active
                   ? 'bg-white dark:bg-[#18212C] text-slate-900 dark:text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
-              {tab.label}
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden truncate sm:inline">{tab.label}</span>
+              <span className="truncate sm:hidden">{tab.short}</span>
             </button>
           );
         })}
@@ -452,6 +457,11 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
               })}
             </div>
           </section>
+
+          {/* v4: Rank & badges */}
+          <React.Suspense fallback={null}>
+            <RankCard data={data} />
+          </React.Suspense>
 
           {/* Never Miss Twice Alert */}
           {missedYesterday.length > 0 && (

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Minus, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { Check, Minus, Play, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { RunRoutineModal } from '../components/v4/RunRoutineModal';
 import { CoreData, Goal, GoalCategory, Routine, Task, TaskPriority } from '../types/core';
 import { addDays, formatShortDate, toDateKey } from '../utils/date';
 
@@ -125,8 +126,13 @@ export const TasksView: React.FC<TasksViewProps> = ({
           subtitle: 'Reusable morning and evening checklists that reset automatically.',
         };
 
+  const [running, setRunning] = useState<Routine | null>(null);
+
   return (
     <div className="space-y-7">
+      {running && (
+        <RunRoutineModal routine={running} settings={data.settings} voice={data.settings.autoSpeak !== false} onToggleStep={onToggleRoutineStep} onClose={() => setRunning(null)} />
+      )}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-mono text-teal-600 dark:text-teal-400">{pageMeta.eyebrow}</p>
@@ -565,14 +571,27 @@ export const TasksView: React.FC<TasksViewProps> = ({
                           {rtn.title}
                         </h3>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onResetRoutine(rtn.id)}
-                        className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white"
-                        aria-label="Reset routine"
-                      >
-                        <RotateCcw className="w-4 h-4" />
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {rtn.steps.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setRunning(rtn)}
+                            aria-label={`Run ${rtn.title} step by step`}
+                            title="Run mode — one step at a time with the coach voice"
+                            className="p-2 rounded-lg text-teal-600 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-500/10"
+                          >
+                            <Play className="w-4 h-4" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onResetRoutine(rtn.id)}
+                          className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                          aria-label="Reset routine"
+                        >
+                          <RotateCcw className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
                     <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                       <div

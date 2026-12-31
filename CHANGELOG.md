@@ -1,5 +1,41 @@
 # Changelog
 
+## v4.0.0 — rank, run mode, and a coach that warns before the slip
+
+### Progress you can see
+- **Rank & badges**: XP is recomputed from your own history every time (habits, perfect days, sets, focus, water, journal, audits, quit clocks, goals, proof photos — never bought, survives backup/restore). Levels start at 100 XP and grow steeper; ten rank titles from Drifter to Unbreakable. **22 badges** (streaks, Iron Week, Hundred Sets, Deep Worker, Hydration Hero, Bookworm, Clean Seven, Urge Breaker, Goal Machine, 90 Days In…). A new unlock is announced once and logged; the rank line joins every AI prompt.
+- **Routine Run mode**: tap ▶ on a routine for a full-screen, one-step-at-a-time run — countdown per step (its own duration or the routine's average), pause, skip, done, and the coach voice calling each step and "time". The timer only runs while the overlay is open.
+- **Insight cards (zero tokens)**: consistency trend month over month, best / worst weekday, sleep payoff, training → focus, water leak, gratitude → mood and the longest live streak — each only when the sample is big enough (≥ 5 tracked days, 3+ per side).
+- **12-week habit heatmap**: GitHub-style strip of daily completion with perfect / tracked counts.
+
+### Quit
+- **Urge-risk forecast**: learns the hour and weekday your urges and slips cluster (≥ 3 logs). The Quit plan card shows the next risky window and a countdown.
+- **Urge shield**: while the app is open the coach warns 15 minutes before the window opens (banner + spoken line, once per window) with "Open Panic Reset".
+- **Shield reminder**: one tap arms an Alerts reminder 15 minutes before the window (weekday rule, works with the app closed).
+
+### Data
+- **Encrypted backups**: export a `.corelock` file (AES-GCM, PBKDF2-SHA-256 150 000 iterations, passphrase ≥ 6 characters, obvious phrases refused). Importing one opens a passphrase dialog — no recovery without the phrase, by design.
+- **Storage on this phone**: records, music, proof photos, backup snapshots, pre-written AI lines and device usage, with two-tap delete for the heavy items.
+- Loading a demo dataset now keeps your accent, onboarding and schema version.
+
+### Journal
+- **Prompt suggestions**: a rotated "need a prompt?" row for win / lesson / gratitude / free text — four pools of grounded questions, changing daily, no tokens.
+
+### Look & feel
+- **New phone dock**: five fixed slots — Home · Panic · (the open module) · Coach · All — instead of a scrolling rail; nothing is clipped on a 390 px screen.
+- **Accent themes**: Teal (default), Ocean, Violet, Emerald recolour every accent surface and the Android theme colour (Settings → Appearance & Goals).
+- Page-enter animation, **skeleton** page loader instead of a lone spinner, **typewriter** coach replies with a caret (skipped under reduced motion / Lite mode).
+- **Bigger tap targets on touch screens** (32 px minimum height; icon-only buttons also 32 px wide) without changing desktop layouts.
+- Discipline HQ tabs: a 3 + 2 grid on phones with every tab visible; Music scope chips wrap instead of running off-screen; Script sleep-timer chips stay in one row.
+- **Fixes**: the AI Coach page opened scrolled past its header (the chat scrolled the whole page); music scope tabs overflowed; the Scripts "Stop playback after" row wrapped with an orphan.
+
+### Android
+- **Launcher shortcuts**: long-press Core → Today · Panic reset · AI coach (Android 7.1+), reusing the Quick Settings tile plumbing.
+
+### Tests & tooling
+- `tests/v4.test.ts` (18 tests: rank maths and badges, run mode, insights, urge-risk windows, encrypted backups, prompts, accents) — **119 tests** total.
+- `scripts/flows-v4.mjs` (10 browser flows) and `scripts/audit-ui.mjs` (23 pages × phone/desktop × light/dark for overflow, clipped text, tap targets).
+
 ## v3.0.0 — the coach that decides, remembers and plans
 
 ### Day one & discipline
