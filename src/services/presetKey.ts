@@ -13,7 +13,7 @@
  * one is used only when no other key is configured. Rotate it in Google AI Studio and update the
  * repository secret — no code change needed.
  */
-export const PRESET_GEMINI_API_KEY: string = String((import.meta.env.VITE_PRESET_GEMINI_KEY as string | undefined) || '').trim();
+export const PRESET_GEMINI_API_KEY: string = String(((import.meta as { env?: Record<string, string> }).env?.VITE_PRESET_GEMINI_KEY as string | undefined) || '').trim();
 
 /** True when this build was compiled with a built-in key. */
 export const hasPresetKey = (): boolean => PRESET_GEMINI_API_KEY.length > 10;
