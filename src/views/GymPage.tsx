@@ -50,7 +50,9 @@ import { parseQuickLocalCommand, parseWorkoutVoiceCommand } from '../utils/quick
 import { Camera, History, Trash2, TrendingUp } from 'lucide-react';
 import { compressProofImage } from '../utils/discipline';
 import { aiRequest } from '../services/ai';
-import { on as busOn } from '../utils/appBus';
+import { emit, on as busOn } from '../utils/appBus';
+import { WorkoutPlanCard } from '../components/v3/WorkoutPlanCard';
+import type { WorkoutPlan } from '../types/core';
 import { playByRequest, playProcedural, playTrack, stopMusic, tracksForScope, useMusicPlayer, getMusicState } from '../utils/music';
 import { assetUrl } from '../utils/assetUrl';
 
@@ -68,6 +70,9 @@ interface GymPageProps {
   ) => string | void;
   onRecordWorkoutSetLog?: (entry: Omit<WorkoutLogEntry, 'id' | 'timestamp'>) => void;
   onDeleteWorkoutLog?: (id: string) => void;
+  /** v3: AI workout plan */
+  onSetWorkoutPlan?: (plan: WorkoutPlan | null) => void;
+  onToast?: (text: string, kind?: 'info' | 'success' | 'warn') => void;
 }
 
 const DISCIPLINES: Array<{
@@ -176,6 +181,8 @@ export const GymPage: React.FC<GymPageProps> = ({
   onAddProof,
   onRecordWorkoutSetLog,
   onDeleteWorkoutLog,
+  onSetWorkoutPlan,
+  onToast,
 }) => {
   const [discipline, setDiscipline] = useState<TrainingDiscipline>('Calisthenics');
   const [selected, setSelected] = useState<ExerciseSpec>(EXERCISES[0]);
@@ -928,6 +935,9 @@ export const GymPage: React.FC<GymPageProps> = ({
           </button>
         </div>
       </div>
+
+      {/* v3: AI 7-day workout plan */}
+      {onSetWorkoutPlan && onToast && <WorkoutPlanCard data={data} onSetPlan={onSetWorkoutPlan} onToast={onToast} onStart={(exerciseId, sets, reps) => emit('gymLaunch', { exerciseId, sets, reps })} />}
 
       {/* 6 DISCIPLINE TABS */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">

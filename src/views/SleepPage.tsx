@@ -15,7 +15,9 @@ import {
   Waves,
   Wind,
 } from 'lucide-react';
-import { CoreData, CustomAlarm, DailyMetrics, UserSettings } from '../types/core';
+import { CoreData, CustomAlarm, DailyMetrics, NavTab, UserSettings } from '../types/core';
+import { alarmGainFor, alarmHardUnlock } from '../utils/strictness';
+const SleepDebtCard = React.lazy(() => import('../components/v3/SleepDebtCard').then((m) => ({ default: m.SleepDebtCard })));
 import {
   AmbientSoundId,
   setAmbientVolume,
@@ -46,6 +48,8 @@ interface SleepPageProps {
   onAddAlarm?: (alarm: Omit<CustomAlarm, 'id'>) => void;
   onUpdateAlarm?: (id: string, patch: Partial<CustomAlarm>) => void;
   onDeleteAlarm?: (id: string) => void;
+  /** v3: open the Timers page (nap presets). */
+  onNavigate?: (tab: NavTab) => void;
 }
 
 const SOUNDS: Array<{ id: AmbientSoundId; label: string; desc: string; icon: typeof CloudRain }> = [
@@ -64,6 +68,7 @@ export const SleepPage: React.FC<SleepPageProps> = ({
   onAddAlarm,
   onUpdateAlarm,
   onDeleteAlarm,
+  onNavigate,
 }) => {
   const [now, setNow] = useState(() => new Date());
   const [sound, setSound] = useState<AmbientSoundId>('none');
@@ -86,7 +91,8 @@ export const SleepPage: React.FC<SleepPageProps> = ({
   const minsToBed = minutesUntilHHMM(now, data.settings.bedTime);
   const minsToWake = minutesUntilHHMM(now, data.settings.wakeTime);
   const optimalBeds = getOptimalBedtimes(data.settings.wakeTime);
-  const boostGain = data.settings.alarmBoostGain ?? 2.4;
+  // v3: the strictness level scales the wake-alarm gain (clamped by the audio engine).
+  const boostGain = alarmGainFor(data.settings, data.settings.alarmBoostGain ?? 2.4);
   const alarms = data.customAlarms || [];
 
   const sleep10Avg = useMemo(() => {
@@ -202,7 +208,7 @@ export const SleepPage: React.FC<SleepPageProps> = ({
       soundId: data.settings.alarmSoundId,
       soundName: data.settings.alarmSoundName,
       boostGain,
-      hardUnlock: newAlarmHard,
+      hardUnlock: alarmHardUnlock(data.settings, { hardUnlock: newAlarmHard }),
     });
     setNewAlarmLabel('');
   };
@@ -513,6 +519,11 @@ export const SleepPage: React.FC<SleepPageProps> = ({
       </div>
 
       {/* Discipline Night Guard & Sleep Logger */}
+      {/* v3: sleep debt + cycle-safe naps */}
+      <React.Suspense fallback={null}>
+        <SleepDebtCard data={data} onNavigate={(tab) => onNavigate?.(tab)} />
+      </React.Suspense>
+
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 space-y-4">
           <h2 className="text-lg font-semibold text-slate-900 dark:text-white">

@@ -16,6 +16,7 @@ interface CoreDeviceModule {
     requestExactAlarms(): Promise<void>;
     openNotificationSettings(): Promise<void>;
     openAppSettings(): Promise<void>;
+    getLaunchAction(): Promise<{ action: string | null }>;
   };
 }
 
@@ -100,4 +101,13 @@ export function openAppSettings(): Promise<void> {
   return call(async (m) => {
     await m.CoreDevice.openAppSettings();
   }, undefined);
+}
+
+/** v3: 'checkin' | 'panic' when a Quick Settings tile launched the app (null on web / after the first read). */
+export function takeLaunchAction(): Promise<string | null> {
+  return call(async (m) => {
+    const r = await m.CoreDevice.getLaunchAction();
+    const action = r && typeof r.action === 'string' ? r.action : null;
+    return action === 'checkin' || action === 'panic' ? action : null;
+  }, null);
 }

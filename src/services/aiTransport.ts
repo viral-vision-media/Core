@@ -11,8 +11,9 @@ function loadGenai(): Promise<GenAIModule> {
   if (!genaiPromise) genaiPromise = import('@google/genai');
   return genaiPromise;
 }
-import type { AiCapability, AiProfile } from '../types/core';
+import type { AiCapability, AiProfile, Strictness } from '../types/core';
 import { buildAgentSystemPrompt } from './agentPrompt';
+import { toneInstruction } from '../utils/strictness';
 import { parseActions, stripActions } from './agentTools';
 import { AI_MODELS, isAllowedVoice } from './aiModels';
 import type { TokenCount } from './aiProfiles';
@@ -367,9 +368,27 @@ async function chatAny(
   if (profile.provider === 'gemini') {
     // Gemini's default timeout is applied inside geminiChat; keep the public timeout for parity.
     void timeoutMs;
+    if (image) return geminiChat(profile, { ...chat, input: geminiImageParts(chat.input, image) as never });
     return geminiChat(profile, chat);
   }
   return openAiChat(profile, chat, image);
+}
+
+/**
+ * Gemini Interactions API input parts for a vision call: the photo first, then the prompt text.
+ * (v2 dropped the image on this path — meal and proof photos never reached a Gemini model.)
+ */
+function geminiImageParts(input: ChatInput['input'], image: ImagePart): Array<Record<string, unknown>> {
+  const text =
+    typeof input === 'string'
+      ? input
+      : Array.isArray(input)
+        ? input.map((p) => String((p as { text?: string })?.text || '')).join('\n')
+        : String(input);
+  return [
+    { type: 'image', data: image.data, mime_type: image.mimeType },
+    { type: 'text', text },
+  ];
 }
 
 async function generateText(
@@ -410,8 +429,28 @@ async function generateJson<T extends Json>(
 
 const DEFAULT_COACH_STYLE = 'Deep, calm, authoritative, grounded male Stoic mentor voice';
 
+/** Prompt line that makes the coach's voice follow the user's strictness level. */
+function toneLine(level: unknown): string {
+  return toneInstruction(['relaxed', 'normal', 'hard', 'extreme'].includes(String(level)) ? (String(level) as Strictness) : 'normal');
+}
+
+function memoryLine(memory: unknown): string {
+  const text = String(memory || '').trim().slice(0, 1200);
+  return text ? `What you know about the user (true — personalise with it, never invent facts about them):\n${text}` : '';
+}
+
+type InitiativeAction = 'speak' | 'ask' | 'remind' | 'none';
+const INITIATIVE_ACTIONS: InitiativeAction[] = ['speak', 'ask', 'remind', 'none'];
+const PLAN_CATEGORIES = ['Water', 'Breathing', 'Gym', 'Focus', 'Sleep', 'Stoic', 'Meal', 'Care', 'Room', 'Wake', 'Posture', 'Activity', 'Medicine', 'General'];
+const PLAN_GOALS = ['strength', 'fatloss', 'flexibility', 'endurance'];
+const PLAN_LEVELS = ['beginner', 'intermediate', 'advanced'];
+
 function textOf(v: unknown, max = 800): string {
   return String(v ?? '').trim().slice(0, max);
+}
+
+function listOf(v: unknown, max = 6, each = 200): string[] {
+  return Array.isArray(v) ? v.map((s) => textOf(s, each)).filter(Boolean).slice(0, max) : [];
 }
 
 function num(v: unknown, fallback = 0): number {
@@ -430,9 +469,10 @@ interface HistoryMessage {
 
 interface ConvSettings { name?: string; talkativeCoach?: boolean; placeMode?: string }
 
-function buildAgentConversation(body: Json, smart: boolean, settings: Partial<ConvSettings>): { system: string; input: string } {
+export function buildAgentConversation(body: Json, smart: boolean, settings: Partial<ConvSettings>): { system: string; input: string } {
   const message = String(body.message || '').trim();
-  if (!message) throw new AiError('Message is required.', 'server', 400);
+  const hasPhoto = Boolean(String(body.imageBase64 || '').trim());
+  if (!message && !hasPhoto) throw new AiError('Message is required.', 'server', 400);
   const talkative = body.talkative !== false;
   const historyLimit = smart ? 6 : 10;
   const charLimit = smart ? 400 : 900;
@@ -445,12 +485,15 @@ function buildAgentConversation(body: Json, smart: boolean, settings: Partial<Co
     weatherLine: String(body.weather || ''),
     place: body.place !== undefined ? String(body.place) : settings.placeMode,
     snapshot: String(body.contextSummary || ''),
+    tone: toneLine(body.strictness),
+    memory: memoryLine(body.memory),
   });
   const transcript = history
     .filter((h) => h && h.text)
     .map((h) => `${h.role === 'user' ? 'User' : 'Coach'}: ${h.text.slice(0, charLimit)}`)
     .join('\n');
-  const input = transcript ? `Conversation so far:\n${transcript}\n\nUser: ${message}` : message;
+  const spoken = message || '(the user sent a photo with no caption)';
+  const input = transcript ? `Conversation so far:\n${transcript}\n\nUser: ${spoken}` : spoken;
   return { system, input };
 }
 
@@ -460,7 +503,21 @@ export async function handleDirect(path: string, body: Json, profile: AiProfile,
       const { system, input } = buildAgentConversation(body, smart, settings);
       const talkative = body.talkative !== false;
       const maxTokens = smart ? (talkative ? 450 : 280) : talkative ? 700 : 420;
-      const out = await chatAny(profile, { system, input, maxTokens }, undefined, 60000);
+      // v3: a photo (meal, proof, anything) goes to a vision-capable profile as a multimodal turn.
+      const photoData = String(body.imageBase64 || '').trim();
+      const photo = photoData ? { data: photoData, mimeType: String(body.mimeType || 'image/jpeg').split(';')[0] } : undefined;
+      const out = await chatAny(
+        profile,
+        photo
+          ? {
+              system: `${system}\n\nThe user attached a photo. Look at it carefully, say in one sentence what you see, then answer their message about it.`,
+              input: [{ type: 'text', text: input }],
+              maxTokens: Math.max(maxTokens, 520),
+            }
+          : { system, input, maxTokens },
+        photo,
+        60000
+      );
       const actions = parseActions(out.text);
       const reply = stripActions(out.text) || (actions.length ? 'Done — updated right inside Core.' : "Locked in and ready. Tell me what you want to conquer next.");
       return { reply, actions, provider: profile.label, tokens: out.tokens };
@@ -808,7 +865,102 @@ export async function handleDirect(path: string, body: Json, profile: AiProfile,
       });
       return { lines, provider: profile.label };
     }
+    // ---- v3 ----
+    case '/api/coach/initiative': {
+      const name = String(body.name || 'friend').trim();
+      const prompt = [
+        `You are the always-on discipline coach inside the Core app. It is check-in time for ${name} (the app checks in every ${Math.round(Number(body.intervalMinutes) || 60)} minutes while it is open).`,
+        `Local time: ${String(body.timeText || '')}.`,
+        `Live snapshot:\n${String(body.snapshot || '').slice(0, 1600)}`,
+        memoryLine(body.memory),
+        toneLine(body.tone),
+        `Coach decides next. Rules: "speak" = one short out-loud nudge when something is clearly off track; "ask" = open the "what are you doing right now?" card when the activity is unknown or vague; "remind" = create ONE concrete reminder only when something specific and time-sensitive is still unscheduled (max 1 a day, never a duplicate of what exists); "none" = stay quiet when the day is on track or the user is focused. Prefer none or speak over ask unless you truly do not know what they are doing.`,
+        'Return strict JSON only: {"action": "speak"|"ask"|"remind"|"none", "text": string (the spoken line for speak, max 35 words, plain text, empty otherwise), "question": string (optional short check-in question for ask), "reminder": {"title": string, "time": "HH:MM 24h", "category": string}}.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      const parsed = await generateJson<Json>(profile, prompt, 'You are Core Coach deciding your next move. Return only valid JSON.', 260);
+      if (!parsed) throw new AiError('The coach had nothing to say.', 'parse', 502);
+      const action = initiativeAction(parsed.action);
+      const rawReminder = (parsed.reminder && typeof parsed.reminder === 'object' ? parsed.reminder : null) as Json | null;
+      const time = rawReminder ? toHhmmText(rawReminder.time) : '';
+      const category = rawReminder ? String(rawReminder.category || '') : '';
+      const reminder = rawReminder && time && PLAN_CATEGORIES.includes(category) ? { title: textOf(rawReminder.title, 80) || 'Coach reminder', time, category } : null;
+      return {
+        action,
+        text: action === 'speak' ? textOf(parsed.text, 240) || 'Eyes up. Back to the plan.' : '',
+        question: action === 'ask' ? textOf(parsed.question, 120) : '',
+        reminder,
+        provider: profile.label,
+      };
+    }
+    case '/api/coach/weekly-review': {
+      const name = String(body.name || 'friend').trim();
+      const prompt = [
+        `Write the weekly review for ${name} as Core Coach, a grounded male mentor.`,
+        toneLine(body.tone),
+        memoryLine(body.memory),
+        `Week in numbers:\n${String(body.assessment || '').slice(0, 2400)}`,
+        String(body.context || '').trim() ? `Extra context:\n${String(body.context).slice(0, 900)}` : '',
+        'Return strict JSON only: {"title": string (max 8 words), "summary": string (3-5 honest sentences spoken to the user in second person, plain text, no flattery), "wins": string[] (2-4 short lines), "misses": string[] (2-4 short lines, blame-free), "plan": string[] (3-5 concrete actions for next week, one line each), "score": number 0-100}.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      const parsed = await generateJson<Json>(profile, prompt, 'You are Core Coach writing a weekly review. Return only valid JSON.', 800);
+      if (!parsed || !textOf(parsed.summary)) throw new AiError('The weekly review came back empty.', 'parse', 502);
+      return {
+        title: textOf(parsed.title, 80) || 'Weekly review',
+        summary: textOf(parsed.summary, 900),
+        wins: listOf(parsed.wins, 5, 200),
+        misses: listOf(parsed.misses, 5, 200),
+        plan: listOf(parsed.plan, 6, 220),
+        score: Math.max(0, Math.min(100, Math.round(Number(parsed.score) || 0))),
+        provider: profile.label,
+      };
+    }
+    case '/api/workout/plan': {
+      const goal = PLAN_GOALS.includes(String(body.goal)) ? String(body.goal) : 'strength';
+      const level = PLAN_LEVELS.includes(String(body.level)) ? String(body.level) : 'beginner';
+      const prompt = [
+        `Design a 7-day workout plan for ${String(body.name || 'the user')}. Goal: ${goal}. Level: ${level}.`,
+        `Minutes available per session: ${Math.round(Number(body.minutes) || 30)}. Rest days wanted: ${Math.round(Number(body.restDays) || 2)}.`,
+        `Constraints / notes: ${String(body.notes || 'none').slice(0, 400)}`,
+        `Exercises the app can run (use these ids exactly):\n${String(body.catalog || '').slice(0, 1800)}`,
+        'Return strict JSON only: {"days": {"1": {"title": string, "exerciseIds": string[], "sets": number, "reps": number}}, "notes": string}. Keys are "0" to "6" (0 = Sunday); leave rest days out. 3 to 5 training days, balanced across Upper / Lower / Core / Cardio, realistic for the level. notes = two sentences of guidance.',
+      ].join('\n');
+      const parsed = await generateJson<Json>(profile, prompt, 'You are Core Coach, a careful strength coach. Return only valid JSON.', 800);
+      const days = parsed && parsed.days && typeof parsed.days === 'object' ? (parsed.days as Json) : {};
+      if (!Object.keys(days).length) throw new AiError('No usable plan came back.', 'parse', 502);
+      return { days, notes: textOf(parsed?.notes, 400), provider: profile.label };
+    }
+    case '/api/goal/breakdown': {
+      const prompt = [
+        `Break this goal into concrete doable tasks for ${String(body.name || 'the user')}.`,
+        `Goal: "${String(body.goalTitle || '').slice(0, 160)}" — ${Number(body.current) || 0}/${Number(body.target) || '?'} ${String(body.unit || '')}, deadline ${String(body.deadline || 'none')}.`,
+        `Notes: ${String(body.notes || 'none').slice(0, 400)}`,
+        'Return strict JSON only: {"tasks": string[]} — 4 to 8 short imperative tasks, each starting with a verb, max 12 words, ordered first to last.',
+      ].join('\n');
+      const parsed = await generateJson<Json>(profile, prompt, 'You are Core Coach planning next steps. Return only valid JSON.', 400);
+      const tasks = listOf(parsed?.tasks, 8, 140);
+      if (!tasks.length) throw new AiError('No tasks came back for that goal.', 'parse', 502);
+      return { tasks, provider: profile.label };
+    }
     default:
       throw new AiError(`Unknown AI request: ${path}`, 'server', 404);
   }
+}
+
+function initiativeAction(raw: unknown): InitiativeAction {
+  const action = String(raw || '').toLowerCase();
+  return (INITIATIVE_ACTIONS as string[]).includes(action) ? (action as InitiativeAction) : 'none';
+}
+
+/** "9:5", "09:30", "21:00" → "HH:MM" or ''. */
+export function toHhmmText(raw: unknown): string {
+  const m = /^(\d{1,2}):(\d{1,2})$/.exec(String(raw ?? '').trim());
+  if (!m) return '';
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return '';
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
 }

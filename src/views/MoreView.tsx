@@ -39,6 +39,10 @@ import { CommitNumberInput } from '../components/CommitNumberInput';
 import { AiProvidersPanel } from '../components/AiProvidersPanel';
 import { SettingSelect, SettingToggle } from '../components/SettingControls';
 import { PermissionsCenter } from '../components/PermissionsCenter';
+import type { AgentMemoryCategory, AgentMemoryEntry } from '../types/core';
+const StrictnessCard = React.lazy(() => import('../components/v3/StrictnessCard').then((m) => ({ default: m.StrictnessCard })));
+const AgentMemoryPanel = React.lazy(() => import('../components/v3/AgentMemoryPanel').then((m) => ({ default: m.AgentMemoryPanel })));
+const BackupsCard = React.lazy(() => import('../components/v3/BackupsCard').then((m) => ({ default: m.BackupsCard })));
 
 interface MoreViewProps {
   data: CoreData;
@@ -59,6 +63,12 @@ interface MoreViewProps {
   onResetEmpty: () => void;
   onRestoreSample: () => void;
   forcedSection?: 'focus' | 'journal' | 'settings';
+  /** v3 (settings) */
+  onRemember?: (fact: string, category: AgentMemoryCategory, source: AgentMemoryEntry['source']) => string | null;
+  onForget?: (id: string) => void;
+  onRestoreSnapshot?: (raw: unknown) => void;
+  onToast?: (text: string, kind?: 'info' | 'success' | 'warn') => void;
+  onRunWizard?: () => void;
 }
 
 export const MoreView: React.FC<MoreViewProps> = ({
@@ -80,6 +90,11 @@ export const MoreView: React.FC<MoreViewProps> = ({
   onResetEmpty,
   onRestoreSample,
   forcedSection,
+  onRemember,
+  onForget,
+  onRestoreSnapshot,
+  onToast,
+  onRunWizard,
 }) => {
   const [localSection, setLocalSection] = useState<'focus' | 'journal' | 'settings'>('focus');
   const section = forcedSection || localSection;
@@ -999,6 +1014,30 @@ export const MoreView: React.FC<MoreViewProps> = ({
           </section>
 
           <PermissionsCenter />
+
+          {/* v3: strictness, coach memory, backups & export */}
+          <React.Suspense fallback={null}>
+            <StrictnessCard settings={data.settings} onUpdate={onUpdateSettings} onToast={onToast || (() => {})} />
+          </React.Suspense>
+          {onRemember && onForget && (
+            <React.Suspense fallback={null}>
+              <AgentMemoryPanel data={data} onRemember={onRemember} onForget={onForget} />
+            </React.Suspense>
+          )}
+          {onRestoreSnapshot && (
+            <React.Suspense fallback={null}>
+              <BackupsCard data={data} onRestore={onRestoreSnapshot} onToast={onToast || (() => {})} />
+            </React.Suspense>
+          )}
+          {onRunWizard && (
+            <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-white">First-day setup</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Re-run the two-minute wizard (name, sleep, goals, starter pack, strictness, AI key). Nothing you already have is replaced.</p>
+              </div>
+              <button type="button" onClick={onRunWizard} className="h-10 px-4 rounded-xl bg-teal-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 active:scale-95 transition">Start the wizard</button>
+            </section>
+          )}
 
           {/* Performance & Friction Settings */}
           <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">

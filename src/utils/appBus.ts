@@ -14,6 +14,34 @@ export interface AppEvents {
   toast: { text: string; kind?: 'info' | 'success' | 'warn' };
   /** Music started by the agent — Gym/Breathing pages show a mini bar. */
   musicChanged: Record<string, never>;
+  /** v3: open the AI day planner (review + apply). */
+  openPlanner: Record<string, never>;
+  /** v3: AI splits a goal into tasks. */
+  planGoal: { goalId: string };
+  /** v3: generate a 7-day AI workout plan (Gym page listens). */
+  planWorkout: { goal: string; level: string };
+  /** v3: start a 20 / 90 minute nap (Timers page listens). */
+  napLaunch: { minutes: number };
+  /** v3: run the weekly AI review. */
+  openReview: Record<string, never>;
+  /** v3: weekly review card runs the AI now (buffered until the card is mounted). */
+  runReview: Record<string, never>;
+  /** v3: draw + share the progress card (buffered until the button is mounted). */
+  shareCard: Record<string, never>;
+}
+
+/** Events fired right before a lazy page mounts are buffered until a listener drains them. */
+const pending = new Map<keyof AppEvents, AppEvents[keyof AppEvents]>();
+
+export function emitWhenReady<K extends keyof AppEvents>(event: K, payload: AppEvents[K]): void {
+  pending.set(event, payload);
+  emit(event, payload);
+}
+
+export function takePending<K extends keyof AppEvents>(event: K): AppEvents[K] | undefined {
+  const value = pending.get(event) as AppEvents[K] | undefined;
+  pending.delete(event);
+  return value;
 }
 
 type Handler<K extends keyof AppEvents> = (payload: AppEvents[K]) => void;

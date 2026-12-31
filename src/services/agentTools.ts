@@ -115,6 +115,22 @@ const PARAM_HINTS: Record<string, string> = {
   weekdays: 'number[] (' + NUM_WEEKDAYS + '), omit = every day',
   enabled: 'boolean',
   bedtime: 'HH:MM 24h',
+  // v3
+  fact: 'string — one clear sentence about the user',
+  factMatch: 'string (keywords of the fact to forget)',
+  rule: 'string the promise, e.g. "No sugar after 8pm"',
+  penalty: 'string the consequence if broken',
+  match: 'string (keywords of an existing title/rule/item)',
+  result: 'kept|broke',
+  requirementType: 'streak|cleanDays|score|checkins',
+  requirementValue: 'number needed to unlock',
+  subject: 'string — the habit / quit clock it refers to (optional)',
+  start: 'HH:MM 24h',
+  end: 'HH:MM 24h',
+  targetHours: 'number hours of fast',
+  level: 'relaxed|normal|hard|extreme',
+  planGoal: 'strength|fatloss|flexibility|endurance',
+  planLevel: 'beginner|intermediate|advanced',
 };
 
 function tool(
@@ -207,6 +223,24 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   tool('set_app_limit', 'Set a daily minutes limit for another app (Phone Reality warnings).', { appName: S, minutesPerDay: N }, ['appName', 'minutesPerDay']),
   tool('set_quit_plan', 'Upgrade a quit habit: urge-protocol steps, daily limit for digital habits, daily commitment, relapse recovery plan.', { habitMatch: S, protocol: A, dailyLimitMinutes: N, commitment: S, recoveryPlan: S }, ['habitMatch']),
   tool('set_nudge_cadence', "Change how often the background coach nudges (0 off, 60, 120 or 180 minutes).", { nudgeMinutes: N }, ['nudgeMinutes']),
+  // ---- v3 ----
+  enumTool('remember_fact', 'Remember a durable personal fact about the user (a goal, struggle, health note, preference or routine) so future replies can use it. Only when it truly matters.', { fact: S, category: S }, { category: ['goal', 'struggle', 'preference', 'health', 'routine', 'other'] }, ['fact']),
+  tool('forget_fact', 'Delete a remembered fact by matching its words.', { factMatch: S }, ['factMatch']),
+  tool('add_stake', 'Create a commitment stake: if the user breaks the rule, the stated penalty follows (tracked daily).', { rule: S, penalty: S, category: S }, ['rule', 'penalty']),
+  tool('remove_stake', 'Delete a commitment stake by matching its rule.', { match: S }, ['match']),
+  tool('log_stake', 'Mark a commitment stake as kept or broken today.', { match: S, result: S }, ['match', 'result']),
+  tool('add_reward', 'Create a reward the user unlocks at a milestone (habit streak, clean days, today\'s score or check-in days).', { title: S, requirementType: S, requirementValue: N, subject: S }, ['title', 'requirementType', 'requirementValue']),
+  tool('claim_reward', 'Mark a reward as claimed by matching its title.', { titleMatch: S }, ['titleMatch']),
+  tool('log_fast', 'Log today\'s completed fast length in hours.', { hours: N }, ['hours']),
+  tool('set_fasting', 'Set the eating window (24h HH:MM, may cross midnight) and the target fast hours.', { start: S, end: S, targetHours: N }, ['start', 'end']),
+  tool('set_strictness', 'Set how hard the app pushes: friction, snooze, check-in cadence, coach tone.', { level: S }, ['level']),
+  tool('plan_day', 'Open the AI day planner: the coach proposes today\'s schedule for the user to review and apply.', {}),
+  tool('break_down_goal', 'Ask the AI to split a goal into concrete tasks (opens on the Goals page).', { goalMatch: S }),
+  tool('build_workout_plan', 'Create a 7-day AI workout plan (shown on the Training page).', { planGoal: S, planLevel: S }, ['planGoal', 'planLevel']),
+  tool('start_nap', 'Start a cycle-safe nap timer: 20 (power nap) or 90 (full cycle) minutes.', { minutes: N }, ['minutes']),
+  tool('add_shopping', 'Add an item to the shopping list.', { item: S }, ['item']),
+  tool('remove_shopping', 'Remove an item from the shopping list.', { match: S }, ['match']),
+  tool('weekly_review', 'Run the AI weekly review of the last 7 days.', {}),
 ];
 
 export type AgentToolName =
@@ -219,7 +253,11 @@ export type AgentToolName =
   | 'add_medicine' | 'log_medicine' | 'update_medicine' | 'remove_medicine' | 'log_activity' | 'ask_check_in'
   | 'play_music' | 'stop_music' | 'save_script' | 'speak_text' | 'play_script' | 'start_workout'
   | 'start_breathing' | 'start_focus' | 'add_measurement' | 'set_place' | 'log_app_usage' | 'set_app_limit'
-  | 'set_quit_plan' | 'set_nudge_cadence';
+  | 'set_quit_plan' | 'set_nudge_cadence'
+  // v3
+  | 'remember_fact' | 'forget_fact' | 'add_stake' | 'remove_stake' | 'log_stake' | 'add_reward' | 'claim_reward'
+  | 'log_fast' | 'set_fasting' | 'set_strictness' | 'plan_day' | 'break_down_goal' | 'build_workout_plan'
+  | 'start_nap' | 'add_shopping' | 'remove_shopping' | 'weekly_review';
 
 /** Every tool name the model is allowed to call — used to validate model output. */
 export const AGENT_TOOL_NAMES = new Set<string>(AGENT_TOOLS.map((t) => t.name));
@@ -260,7 +298,7 @@ function coerceArgs(raw: unknown): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     if (v === null || v === undefined) continue;
-    if (typeof v === 'string' && /^\d+(\.\d+)?$/.test(v) && ['amountMl', 'minutes', 'hours', 'pages', 'delta', 'amount', 'steps', 'value', 'stock', 'reps', 'sets', 'cycles', 'weightKg', 'waistCm', 'chestCm', 'armsCm', 'minutesPerDay', 'nudgeMinutes', 'foodOffsetMinutes', 'dailyLimitMinutes'].includes(k)) {
+    if (typeof v === 'string' && /^\d+(\.\d+)?$/.test(v) && ['amountMl', 'minutes', 'hours', 'pages', 'delta', 'amount', 'steps', 'value', 'stock', 'reps', 'sets', 'cycles', 'weightKg', 'waistCm', 'chestCm', 'armsCm', 'minutesPerDay', 'nudgeMinutes', 'foodOffsetMinutes', 'dailyLimitMinutes', 'requirementValue', 'targetHours'].includes(k)) {
       out[k] = Number(v);
     } else {
       out[k] = v;

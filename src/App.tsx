@@ -20,6 +20,7 @@ import {
   Pill,
   Repeat,
   ScrollText,
+  Search,
   Settings,
   Shield,
   Sun,
@@ -40,7 +41,6 @@ import { useWeather } from './hooks/useWeather';
 import { useCoreStore } from './store/useCoreStore';
 import { aiRequest, aiRequestBackground, isNativeApp } from './services/ai';
 import type { AgentAction } from './services/agentTools';
-import { on as busOn } from './utils/appBus';
 import {
   ensureNotificationPermission,
   hashId,
@@ -57,6 +57,7 @@ import {
   queryOtherAppUsageToday,
   requestExactAlarms,
   requestIgnoreBatteryOptimization,
+  takeLaunchAction,
 } from './services/nativeDevice';
 import { createSchedulerState, runSchedulerTick } from './utils/scheduler';
 import { formatFocusClock, useFocusTimer } from './utils/focusTimer';
@@ -75,19 +76,38 @@ import {
 import { installMusicVisibilityGuard } from './utils/music';
 import {
   addDays,
+  createId,
   emptyDailyMetrics,
   formatTime12h,
   isHabitComplete,
   isWithinSleepWindow,
+  parseHHMMToMinutes,
   toDateKey,
 } from './utils/date';
+import type { DayPlanItem, ReminderCategory } from './types/core';
 import { getAlarmAudio } from './utils/mediaDb';
 import { buildVoiceBriefingText } from './utils/discipline';
 import { cachedLine, buildInput, localLineFor, preGenerateLines } from './utils/aiBackground';
 import { evaluateMoment, shouldAskCheckIn } from './utils/coachEngine';
-import { dosesToday, dueWindow, doseReminderText } from './utils/medicines';
+import { dosesToday, dueWindow, doseReminderText, stockDaysLeft } from './utils/medicines';
+import { focusActions } from './utils/focusTimer';
 import { cleanDays, dueMilestones } from './utils/quitEngine';
 import { TodayView } from './views/TodayView';
+import { AppLockGate } from './components/v3/AppLockGate';
+import type { AuditRequest } from './components/v3/SurpriseAuditModal';
+import type { PlannerItem } from './components/v3/DayPlannerModal';
+import { addAiProfile } from './services/aiProfiles';
+import { auditSlots, auditTopic, dueAuditIndex } from './utils/audits';
+import { hasPin } from './utils/appLock';
+import { haptic, liteSuggestion } from './utils/haptics';
+import { saveSnapshot } from './utils/snapshots';
+import { buildContextSnapshot } from './utils/aiSnapshot';
+import { memoryToText } from './utils/agentMemory';
+import { isoWeekKey } from './utils/weekly';
+import { alarmGainFor, auditsPerDay, effectiveCheckinMinutes, effectiveFrictionSeconds, strictnessProfile, windDownMinutes } from './utils/strictness';
+import { proteinGoalFor } from './utils/smartTargets';
+import type { WeeklyReview } from './types/core';
+import { on as busOn, emitWhenReady } from './utils/appBus';
 
 // Heavy pages and overlays are split into their own chunks and loaded on first visit,
 // so the Home screen paints with a small initial download.
@@ -110,6 +130,11 @@ const ScriptsPage = lazy(() => import('./views/ScriptsPage').then((m) => ({ defa
 const SleepPage = lazy(() => import('./views/SleepPage').then((m) => ({ default: m.SleepPage })));
 const TasksView = lazy(() => import('./views/TasksView').then((m) => ({ default: m.TasksView })));
 const TimersPage = lazy(() => import('./views/TimersPage').then((m) => ({ default: m.TimersPage })));
+// v3 overlays
+const OnboardingWizard = lazy(() => import('./components/v3/OnboardingWizard').then((m) => ({ default: m.OnboardingWizard })));
+const DayPlannerModal = lazy(() => import('./components/v3/DayPlannerModal').then((m) => ({ default: m.DayPlannerModal })));
+const SurpriseAuditModal = lazy(() => import('./components/v3/SurpriseAuditModal').then((m) => ({ default: m.SurpriseAuditModal })));
+const CommandPalette = lazy(() => import('./components/v3/CommandPalette').then((m) => ({ default: m.CommandPalette })));
 const TrackersView = lazy(() => import('./views/TrackersView').then((m) => ({ default: m.TrackersView })));
 const WaterPage = lazy(() => import('./views/WaterPage').then((m) => ({ default: m.WaterPage })));
 
@@ -288,6 +313,8 @@ const LockModalHost: React.FC<{
   alert: ActiveLockAlert | null;
   speaking: boolean;
   frictionDelaySeconds?: number;
+  snoozeAllowed?: boolean;
+  snoozeMinutes?: number;
   onSpeakText: (text: string) => void;
   onComplete: () => void;
   onSnooze: (mins: number) => void;
@@ -326,6 +353,13 @@ export default function App() {
   const [activeAlertAt, setActiveAlertAt] = useState<Date>(new Date());
   const [lockAlert, setLockAlert] = useState<ActiveLockAlert | null>(null);
   const [speakingStoic, setSpeakingStoic] = useState(false);
+  // ---- v3 ----
+  const [locked, setLocked] = useState(() => Boolean(hasPin() && data.settings.pinLockEnabled));
+  const [wizardOpen, setWizardOpen] = useState(() => !data.settings.onboarded);
+  const [showPlanner, setShowPlanner] = useState(false);
+  const [audit, setAudit] = useState<AuditRequest | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [dimmed, setDimmed] = useState(false);
 
   const battery = useBattery();
   const weather = useWeather();
@@ -345,6 +379,19 @@ export default function App() {
   const tickCountRef = useRef(0);
   const phoneRealityWarnedRef = useRef<Record<string, number>>({});
   const linesTriggeredRef = useRef('');
+  // ---- v3 ----
+  const auditOpenRef = useRef(false);
+  const auditShownRef = useRef('');
+  const sunsetWindRef = useRef('');
+  const sunsetLockRef = useRef('');
+  const ruleNudgeRef = useRef({ date: '', count: 0, lastMs: 0 });
+  const reviewPromptRef = useRef('');
+  const hiddenAtRef = useRef(0);
+  const initiativeBusyRef = useRef(false);
+  const initiativeRemindersRef = useRef({ date: '', count: 0 });
+  const snapshotRef = useRef('');
+  const runInitiativeRef = useRef<() => Promise<void>>(async () => {});
+  const breakDownGoalRef = useRef<(goalId: string) => Promise<void>>(async () => {});
 
   useEffect(() => {
     const off = installMusicVisibilityGuard();
@@ -401,6 +448,8 @@ export default function App() {
     },
     [battery.level]
   );
+
+  const weatherText = weather.tempC !== null ? `${weather.tempC}°C ${weather.condition}` : '';
 
   // Speak naturally via configured lightweight local male TTS, Hybrid, or cloud TTS
   const speakText = useCallback(
@@ -532,7 +581,7 @@ export default function App() {
       const latest = dataRef.current;
       if (latest.settings.soundAlerts) {
         const songId = customAlarm?.soundId || latest.settings.alarmSoundId;
-        const boost = customAlarm?.boostGain ?? latest.settings.alarmBoostGain ?? 2.4;
+        const boost = alarmGainFor(latest.settings, customAlarm?.boostGain ?? latest.settings.alarmBoostGain ?? 2.4);
         const storedSong = songId ? await getAlarmAudio(songId).catch(() => null) : null;
         startAlarmSound(storedSong?.dataUrl, boost);
       }
@@ -654,9 +703,109 @@ export default function App() {
       const minutesSince = lastSample ? (Date.now() - new Date(lastSample).getTime()) / 60000 : undefined;
       const visibleMinutes = (Date.now() - visibleSinceRef.current) / 60000;
       const decision = shouldAskCheckIn(latest.settings, minutesSince, now, visibleMinutes);
-      if (decision.ask && lockAlertRef.current?.kind !== 'alarm' && Date.now() - lastCheckInRef.current > 20 * 60 * 1000) {
+      if (decision.ask && lockAlertRef.current?.kind !== 'alarm' && !auditOpenRef.current && !initiativeBusyRef.current && Date.now() - lastCheckInRef.current > 20 * 60 * 1000) {
         lastCheckInRef.current = Date.now();
-        setCheckInOpen({ prompt: undefined });
+        // v3: coach initiative — the agent decides between speaking, asking, reminding or staying quiet.
+        void runInitiativeRef.current();
+      }
+
+      // v3: surprise audits — deterministic slots per day; photo proof; capped by the strictness level.
+      const auditCount = auditsPerDay(latest.settings);
+      if (auditCount > 0 && !auditOpenRef.current && lockAlertRef.current?.kind !== 'alarm' && now.getHours() >= 9 && !isWithinSleepWindow(now, latest.settings.bedTime, latest.settings.wakeTime)) {
+        const due = dueAuditIndex(now, auditSlots(todayKey, auditCount), latest.audits?.[todayKey] || 0);
+        const stamp = `${todayKey}:${due}`;
+        if (due >= 0 && auditShownRef.current !== stamp) {
+          auditShownRef.current = stamp;
+          auditOpenRef.current = true;
+          const topic = auditTopic(todayKey, due);
+          if (latest.settings.soundAlerts) playReminderChime();
+          setAudit({ ...topic });
+          if (latest.settings.stoicAutoVoice) speakTextRef.current(`${latest.settings.name}. Surprise audit: ${topic.title}. ${topic.prompt}`);
+        }
+      }
+
+      // v3: Digital Sunset — wind-down nudge, then a dimmed screen and a night lock from 30 min before bed.
+      const inSleep = isWithinSleepWindow(now, latest.settings.bedTime, latest.settings.wakeTime);
+      if (latest.settings.digitalSunset !== false) {
+        const bedMin = parseHHMMToMinutes(latest.settings.bedTime, 22 * 60 + 30);
+        const nowMin = now.getHours() * 60 + now.getMinutes();
+        const untilBed = bedMin >= 12 * 60 ? bedMin - nowMin : bedMin + 1440 - nowMin;
+        setDimmed((prev) => (prev === untilBed <= 30 ? prev : untilBed <= 30));
+        if (untilBed > 30 && untilBed <= windDownMinutes(latest.settings) && sunsetWindRef.current !== todayKey) {
+          sunsetWindRef.current = todayKey;
+          showToast(`Digital Sunset: ${untilBed} minutes to bedtime`, 'info');
+          if (latest.settings.stoicAutoVoice) {
+            const line = cachedLine(latest, todayKey, 'brief:night') || buildVoiceBriefingText(latest, 'night');
+            void speakTextRef.current(line);
+          }
+        }
+        if (untilBed <= 30 && untilBed > 0 && sunsetLockRef.current !== todayKey && latest.settings.nightGuard) {
+          sunsetLockRef.current = todayKey;
+          const q = getRandomStoicQuote();
+          pushLockAlert({ kind: 'night', title: 'Digital Sunset — put the phone down', message: `${untilBed} minutes to your ${latest.settings.bedTime} bedtime. The screen stays dimmed until lights out.`, quote: `${q.text} — ${q.author}` });
+        }
+      } else {
+        setDimmed(false);
+      }
+      void inSleep;
+
+      // v3: personal nudge lines — when a coach rule fires, ask the AI for a tailored line (cached per rule per day).
+      const nudge = ruleNudgeRef.current;
+      if (nudge.date !== todayKey) {
+        nudge.date = todayKey;
+        nudge.count = 0;
+        nudge.lastMs = 0;
+      }
+      if (latest.settings.stoicAutoVoice && nudge.count < 6 && Date.now() - nudge.lastMs > 45 * 60 * 1000 && Date.now() - lastCoachLineRef.current > 45 * 60 * 1000 && lockAlertRef.current?.kind !== 'alarm' && !auditOpenRef.current && !initiativeBusyRef.current) {
+        const top = evaluateMoment(buildInput(latest, now, minutesSince || 0, 0, lastCoachLineRef.current)).find((r) => r.severity !== 'info');
+        if (top) {
+          nudge.lastMs = Date.now();
+          nudge.count += 1;
+          const key = `rule:${top.id}`;
+          const cached = cachedLine(latest, todayKey, key);
+          if (cached) {
+            void speakTextRef.current(cached);
+          } else if (latest.settings.aiPersonalNudges !== false) {
+            aiRequestBackground<{ text?: string }>('/api/voice/stoic', {
+              occasion: `nudge about "${top.title}" — the built-in line is: ${top.line}`,
+              timeText: formatTime12h(now),
+              name: latest.settings.name,
+              battery: battery.level,
+              summary: compactProgress(latest, todayKey),
+            }, 20000)
+              .then((json) => {
+                const text = json?.text?.trim();
+                if (text) {
+                  store.setAiLine(todayKey, key, text);
+                  return speakTextRef.current(text);
+                }
+                return speakTextRef.current(top.line);
+              })
+              .catch(() => speakTextRef.current(top.line));
+          } else {
+            void speakTextRef.current(top.line);
+          }
+        }
+      }
+
+      // v3: medicine refill — low stock becomes a shopping-list item (once per stock level).
+      for (const med of latest.medicines || []) {
+        if (med.enabled === false) continue;
+        const daysLeft = stockDaysLeft(med);
+        if (daysLeft === null || daysLeft > 5) continue;
+        if ((latest.refill?.notifiedAtStock || {})[med.id] === med.stock) continue;
+        store.setRefillNotified(med.id, med.stock as number);
+        store.addShoppingItem(`${med.name} — refill (${daysLeft} day${daysLeft === 1 ? '' : 's'} left)`);
+        showToast(`${med.name} is running low — added to your shopping list`, 'warn');
+      }
+
+      // v3: weekly review prompt — Sunday evening, once a week.
+      if (now.getDay() === 0 && now.getHours() >= 20) {
+        const week = isoWeekKey(now);
+        if (reviewPromptRef.current !== week) {
+          reviewPromptRef.current = week;
+          showToast('Weekly review is ready — Discipline HQ', 'info');
+        }
       }
 
       // v2: quit milestones (zero-token celebration) + best-streak bookkeeping.
@@ -693,7 +842,11 @@ export default function App() {
       }
     }, 60 * 1000);
     return () => window.clearInterval(id);
-  }, [pushLockAlert, showToast, store]);
+  }, [battery.level, pushLockAlert, showToast, store]);
+
+  useEffect(() => {
+    auditOpenRef.current = Boolean(audit);
+  }, [audit]);
 
   // ---- Scheduler: alarms, reminders, chimes, training slots, briefings, medicine doses ----
   // Runs every second (on an interval, not on render) and again whenever the app returns to
@@ -820,6 +973,190 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // ---- v3: coach initiative — at a check-in interval the agent decides what to do ----
+  const runInitiative = useCallback(async () => {
+    const latest = dataRef.current;
+    if (latest.settings.coachInitiative === false) {
+      setCheckInOpen({ prompt: undefined });
+      return;
+    }
+    initiativeBusyRef.current = true;
+    let plainCheckIn = true;
+    try {
+      const res = await aiRequestBackground<{ action?: string; text?: string; question?: string; reminder?: { title?: string; time?: string; category?: string } }>('/api/coach/initiative', {
+        name: latest.settings.name,
+        timeText: formatTime12h(new Date()),
+        tone: latest.settings.strictness || 'normal',
+        intervalMinutes: effectiveCheckinMinutes(latest.settings),
+        snapshot: buildContextSnapshot(latest, weatherText),
+        memory: memoryToText(latest.agentMemory, 10),
+      }, 20000);
+      if (res) {
+        const today = toDateKey();
+        const state = initiativeRemindersRef.current;
+        if (state.date !== today) {
+          state.date = today;
+          state.count = 0;
+        }
+        if (res.reminder?.title && res.reminder.time && state.count < 2 && !latest.reminders.some((r) => r.title.toLowerCase() === res.reminder!.title!.toLowerCase() && r.oneOffDate === today)) {
+          state.count += 1;
+          const category = String(res.reminder.category || 'General') as ReminderCategory;
+          store.addReminder({ title: res.reminder.title.slice(0, 80), category, time: String(res.reminder.time), intervalMinutes: 0, enabled: true, oneOffDate: today, aiNote: 'The coach scheduled this from your check-in.', createdByAi: true });
+          showToast(`Coach added a reminder: ${res.reminder.title} at ${res.reminder.time}`, 'info');
+        }
+        switch (res.action) {
+          case 'speak':
+            plainCheckIn = false;
+            if (res.text) void speakText(res.text);
+            break;
+          case 'ask':
+            plainCheckIn = false;
+            setCheckInOpen({ prompt: res.question || undefined });
+            break;
+          case 'remind':
+            plainCheckIn = false;
+            break;
+          default:
+            plainCheckIn = false;
+            break; // 'none' — stay quiet
+        }
+      }
+    } catch {
+      // Any failure falls back to the plain check-in below.
+    } finally {
+      initiativeBusyRef.current = false;
+    }
+    if (plainCheckIn) setCheckInOpen({ prompt: undefined });
+  }, [showToast, speakText, store, weatherText]);
+
+  useEffect(() => {
+    runInitiativeRef.current = runInitiative;
+  }, [runInitiative]);
+
+  // ---- v3: goal breakdown — the AI splits a goal into dated tasks ----
+  const breakDownGoal = useCallback(
+    async (goalId: string) => {
+      const latest = dataRef.current;
+      const goal = (latest.goals || []).find((g) => g.id === goalId);
+      if (!goal) return;
+      showToast('Breaking the goal into tasks…');
+      try {
+        const res = await aiRequest<{ tasks?: string[] }>('/api/goal/breakdown', {
+          name: latest.settings.name,
+          goalTitle: goal.title,
+          current: goal.current,
+          target: goal.target,
+          unit: goal.unit,
+          deadline: goal.targetDate,
+          notes: '',
+        }, 30000);
+        const tasks = (res.tasks || []).map((t) => String(t).trim()).filter(Boolean).slice(0, 8);
+        if (!tasks.length) throw new Error('No tasks came back for that goal.');
+        const today = new Date();
+        const hasDate = /^\d{4}-\d{2}-\d{2}/.test(goal.targetDate || '');
+        const totalDays = hasDate ? Math.max(1, Math.round((new Date(goal.targetDate).getTime() - today.getTime()) / 86400000)) : tasks.length * 2;
+        const step = Math.max(1, Math.min(7, Math.floor(totalDays / tasks.length)));
+        tasks.forEach((title, i) => {
+          const due = addDays(toDateKey(today), i * step);
+          store.addTask({ title: title.slice(0, 120), priority: i === 0 ? 'High' : 'Medium', category: 'Goal', dueDate: hasDate && due > goal.targetDate ? goal.targetDate : due });
+        });
+        navigate('tasks');
+        showToast(`${tasks.length} tasks added from "${goal.title}"`, 'success');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not break down the goal.', 'warn');
+      }
+    },
+    [navigate, showToast, store]
+  );
+
+  useEffect(() => {
+    breakDownGoalRef.current = breakDownGoal;
+  }, [breakDownGoal]);
+
+  // ---- v3: apply the reviewed day plan (one-off reminders + Home card) ----
+  const applyPlan = useCallback(
+    (items: PlannerItem[]) => {
+      const latest = dataRef.current;
+      const today = toDateKey();
+      const categories: ReminderCategory[] = ['Water', 'Breathing', 'Gym', 'Focus', 'Sleep', 'Stoic', 'Meal', 'Care', 'Room', 'Wake', 'Posture', 'Medicine', 'Activity', 'General'];
+      const plan: DayPlanItem[] = [];
+      for (const item of items) {
+        if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(item.time) || !item.title?.trim()) continue;
+        const id = createId('rem');
+        const time = item.time.padStart(5, '0');
+        store.addReminder({
+          id,
+          title: item.title.trim().slice(0, 80),
+          category: categories.includes(item.category as ReminderCategory) ? (item.category as ReminderCategory) : 'General',
+          time,
+          intervalMinutes: 0,
+          enabled: true,
+          oneOffDate: today,
+          aiNote: item.aiNote?.slice(0, 120),
+          createdByAi: true,
+        });
+        plan.push({ time, title: item.title.trim().slice(0, 80), category: (item.category as DayPlanItem['category']) || 'General', aiNote: item.aiNote?.slice(0, 120), reminderId: id });
+      }
+      const existing = latest.dayPlans?.[today] || [];
+      store.setDayPlan(today, [...plan, ...existing].sort((a, b) => a.time.localeCompare(b.time)));
+      setShowPlanner(false);
+      showToast(plan.length ? `${plan.length} item${plan.length === 1 ? '' : 's'} scheduled for today` : 'Nothing to schedule', plan.length ? 'success' : 'warn');
+    },
+    [showToast, store]
+  );
+
+  // ---- v3: command palette actions ----
+  const handlePaletteAction = useCallback(
+    (id: string) => {
+      switch (id) {
+        case 'checkin':
+          setCheckInOpen({ prompt: undefined });
+          break;
+        case 'water':
+          store.addWater(toDateKey(), 250);
+          showToast('+250 ml water', 'success');
+          break;
+        case 'focus':
+          focusActions.startCustom(25, 'Focus block');
+          navigate('focus');
+          break;
+        case 'plan':
+          setShowPlanner(true);
+          break;
+        case 'review':
+          navigate('discipline');
+          emitWhenReady('runReview', {});
+          break;
+        case 'share':
+          navigate('discipline');
+          emitWhenReady('shareCard', {});
+          break;
+        case 'panic':
+          setShowPanicModal(true);
+          break;
+        case 'lock':
+          if (hasPin() && dataRef.current.settings.pinLockEnabled) setLocked(true);
+          else showToast('Set a PIN in Settings → Strictness first', 'warn');
+          break;
+        default:
+          break;
+      }
+    },
+    [navigate, showToast, store]
+  );
+
+  // ---- v3: permissions the 24/7 coach needs (asked by the wizard once) ----
+  const requestCorePermissions = useCallback(async () => {
+    try {
+      await ensureNotificationPermission();
+      localStorage.setItem(PERMS_ASKED_KEY, '1');
+      if (!(await canScheduleExactAlarms())) await requestExactAlarms();
+      if (!(await isIgnoringBatteryOptimizations())) await requestIgnoreBatteryOptimization();
+    } catch {
+      // Permissions are optional; the app keeps working without them.
+    }
+  }, []);
+
   // ---- v2: agent bus — tools ask the shell to open things ----
   useEffect(() => {
     const offs = [
@@ -830,6 +1167,24 @@ export default function App() {
       busOn('openPanic', () => setShowPanicModal(true)),
       busOn('openBedEscape', () => setShowBedEscapeModal(true)),
       busOn('openCheckIn', ({ prompt }) => setCheckInOpen({ prompt })),
+      // ---- v3 ----
+      busOn('openPlanner', () => {
+        if (lockAlertRef.current || auditOpenRef.current) return;
+        setShowPlanner(true);
+      }),
+      busOn('planGoal', ({ goalId }) => void breakDownGoalRef.current(goalId)),
+      busOn('planWorkout', ({ goal, level }) => {
+        emitWhenReady('planWorkout', { goal, level });
+        navigate('gym');
+      }),
+      busOn('napLaunch', ({ minutes }) => {
+        emitWhenReady('napLaunch', { minutes });
+        navigate('timers');
+      }),
+      busOn('openReview', () => {
+        navigate('discipline');
+        emitWhenReady('runReview', {});
+      }),
       busOn('speakNow', ({ text, style }) => {
         const styleMap: Record<string, string> = { calm: 'Calm, warm, steady male mentor voice', energetic: 'High-energy, fired-up male coach voice', stern: 'Stern, direct, no-excuses male mentor voice' };
         void speakCoachSpeech(text, dataRef.current.settings, styleMap[style || ''] || 'Deep, calm, authoritative, grounded male Stoic mentor voice', { isCue: false });
@@ -839,10 +1194,77 @@ export default function App() {
     return () => offs.forEach((off) => off());
   }, [navigate, showToast]);
 
+  // ---- v3: Quick Settings tiles — a tap opens the check-in card or the panic reset ----
+  useEffect(() => {
+    if (!isNativeApp()) return;
+    const handle = () => {
+      void takeLaunchAction().then((action) => {
+        if (action === 'checkin') setCheckInOpen({ prompt: 'Quick check-in from the shade — what are you doing right now?' });
+        else if (action === 'panic') setShowPanicModal(true);
+      });
+    };
+    const t = window.setTimeout(handle, 800);
+    const offResume = onAppResume(() => handle());
+    return () => {
+      window.clearTimeout(t);
+      offResume();
+    };
+  }, []);
+
+  // ---- v3: Ctrl / Cmd + K opens the command palette ----
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // ---- v3: PIN lock — on launch and after a minute in the background ----
+  useEffect(() => {
+    if (!hasPin() || !data.settings.pinLockEnabled) setLocked(false);
+  }, [data.settings.pinLockEnabled]);
+
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') hiddenAtRef.current = Date.now();
+    };
+    const offResume = onAppResume(() => {
+      if (hiddenAtRef.current && Date.now() - hiddenAtRef.current > 60 * 1000 && hasPin() && dataRef.current.settings.pinLockEnabled) setLocked(true);
+      hiddenAtRef.current = 0;
+    });
+    document.addEventListener('visibilitychange', onHide);
+    return () => {
+      offResume();
+      document.removeEventListener('visibilitychange', onHide);
+    };
+  }, []);
+
+  // ---- v3: one automatic snapshot per day + low-memory hint ----
+  useEffect(() => {
+    const hint = liteSuggestion();
+    if (hint) window.setTimeout(() => showToast(hint, 'info'), 4000);
+    const stamp = toDateKey();
+    const t = window.setTimeout(async () => {
+      if (snapshotRef.current === stamp) return;
+      snapshotRef.current = stamp;
+      await saveSnapshot(dataRef.current);
+    }, 12000);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Android back button: close overlays first, then return Home, then exit.
   useEffect(() => {
     return onBackButton(() => {
+      if (locked) return true; // v3: the PIN gate cannot be dismissed
       if (lockAlertRef.current) return true; // lock modals are non-dismissable via back
+      if (paletteOpen) { setPaletteOpen(false); return true; }
+      if (showPlanner) { setShowPlanner(false); return true; }
+      if (auditOpenRef.current) return true; // surprise audit: photo or admit
       if (checkInOpen) { setCheckInOpen(null); return true; }
       if (showBedEscapeModal) { setShowBedEscapeModal(false); return true; }
       if (showPanicModal) { setShowPanicModal(false); return true; }
@@ -853,7 +1275,8 @@ export default function App() {
       return false;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, checkInOpen, showBedEscapeModal, showPanicModal, showPagesHub, showInstallModal, activeAlert, navigate]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, checkInOpen, showBedEscapeModal, showPanicModal, showPagesHub, showInstallModal, activeAlert, navigate, locked, paletteOpen, showPlanner]);
 
   // Roll the selected day forward at midnight so nothing is logged to "yesterday" by accident.
   const knownTodayRef = useRef(toDateKey());
@@ -907,9 +1330,21 @@ export default function App() {
       onResetEmpty: store.resetToEmpty,
       onRestoreSample: store.restoreSampleData,
     };
-    return { focus: { ...base, forcedSection: 'focus' as const }, journal: { ...base, forcedSection: 'journal' as const }, settings: { ...base, forcedSection: 'settings' as const } };
+    const settings = {
+      ...base,
+      forcedSection: 'settings' as const,
+      onRemember: store.rememberFact,
+      onForget: store.forgetFact,
+      onRestoreSnapshot: (raw: unknown) => store.importData(JSON.stringify(raw)),
+      onToast: showToast,
+      onRunWizard: () => {
+        store.updateSettings({ onboarded: false });
+        setWizardOpen(true);
+      },
+    };
+    return { focus: { ...base, forcedSection: 'focus' as const }, journal: { ...base, forcedSection: 'journal' as const }, settings };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, isInstallable, isInstalled, isIOS, navigate, store]);
+  }, [data, isInstallable, isInstalled, isIOS, navigate, showToast, store]);
 
   return (
     <div className="min-h-screen bg-[#F5F7FA] dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 flex flex-col md:flex-row">
@@ -961,6 +1396,10 @@ export default function App() {
           <button type="button" onClick={store.toggleTheme} className="w-full h-10 px-3 rounded-xl flex items-center gap-2.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors whitespace-nowrap">
             {data.settings.theme === 'dark' ? (<><Sun className="w-4 h-4" />Light Mode</>) : (<><Moon className="w-4 h-4" />Dark Mode</>)}
           </button>
+          <button type="button" onClick={() => setPaletteOpen(true)} aria-label="Search Core (Ctrl K)" className="w-full h-10 px-3 rounded-xl flex items-center gap-2.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors whitespace-nowrap">
+            <Search className="w-4 h-4" /> Search
+            <kbd className="ml-auto text-[9px] font-mono text-slate-400 border border-slate-200 dark:border-slate-700 rounded px-1">Ctrl K</kbd>
+          </button>
         </div>
       </aside>
 
@@ -988,6 +1427,9 @@ export default function App() {
               Install
             </button>
           )}
+          <button type="button" onClick={() => setPaletteOpen(true)} aria-label="Search Core" className="h-9 w-9 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">
+            <Search className="w-4 h-4" />
+          </button>
           <button type="button" onClick={store.toggleTheme} aria-label="Toggle theme" className="h-9 w-9 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">
             {data.settings.theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
@@ -1029,6 +1471,8 @@ export default function App() {
                 onOpenBedEscape={() => setShowBedEscapeModal(true)}
                 onOpenCheckIn={(prompt) => setCheckInOpen({ prompt })}
                 onLogDose={store.logDose}
+                onPlanDay={() => setShowPlanner(true)}
+                onClearDayPlan={() => store.setDayPlan(toDateKey(), [])}
               />
             )}
             {activeTab === 'habits' && (
@@ -1045,39 +1489,62 @@ export default function App() {
             )}
             {activeTab === 'breathing' && <BreathingPage data={data} onOpenReminders={() => navigate('reminders')} />}
             {activeTab === 'discipline' && (
-              <DisciplinePage data={data} onOpenPanic={() => setShowPanicModal(true)} onSaveContract={store.saveMorningContract} onSaveNightAudit={store.saveNightAudit} onAddTrigger={store.addTriggerLog} onDeleteTrigger={store.deleteTriggerLog} onAddProof={store.addProofPhoto} onUpdateProofVerification={store.updateProofVerification} onDeleteProof={store.deleteProofPhoto} onAddExpense={store.addExpense} onDeleteExpense={store.deleteExpense} onToggleNoSpend={store.toggleNoSpendDay} onUpdateDailyMetrics={store.updateDailyMetrics} onToggleCareCheck={store.toggleCareCheck} onUpdateSettings={store.updateSettings} onAddMeasurement={store.addMeasurement} onDeleteMeasurement={store.deleteMeasurement} onStartChallenge={store.startChallenge} onCheckInChallenge={store.checkInChallengeDay} onResetChallenge={store.resetChallenge} onAddBook={store.addBook} onLogBookPages={store.logBookPages} onDeleteBook={store.deleteBook} />
+              <DisciplinePage data={data} onOpenPanic={() => setShowPanicModal(true)} onToast={showToast}
+                onAddStake={store.addStake} onSetStakeVerdict={store.setStakeVerdict} onToggleStake={(id: string, active: boolean) => store.updateStake(id, { active })} onDeleteStake={store.deleteStake} onLogPenalty={store.logPenalty}
+                onAddReward={store.addReward} onClaimReward={store.claimReward} onDeleteReward={store.deleteReward}
+                onSaveReview={(review: Omit<WeeklyReview, 'id' | 'createdAt'>) => {
+                  // The review lands in the journal too (win / lesson / note) so it sits with the rest of the week.
+                  const id = store.addWeeklyReview(review);
+                  store.addJournalEntry({ date: toDateKey(), mood: 4, win: review.wins[0] || '', lesson: review.misses[0] || '', gratitude: '', note: `Weekly review (${review.weekKey}): ${review.summary}` });
+                  return id;
+                }}
+                onDeleteReview={store.deleteWeeklyReview}
+                onReadReview={(review: WeeklyReview) => {
+                  const text = [review.summary, review.wins.length ? `Wins: ${review.wins.join('. ')}.` : '', review.misses.length ? `Misses: ${review.misses.join('. ')}.` : '', review.plan.length ? `Next week: ${review.plan.join('. ')}.` : ''].filter(Boolean).join('\n\n');
+                  const scriptId = store.addScript({ title: `${review.title} (${review.weekKey})`, kind: 'custom', text, durationMin: Math.max(1, Math.round(text.length / 900)), source: 'ai', voiceStyle: 'calm, honest male mentor reading his weekly letter' });
+                  store.setReviewScript(review.id, scriptId);
+                  emitWhenReady('playScript', { scriptId });
+                }}
+                onSaveContract={store.saveMorningContract} onSaveNightAudit={store.saveNightAudit} onAddTrigger={store.addTriggerLog} onDeleteTrigger={store.deleteTriggerLog} onAddProof={store.addProofPhoto} onUpdateProofVerification={store.updateProofVerification} onDeleteProof={store.deleteProofPhoto} onAddExpense={store.addExpense} onDeleteExpense={store.deleteExpense} onToggleNoSpend={store.toggleNoSpendDay} onUpdateDailyMetrics={store.updateDailyMetrics} onToggleCareCheck={store.toggleCareCheck} onUpdateSettings={store.updateSettings} onAddMeasurement={store.addMeasurement} onDeleteMeasurement={store.deleteMeasurement} onStartChallenge={store.startChallenge} onCheckInChallenge={store.checkInChallengeDay} onResetChallenge={store.resetChallenge} onAddBook={store.addBook} onLogBookPages={store.logBookPages} onDeleteBook={store.deleteBook} />
             )}
             {activeTab === 'quit' && (
               <AddictionPage data={data} onAddQuitHabit={store.addQuitHabit} onDeleteQuitHabit={store.deleteQuitHabit} onRecordCravingDefeated={store.recordCravingDefeated} onResetQuitHabit={store.resetQuitHabit} onToggleBooster={store.toggleBooster} onAddHealthBooster={store.addHealthBooster} onDeleteHealthBooster={store.deleteHealthBooster} onSetBedStatus={store.setBedStatus} onUpdateBedEscapeSettings={store.updateBedEscapeSettings} onOpenBedEscape={() => setShowBedEscapeModal(true)} onOpenPanicReset={() => setShowPanicModal(true)} onNavigate={navigate} onSetQuitPlan={store.setQuitPlan} onUpdateSettings={store.updateSettings} />
             )}
             {activeTab === 'gym' && (
-              <GymPage data={data} onAddWorkoutMinutes={store.addWorkoutMinutes} onUpdateSettings={store.updateSettings} onOpenTimers={() => navigate('timers')} onRecordOverload={store.recordExerciseOverload} onAddProof={store.addProofPhoto} onRecordWorkoutSetLog={store.recordWorkoutSetLog} onDeleteWorkoutLog={store.deleteWorkoutLog} />
+              <GymPage data={data} onAddWorkoutMinutes={store.addWorkoutMinutes} onUpdateSettings={store.updateSettings} onOpenTimers={() => navigate('timers')} onRecordOverload={store.recordExerciseOverload} onAddProof={store.addProofPhoto} onRecordWorkoutSetLog={store.recordWorkoutSetLog} onDeleteWorkoutLog={store.deleteWorkoutLog} onSetWorkoutPlan={store.setWorkoutPlan} onToast={showToast} />
             )}
             {activeTab === 'sleep' && (
-              <SleepPage data={data} onUpdateSettings={store.updateSettings} onUpdateDaily={store.updateDailyMetrics} onTestAlarm={() => void triggerAlarm()} onOpenBreathing={() => navigate('breathing')} onAddAlarm={store.addCustomAlarm} onUpdateAlarm={store.updateCustomAlarm} onDeleteAlarm={store.deleteCustomAlarm} />
+              <SleepPage data={data} onUpdateSettings={store.updateSettings} onUpdateDaily={store.updateDailyMetrics} onTestAlarm={() => void triggerAlarm()} onOpenBreathing={() => navigate('breathing')} onAddAlarm={store.addCustomAlarm} onUpdateAlarm={store.updateCustomAlarm} onDeleteAlarm={store.deleteCustomAlarm} onNavigate={navigate} />
             )}
-            {activeTab === 'timers' && <TimersPage data={data} onAddWorkoutMinutes={store.addWorkoutMinutes} />}
+            {activeTab === 'timers' && <TimersPage data={data} onAddWorkoutMinutes={store.addWorkoutMinutes} onToast={showToast} />}
             {activeTab === 'reminders' && (
               <RemindersPage data={data} onAddReminder={store.addReminder} onToggleReminder={store.toggleReminder} onDeleteReminder={store.deleteReminder} onUpdateSettings={store.updateSettings} onRestorePresets={store.restoreDefaultReminders} onTestReminder={fireReminder} />
             )}
             {activeTab === 'meals' && (
-              <MealsPage meals={data.meals || []} checklist={data.dailyLogs[selectedDate]?.dailyChecklist || {}} calorieGoal={data.settings.calorieGoal ?? 2200} proteinGoalGrams={data.settings.proteinGoalGrams ?? 140} shampoo={data.shampoo} onAddMeal={store.addMeal} onDeleteMeal={store.deleteMeal} onToggleCare={(field) => store.toggleCareCheck(selectedDate, field)} onLogShampoo={store.logShampooWash} onRemoveShampoo={store.removeShampooWash} onSetShampooCadence={store.setShampooCadence} onOpenProof={() => navigate('discipline')} />
+              <MealsPage meals={data.meals || []} checklist={data.dailyLogs[selectedDate]?.dailyChecklist || {}} calorieGoal={data.settings.calorieGoal ?? 2200} proteinGoalGrams={proteinGoalFor(data, data.settings)} fasting={data.fasting} fastLogs={data.fastLogs} onFasting={store.setFasting} onLogFast={store.logFast} onClearFast={store.clearFast} shampoo={data.shampoo} onAddMeal={store.addMeal} onDeleteMeal={store.deleteMeal} onToggleCare={(field) => store.toggleCareCheck(selectedDate, field)} onLogShampoo={store.logShampooWash} onRemoveShampoo={store.removeShampooWash} onSetShampooCadence={store.setShampooCadence} onOpenProof={() => navigate('discipline')} />
             )}
             {activeTab === 'medicines' && (
-              <MedicinesPage data={data} onAdd={store.addMedicine} onUpdate={store.updateMedicine} onDelete={store.deleteMedicine} onLogDose={store.logDose} onNavigate={(tab) => navigate(tab as NavTab)} />
+              <MedicinesPage data={data} onAdd={store.addMedicine} onUpdate={store.updateMedicine} onDelete={store.deleteMedicine} onLogDose={store.logDose} onNavigate={(tab) => navigate(tab as NavTab)} onAddShopping={store.addShoppingItem} onRemoveShopping={store.removeShoppingItem} onClearShopping={store.clearShopping} onToast={showToast} />
             )}
             {activeTab === 'music' && <MusicPage data={data} onAddTrack={store.addMusicTrack} onDeleteTrack={store.deleteMusicTrack} onUpdateTrack={store.updateMusicTrack} />}
             {activeTab === 'scripts' && <ScriptsPage data={data} settings={data.settings} onAdd={store.addScript} onDelete={store.deleteScript} onUpdate={store.updateScript} onRecordPlayed={store.recordScriptPlayed} />}
             {activeTab === 'ai' && (
-              <AgentView data={data} weather={weather} onExecuteActions={executeAgentActions} onChangeVoice={(voiceName) => store.updateSettings({ voiceName })} onUpdateSettings={store.updateSettings} onToggleAutoSpeak={() => store.updateSettings({ autoSpeak: !data.settings.autoSpeak })} onToggleTalkative={() => store.updateSettings({ talkativeCoach: !(data.settings.talkativeCoach ?? true) })} onOpenCheckIn={(prompt) => setCheckInOpen({ prompt })} />
+              <AgentView data={data} weather={weather} onExecuteActions={executeAgentActions} onChangeVoice={(voiceName) => store.updateSettings({ voiceName })} onUpdateSettings={store.updateSettings} onToggleAutoSpeak={() => store.updateSettings({ autoSpeak: !data.settings.autoSpeak })} onToggleTalkative={() => store.updateSettings({ talkativeCoach: !(data.settings.talkativeCoach ?? true) })} onOpenCheckIn={(prompt) => setCheckInOpen({ prompt })} onRemember={store.rememberFact} onForget={store.forgetFact} onToast={showToast} />
             )}
-            {activeTab === 'charts' && <ChartsView data={data} />}
+            {activeTab === 'charts' && <ChartsView data={data} showTimeline />}
             {activeTab === 'focus' && <MoreView {...memoMore.focus} />}
             {activeTab === 'journal' && <MoreView {...memoMore.journal} />}
             {activeTab === 'settings' && <MoreView {...memoMore.settings} />}
           </Suspense>
         </div>
       </main>
+
+      {/* v3: Digital Sunset — the screen stays dimmed from 30 min before bedtime */}
+      {dimmed && !locked && (
+        <div className="fixed inset-0 z-[40] bg-[#1a0b00]/55 dark:bg-black/60 pointer-events-none transition-opacity" aria-hidden="true">
+          <p className="absolute top-16 md:top-5 left-1/2 -translate-x-1/2 text-[11px] font-semibold text-amber-200/90 tracking-wide whitespace-nowrap">Digital Sunset · light is leaving — put the phone down</p>
+        </div>
+      )}
 
       <BottomDock activeTab={activeTab} onSelect={(tab) => { setShowPagesHub(false); navigate(tab); }} onOpenAllPages={() => setShowPagesHub(true)} onOpenPanic={() => setShowPanicModal(true)} />
 
@@ -1117,9 +1584,12 @@ export default function App() {
       <LockModalHost
         alert={lockAlert}
         speaking={speakingStoic}
-        frictionDelaySeconds={data.settings.frictionDelaySeconds ?? 30}
+        frictionDelaySeconds={effectiveFrictionSeconds(data.settings)}
+        snoozeAllowed={strictnessProfile(data.settings.strictness).snoozeAllowed}
+        snoozeMinutes={strictnessProfile(data.settings.strictness).snoozeMinutes}
         onSpeakText={speakText}
         onComplete={() => {
+          haptic('success', data.settings);
           stopAlarmSound();
           if (lockAlert?.kind === 'battery') batterySilencedRef.current = true;
           // Dose alerts hand over to the Medicines page where the dose is logged.
@@ -1143,6 +1613,42 @@ export default function App() {
 
       {/* v2: "What are you doing right now?" check-in */}
       <CoachCheckInModal open={Boolean(checkInOpen)} prompt={checkInOpen?.prompt} settings={data.settings} onSubmit={handleCheckInSubmit} onClose={() => setCheckInOpen(null)} />
+
+      {/* ---- v3 overlays ---- */}
+      {locked && <AppLockGate onUnlocked={() => setLocked(false)} />}
+
+      <Suspense fallback={null}>
+        {!locked && wizardOpen && !data.settings.onboarded && (
+          <OnboardingWizard
+            data={data}
+            onUpdateSettings={store.updateSettings}
+            onApplyData={store.replaceData}
+            onAddAiProfile={addAiProfile}
+            onRequestPermissions={requestCorePermissions}
+            onDone={() => setWizardOpen(false)}
+          />
+        )}
+
+        {!locked && <DayPlannerModal open={showPlanner} data={data} weatherText={weatherText} onClose={() => setShowPlanner(false)} onApply={applyPlan} />}
+
+        {!locked && (
+          <SurpriseAuditModal
+            request={audit}
+            settings={data.settings}
+            onProof={store.addProofPhoto}
+            onVerify={store.updateProofVerification}
+            onClose={(outcome) => {
+              store.bumpAudit(toDateKey());
+              auditOpenRef.current = false;
+              setAudit(null);
+              if (outcome === 'miss') showToast('Audit missed — it counts against today', 'warn');
+              else haptic('success', data.settings);
+            }}
+          />
+        )}
+
+        {!locked && <CommandPalette open={paletteOpen} data={data} onClose={() => setPaletteOpen(false)} onNavigate={navigate} onAction={handlePaletteAction} />}
+      </Suspense>
 
       <Suspense fallback={null}>
         <PanicResetModal open={showPanicModal} settings={data.settings} onClose={() => setShowPanicModal(false)} onLogTrigger={(reason, kind, note) => store.addTriggerLog({ reason, kind, note })} />

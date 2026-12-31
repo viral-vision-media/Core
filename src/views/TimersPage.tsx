@@ -1,17 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CommitNumberInput } from '../components/CommitNumberInput';
-import { Check, Flag, Pause, Play, RotateCcw } from 'lucide-react';
+import { Check, Flag, Moon, Pause, Play, RotateCcw } from 'lucide-react';
 import { MiniRing } from '../components/Charts';
 import { CoreData } from '../types/core';
 import { playReminderChime, playTone } from '../utils/audio';
 import { toDateKey } from '../utils/date';
+import { NAP_PRESETS } from '../utils/sleepDebt';
+import { recommendedNap } from '../utils/sleepDebt';
+import { on as busOn, takePending } from '../utils/appBus';
 
 interface TimersPageProps {
   data: CoreData;
   onAddWorkoutMinutes: (dateKey: string, minutes: number, workoutType?: string) => void;
+  /** v3 */
+  onToast?: (text: string, kind?: 'info' | 'success' | 'warn') => void;
 }
 
-export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinutes }) => {
+export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinutes, onToast }) => {
   const [mode, setMode] = useState<'interval' | 'classic' | 'stopwatch'>('interval');
   const todayKey = toDateKey();
 
@@ -42,6 +47,25 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
   const [swRun, setSwRun] = useState(false);
   const [laps, setLaps] = useState<number[]>([]);
   const swStartRef = useRef(0);
+
+  // v3: cycle-safe naps (20 min power nap / 90 min full cycle) — buttons here, the Sleep page and the agent's start_nap.
+  const startNap = (minutes: number) => {
+    setMode('classic');
+    setCdRun(false);
+    setLoggedNote(`Nap timer: ${minutes} minutes.`);
+    setCdLogged(false);
+    setCdTotal(minutes * 60);
+    setCdLeft(minutes * 60);
+    setCdRun(true);
+    onToast?.(`Nap timer started — ${minutes} min`, 'info');
+  };
+  useEffect(() => {
+    const pending = takePending('napLaunch');
+    if (pending) window.setTimeout(() => startNap(pending.minutes), 250);
+    const off = busOn('napLaunch', ({ minutes }) => startNap(minutes));
+    return off;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Drift-proof HIIT ticker
   useEffect(() => {
@@ -177,6 +201,20 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
       </div>
 
       <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-8 sm:p-12 flex flex-col items-center gap-8">
+            <div className="flex flex-wrap items-center justify-center gap-2 mb-1">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 inline-flex items-center gap-1"><Moon className="w-3 h-3" /> Naps</span>
+              {NAP_PRESETS.map((n) => (
+                <button
+                  key={n.id}
+                  type="button"
+                  onClick={() => startNap(n.minutes)}
+                  title={`${n.note}${recommendedNap(new Date(), data.settings.bedTime).id === n.id ? ' — recommended now' : ''}`}
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold border border-indigo-300 dark:border-indigo-500/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 active:scale-95 transition"
+                >
+                  {n.label} · {n.minutes}m
+                </button>
+              ))}
+            </div>
         {mode === 'interval' && (
           <>
             <div className="relative flex items-center justify-center">
@@ -293,6 +331,8 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
                   {s / 60}m
                 </button>
               ))}
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2">
               <form
                 onSubmit={(e) => {
                   e.preventDefault();

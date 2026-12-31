@@ -7,6 +7,7 @@
 import type { CoreData, DailyMetrics, NavTab } from '../types/core';
 import { isWithinSleepWindow, parseHHMMToMinutes, toDateKey } from './date';
 import { dueWindow, dosesToday, type DoseDue } from './medicines';
+import { effectiveCheckinMinutes } from './strictness';
 
 export type RuleSeverity = 'info' | 'nudge' | 'urgent';
 
@@ -271,7 +272,7 @@ export function shouldAskCheckIn(
   appVisibleMinutes: number
 ): CheckInDecision {
   if (settings.activityCheckinEnabled === false) return { ask: false, reason: 'disabled' };
-  const interval = settings.activityCheckinMinutes ?? 90;
+  const interval = settings.activityCheckinMinutes === 0 ? 0 : effectiveCheckinMinutes(settings);
   if (interval <= 0) return { ask: false, reason: 'interval off' };
   if (isWithinSleepWindow(now, settings.bedTime, settings.wakeTime) && settings.activityCheckinQuietHours !== false) {
     return { ask: false, reason: 'sleep window' };

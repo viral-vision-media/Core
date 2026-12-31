@@ -43,6 +43,54 @@ const body = await page.innerText('body');
 if (/hit a snag loading/i.test(body)) errors.push('error boundary is showing on boot');
 console.log('boot ok — title:', await page.title());
 
+// ---- v3: first-day wizard on a fresh profile — walk it end to end ----
+const wizard = page.getByRole('dialog', { name: 'Welcome to Core' });
+await wizard.waitFor({ timeout: 8000 }).catch(() => errors.push('first-day wizard did not appear on a fresh profile'));
+if (await wizard.count()) {
+  const step = async (name) => {
+    await page.getByRole('button', { name, exact: true }).last().click({ timeout: 5000 });
+    await page.waitForTimeout(250);
+  };
+  await wizard.getByPlaceholder('Your name').fill('Smoke');
+  await step('Next');
+  await wizard.getByLabel('Wake up', { exact: true }).fill('05:45').catch(() => {});
+  await wizard.getByLabel('Bedtime', { exact: true }).fill('21:45').catch(() => {});
+  await step('Next');
+  await wizard.getByRole('button', { name: /Read 10 pages/ }).click();
+  await wizard.getByRole('button', { name: /Meditate 10 minutes/ }).click();
+  await step('Next');
+  await wizard.getByRole('button', { name: /Morning Ritual/ }).click();
+  await step('Next');
+  await wizard.getByRole('button', { name: /^Hard/ }).click();
+  await step('Next');
+  await step('Skip for now');
+  await wizard.getByText(/Everything.s set/).waitFor({ timeout: 5000 }).catch(() => errors.push('wizard: final step text missing'));
+  await step('Start Core');
+  await wizard.waitFor({ state: 'detached', timeout: 5000 }).catch(() => errors.push('wizard did not close after Start Core'));
+  await page.waitForTimeout(600);
+  const saved = JSON.parse(await page.evaluate(() => localStorage.getItem('core_self_improvement_v1') || '{}'));
+  if (!saved.settings?.onboarded) errors.push('wizard: onboarded flag not saved');
+  if (saved.settings?.strictness !== 'hard') errors.push(`wizard: strictness is ${saved.settings?.strictness}, expected hard`);
+  if (saved.settings?.surpriseAudits !== true) errors.push('wizard: surprise audits should default on for Hard');
+  if (saved.settings?.wakeTime !== '05:45' || saved.settings?.bedTime !== '21:45') errors.push(`wizard: sleep times not saved (${saved.settings?.wakeTime} / ${saved.settings?.bedTime})`);
+  const titles = (saved.habits || []).map((h) => h.title.toLowerCase());
+  for (const must of ['read 10 pages', 'make the bed', 'cold shower']) if (!titles.includes(must)) errors.push(`wizard: habit missing: ${must}`);
+  if (!(saved.reminders || []).some((r) => /stillness/i.test(r.title))) errors.push('wizard: pack reminders not added');
+  console.log(`wizard ok — ${saved.habits?.length} habits, ${saved.reminders?.length} reminders, strictness ${saved.settings?.strictness}`);
+}
+
+/** Defined for any page: acknowledge a strict reminder lock that fired on load. */
+const dismissLockOn = async (pg) => {
+  for (let i = 0; i < 3; i++) {
+    const lock = pg.getByRole('alertdialog').first();
+    if (!(await lock.count())) return;
+    const done = lock.getByRole('button', { name: /Mark Checked In|Check In — Done|Complete check-in/ }).first();
+    if (await done.count()) await done.click({ timeout: 3000 }).catch(() => {});
+    await pg.waitForTimeout(400);
+  }
+};
+await dismissLockOn(page);
+
 // Every page through the desktop sidebar (clean labelled buttons), after checking the mobile hub opens.
 const hubBtn = page.getByRole('button', { name: 'Open All Modules Grid' }).first();
 await hubBtn.click({ timeout: 5000 });
@@ -58,7 +106,26 @@ d.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
 d.on('response', (r) => { const u = r.url(); if (r.status() >= 400 && r.status() !== 429 && !u.includes('/api/') && !u.includes('fonts.g')) errors.push(`HTTP ${r.status()}: ${u}`); });
 await d.goto(base, { waitUntil: 'load' });
 await d.waitForSelector('main', { timeout: 20000 });
+// v3: second fresh profile — the Skip path of the wizard
+const skipWizard = d.getByRole('dialog', { name: 'Welcome to Core' });
+await skipWizard.waitFor({ timeout: 8000 }).catch(() => {});
+if (await skipWizard.count()) {
+  await skipWizard.getByRole('button', { name: 'Skip', exact: true }).click();
+  await skipWizard.waitFor({ state: 'detached', timeout: 5000 }).catch(() => errors.push('wizard did not close after Skip'));
+}
 const nav = d.getByRole('navigation', { name: 'Main navigation' });
+const dismissLock = async () => dismissLockOn(d);
+await dismissLock();
+/** Navigate via the desktop sidebar, acknowledging any lock modal that fired in between. */
+const go = async (name) => {
+  await dismissLock();
+  try {
+    await nav.getByRole('button', { name, exact: true }).click({ timeout: 6000 });
+  } catch (e) {
+    await dismissLock();
+    await nav.getByRole('button', { name, exact: true }).click({ timeout: 8000 });
+  }
+};
 const pages = ['Discipline HQ', 'Quit & Bed Escape', 'AI Voice Coach', 'Habits', 'Counters', 'To-Do Tasks', 'Routines', 'Life Goals', 'Water Intake', 'Meals & Care', 'Medicines', 'Breathing', 'Workout & Yoga', 'Sleep & Alarm', 'Timers & HIIT', 'Reminders', 'Music', 'AI Scripts', 'Charts & Growth', 'Focus Timer', 'Journal', 'Settings & Install'];
 let visited = 0;
 for (const name of pages) {
@@ -76,7 +143,7 @@ for (const name of pages) {
 console.log(`visited ${visited}/${pages.length} pages`);
 
 // Settings → AI panel exists
-await nav.getByRole('button', { name: 'Settings & Install', exact: true }).click();
+await go('Settings & Install');
 await d.waitForTimeout(800);
 const settingsText = await d.innerText('body');
 for (const must of ['AI Providers', 'Permissions Center', 'Coach & 24/7 automation', 'Backup']) {
@@ -90,17 +157,84 @@ await d.getByText('Chat model id', { exact: true }).first().waitFor({ timeout: 5
 console.log('ai provider preset added ok');
 
 // v2: Medicines → add form opens; Music → upload prompt; AI Scripts → generate modal
-await nav.getByRole('button', { name: 'Medicines', exact: true }).click();
+await go('Medicines');
 await d.getByRole('button', { name: 'Add medicine', exact: true }).click({ timeout: 5000 });
 await d.getByRole('dialog', { name: 'Add medicine' }).waitFor({ timeout: 5000 });
 await d.getByRole('button', { name: 'Close', exact: true }).click();
-await nav.getByRole('button', { name: 'Music', exact: true }).click();
+await go('Music');
 await d.getByText('Procedural mixes', { exact: true }).waitFor({ timeout: 5000 });
-await nav.getByRole('button', { name: 'AI Scripts', exact: true }).click();
+await go('AI Scripts');
 await d.getByRole('button', { name: 'Generate with AI', exact: true }).click({ timeout: 5000 });
 await d.getByRole('dialog', { name: 'Generate script' }).waitFor({ timeout: 5000 });
 await d.getByRole('button', { name: 'Close', exact: true }).click();
 console.log('v2 pages ok');
+
+// ---- v3 pages & overlays ----
+try {
+  await d.keyboard.press('Control+k');
+  const palette = d.getByRole('dialog', { name: 'Search Core' });
+  await palette.waitFor({ timeout: 5000 });
+  await palette.getByPlaceholder(/Search pages/).fill('sleep');
+  await d.waitForTimeout(200);
+  const results = await palette.innerText();
+  if (!/Sleep/.test(results)) errors.push('palette: no Sleep result');
+  await d.keyboard.press('Escape');
+  await palette.waitFor({ state: 'detached', timeout: 3000 }).catch(() => errors.push('palette did not close on Escape'));
+
+  await dismissLock();
+  await go('Home');
+  await d.getByText("Today's plan", { exact: true }).waitFor({ timeout: 6000 });
+  await d.getByRole('button', { name: /Plan my day/ }).first().click();
+  await d.getByRole('dialog', { name: 'Day planner' }).waitFor({ timeout: 5000 });
+  await d.getByRole('button', { name: 'Close', exact: true }).click();
+
+  await dismissLock();
+  await go('Discipline HQ');
+  await d.getByRole('button', { name: /Stakes · Rewards · Review/ }).click({ timeout: 5000 });
+  await d.getByLabel('Rule', { exact: true }).fill('No sugar after 8pm');
+  await d.getByLabel('Penalty', { exact: true }).fill('20 push-ups');
+  await d.getByRole('button', { name: 'Add', exact: true }).click();
+  await d.getByText('No sugar after 8pm').first().waitFor({ timeout: 4000 });
+  await d.getByRole('button', { name: /Kept today/ }).first().click();
+  if (!(await d.getByText('1 kept · 0 broke', { exact: true }).count())) errors.push('stake: verdict not counted');
+  await d.getByText('Rewards', { exact: true }).first().waitFor({ timeout: 4000 });
+  await d.getByText('Weekly deep review', { exact: true }).waitFor({ timeout: 4000 });
+
+  await go('Sleep & Alarm');
+  await d.getByText('Sleep debt · 14 days', { exact: true }).waitFor({ timeout: 6000 });
+  await go('Meals & Care');
+  await d.getByText('Fasting window', { exact: true }).waitFor({ timeout: 6000 });
+  await go('Medicines');
+  await d.getByText('Shopping list', { exact: true }).waitFor({ timeout: 6000 });
+  await go('Workout & Yoga');
+  await d.getByText('AI workout plan', { exact: true }).waitFor({ timeout: 6000 });
+  await go('Charts & Growth');
+  await d.getByText('24-hour time use', { exact: true }).waitFor({ timeout: 6000 });
+  await go('Timers & HIIT');
+  await d.getByRole('button', { name: /Power nap · 20m/ }).waitFor({ timeout: 6000 });
+  await dismissLock();
+  await go('AI Voice Coach');
+  await d.getByText('What the coach knows', { exact: true }).waitFor({ timeout: 6000 });
+  await d.getByLabel('Fact to remember').fill('Prefers to train before breakfast');
+  await d.getByRole('button', { name: 'Remember this fact' }).click();
+  await d.getByText('Prefers to train before breakfast').first().waitFor({ timeout: 4000 });
+
+  await dismissLock();
+  await go('Settings & Install');
+  await d.getByText('Strictness', { exact: true }).first().waitFor({ timeout: 6000 });
+  const v3Settings = await d.innerText('body');
+  for (const must of ['Surprise audits', 'Digital Sunset', 'Coach initiative', 'Haptics', 'PIN lock', 'What the coach knows', 'Backups & export', 'First-day setup']) {
+    if (!v3Settings.includes(must)) errors.push(`v3 settings missing: ${must}`);
+  }
+  await d.getByRole('button', { name: /^Hard/ }).last().click();
+  await d.getByRole('button', { name: /Monthly report/ }).click();
+  await d.getByRole('dialog', { name: 'Monthly report' }).waitFor({ timeout: 5000 });
+  await d.getByRole('button', { name: 'Close report' }).click();
+  await d.getByRole('button', { name: /Export CSV/ }).click();
+  console.log('v3 pages ok');
+} catch (e) {
+  errors.push(`v3 checks failed: ${e.message.split('\n')[0]}`);
+}
 
 await browser.close();
 if (errors.length) {

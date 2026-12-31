@@ -3,7 +3,7 @@
  * Plain TypeScript (no React): App.tsx wraps it in a hook and feeds it the latest data.
  * Every argument is validated and clamped; unknown tools are ignored.
  */
-import type { CoreData, DailyChecklist, HabitCategory, MealType, NavTab, ReminderCategory, ScriptKind, TaskPriority, ActivityVerdict, FoodTiming } from '../types/core';
+import type { AgentMemoryCategory, CoreData, DailyChecklist, HabitCategory, MealType, NavTab, ReminderCategory, RewardRequirement, ScriptKind, Stake, Strictness, TaskPriority, ActivityVerdict, FoodTiming } from '../types/core';
 import type { useCoreStore } from '../store/useCoreStore';
 import { AGENT_TOOL_NAMES, type AgentAction } from '../services/agentTools';
 import { focusActions } from '../utils/focusTimer';
@@ -49,16 +49,25 @@ function round1(n: number): number {
   return Math.round(n * 10) / 10;
 }
 
-function matchTitle<T extends { title: string }>(list: T[], raw: unknown): T | undefined {
+/** Matches by every query word appearing in the item text (starts-with wins, then "some word starts with"). */
+function matchBy<T>(list: T[], textOf: (t: T) => string, raw: unknown): T | undefined {
   const q = String(raw || '').trim().toLowerCase();
   if (!q) return undefined;
   const words = q.split(/\s+/).filter(Boolean);
   const includes = (t: T) => {
-    const hay = t.title.toLowerCase();
+    const hay = textOf(t).toLowerCase();
     return words.every((w) => hay.includes(w)) || hay.includes(q);
   };
-  const starts = list.find((t) => t.title.toLowerCase().startsWith(q));
-  return starts || list.find(includes) || list.find((t) => t.title.toLowerCase().split(/\s+/).some((w) => w.startsWith(words[0])));
+  const starts = list.find((t) => textOf(t).toLowerCase().startsWith(q));
+  return starts || list.find(includes) || list.find((t) => textOf(t).toLowerCase().split(/\s+/).some((w) => w.startsWith(words[0])));
+}
+
+function matchTitle<T extends { title: string }>(list: T[], raw: unknown): T | undefined {
+  return matchBy(list, (t) => t.title, raw);
+}
+
+function matchStake(list: Stake[] | undefined, raw: unknown): Stake | undefined {
+  return matchBy(list || [], (t) => t.rule, raw);
 }
 
 function hhmmNow(): string {
@@ -621,6 +630,148 @@ export function executeAgentActions(actions: AgentAction[], data: CoreData, stor
           const minutes = [0, 60, 120, 180].includes(raw) ? raw : 0;
           store.updateSettings({ nudgeEveryMinutes: minutes });
           labels.push(minutes ? `Nudges every ${minutes}m` : 'Nudges off');
+          break;
+        }
+        // ---- v3 ----
+        case 'remember_fact': {
+          const fact = String(a.fact || '').trim().slice(0, 200);
+          const categories: AgentMemoryCategory[] = ['goal', 'struggle', 'preference', 'health', 'routine', 'other'];
+          if (fact.length >= 4) {
+            store.rememberFact(fact, categories.includes(a.category as AgentMemoryCategory) ? (a.category as AgentMemoryCategory) : 'other', 'ai', 60);
+            labels.push('Remembered for next time');
+          }
+          break;
+        }
+        case 'forget_fact': {
+          const q = String(a.factMatch || '').trim().toLowerCase();
+          // A tiny query ("a", "to") would wipe the whole memory — require a real phrase.
+          if (q.length >= 3) {
+            const hits = (data.agentMemory || []).filter((e) => e.id === q || e.fact.toLowerCase().includes(q));
+            if (hits.length) {
+              store.forgetFact(q);
+              labels.push(`Forgotten ${hits.length === 1 ? 'a fact' : hits.length + ' facts'}`);
+            }
+          }
+          break;
+        }
+        case 'add_stake': {
+          const rule = String(a.rule || '').trim().slice(0, 160);
+          const penalty = String(a.penalty || '').trim().slice(0, 160);
+          if (rule && penalty) {
+            const categories: Stake['category'][] = ['Health', 'Focus', 'Money', 'Sleep', 'Habit', 'Other'];
+            store.addStake(rule, penalty, categories.includes(a.category as Stake['category']) ? (a.category as Stake['category']) : 'Habit');
+            labels.push(`Stake: ${rule}`);
+          }
+          break;
+        }
+        case 'remove_stake': {
+          const stake = matchStake(data.stakes, a.match);
+          if (stake) {
+            store.deleteStake(stake.id);
+            labels.push(`Removed stake: ${stake.rule}`);
+          }
+          break;
+        }
+        case 'log_stake': {
+          const stake = matchStake(data.stakes, a.match);
+          if (stake) {
+            const broke = String(a.result || '').toLowerCase() === 'broke';
+            store.setStakeVerdict(stake.id, broke ? 'broke' : 'kept');
+            labels.push(`${broke ? 'Broke' : 'Kept'}: ${stake.rule}`);
+          }
+          break;
+        }
+        case 'add_reward': {
+          const title = String(a.title || '').trim().slice(0, 120);
+          const types: RewardRequirement[] = ['streak', 'cleanDays', 'score', 'checkins'];
+          const type = types.includes(a.requirementType as RewardRequirement) ? (a.requirementType as RewardRequirement) : 'streak';
+          if (title) {
+            store.addReward(title, type, clamp(a.requirementValue, 1, 3650, 7), String(a.subject || '').slice(0, 120));
+            labels.push(`Reward: ${title}`);
+          }
+          break;
+        }
+        case 'claim_reward': {
+          const reward = matchTitle((data.rewards || []).filter((r) => !r.claimed), a.titleMatch);
+          if (reward) {
+            store.claimReward(reward.id);
+            labels.push(`Claimed: ${reward.title}`);
+          }
+          break;
+        }
+        case 'log_fast': {
+          const hours = Math.round(clamp(a.hours, 4, 48, 16) * 10) / 10;
+          store.logFast(hours);
+          labels.push(`Fast: ${hours}h`);
+          break;
+        }
+        case 'set_fasting': {
+          const start = toHhmm(a.start);
+          const end = toHhmm(a.end);
+          if (start && end) {
+            store.setFasting({ enabled: true, windowStart: start, windowEnd: end, targetHours: Math.round(clamp(a.targetHours, 12, 36, 16)) });
+            labels.push(`Eating window ${start}–${end}`);
+          }
+          break;
+        }
+        case 'set_strictness': {
+          const levels: Strictness[] = ['relaxed', 'normal', 'hard', 'extreme'];
+          if (levels.includes(a.level as Strictness)) {
+            store.updateSettings({ strictness: a.level as Strictness });
+            labels.push(`Strictness: ${a.level}`);
+          }
+          break;
+        }
+        case 'plan_day': {
+          emit('openPlanner', {});
+          labels.push('Opening day planner');
+          break;
+        }
+        case 'break_down_goal': {
+          const goal = matchTitle(data.goals || [], a.goalMatch) || (data.goals || []).find((g) => g.current < g.target);
+          if (goal) {
+            emit('planGoal', { goalId: goal.id });
+            labels.push(`Breaking down: ${goal.title}`);
+          } else {
+            emit('toast', { text: 'Add a goal first, then I can break it into tasks.', kind: 'warn' });
+          }
+          break;
+        }
+        case 'build_workout_plan': {
+          emit('planWorkout', {
+            goal: ['strength', 'fatloss', 'flexibility', 'endurance'].includes(String(a.planGoal)) ? String(a.planGoal) : 'strength',
+            level: ['beginner', 'intermediate', 'advanced'].includes(String(a.planLevel)) ? String(a.planLevel) : 'beginner',
+          });
+          labels.push('Building a 7-day plan');
+          break;
+        }
+        case 'start_nap': {
+          const minutes = Number(a.minutes) === 90 ? 90 : 20;
+          emit('navigate', { tab: 'timers' });
+          emit('napLaunch', { minutes });
+          labels.push(`Nap timer: ${minutes}m`);
+          break;
+        }
+        case 'add_shopping': {
+          const item = String(a.item || '').trim().slice(0, 120);
+          if (item) {
+            store.addShoppingItem(item);
+            labels.push(`Shopping: ${item}`);
+          }
+          break;
+        }
+        case 'remove_shopping': {
+          const q = String(a.match || '').trim().toLowerCase();
+          const hit = (data.shopping || []).find((x) => x.toLowerCase().includes(q));
+          if (q && hit) {
+            store.removeShoppingItem(hit);
+            labels.push(`Removed: ${hit}`);
+          }
+          break;
+        }
+        case 'weekly_review': {
+          emit('openReview', {});
+          labels.push('Opening weekly review');
           break;
         }
         default:

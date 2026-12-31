@@ -3,7 +3,7 @@ apply plugin: 'com.android.application'
 // Version is driven by CI (-PcoreVersionCode=N -PcoreVersionName=X.Y.Z) so every GitHub
 // release produces an APK that installs over the previous one as an update.
 def coreVersionCode = (project.findProperty('coreVersionCode') ?: '1').toString().toInteger()
-def coreVersionName = (project.findProperty('coreVersionName') ?: '2.0.0').toString()
+def coreVersionName = (project.findProperty('coreVersionName') ?: '3.0.0').toString()
 
 // Release signing: CI injects a keystore via env vars (never committed). Local builds fall
 // back to the debug keystore so `assembleRelease` always works.

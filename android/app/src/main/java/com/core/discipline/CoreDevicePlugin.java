@@ -30,6 +30,7 @@ import java.util.Map;
  *  - battery optimisation bypass (so the 24/7 coach keeps working with the screen off)
  *  - other-app usage stats ("Phone Reality")
  *  - exact-alarm permission + settings deep links
+ *  - v3: Quick Settings tile taps (check-in / panic) delivered through the launch intent
  */
 @CapacitorPlugin(name = "CoreDevice")
 public class CoreDevicePlugin extends Plugin {
@@ -171,6 +172,31 @@ public class CoreDevicePlugin extends Plugin {
             call.resolve(ret);
         } catch (Exception e) {
             call.reject(e.getMessage());
+        }
+    }
+
+    /**
+     * v3: which Quick Settings tile launched or resumed the app ("checkin" | "panic").
+     * The extra is consumed on first read so it never replays on the next resume.
+     */
+    @PluginMethod
+    public void getLaunchAction(PluginCall call) {
+        try {
+            String action = null;
+            if (getActivity() != null) {
+                Intent intent = getActivity().getIntent();
+                if (intent != null) {
+                    action = intent.getStringExtra("coreAction");
+                    if (action != null) {
+                        intent.removeExtra("coreAction");
+                    }
+                }
+            }
+            JSObject result = new JSObject();
+            result.put("action", action);
+            call.resolve(result);
+        } catch (Exception e) {
+            call.reject("Could not read the launch action: " + e.getMessage());
         }
     }
 

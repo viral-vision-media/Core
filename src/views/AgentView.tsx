@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckSquare,
+  ImagePlus,
   MessageSquareText,
   Mic,
   MicOff,
@@ -13,7 +14,11 @@ import {
 } from 'lucide-react';
 import { useGeminiLiveCoach } from '../hooks/useGeminiLiveCoach';
 import { WeatherState } from '../hooks/useWeather';
-import { CoreData, TTSEngine, UserSettings, VoiceName } from '../types/core';
+import { CoreData, AgentMemoryCategory, AgentMemoryEntry, TTSEngine, UserSettings, VoiceName } from '../types/core';
+import { memoryToText } from '../utils/agentMemory';
+import { v3ContextLines } from '../utils/aiSnapshot';
+import { compressProofImage } from '../utils/discipline';
+import { AgentMemoryPanel } from '../components/v3/AgentMemoryPanel';
 import {
   getAllLocalVoices,
   LocalVoiceOption,
@@ -52,6 +57,8 @@ interface ChatMessage {
   /** v2: which AI provider served the reply. */
   provider?: string;
   local?: boolean;
+  /** v3: a photo the user attached (compressed data URL). */
+  photo?: string;
 }
 
 interface AgentViewProps {
@@ -64,6 +71,10 @@ interface AgentViewProps {
   onToggleTalkative?: () => void;
   /** v2: open the "What are you doing right now?" check-in card. */
   onOpenCheckIn?: (prompt?: string) => void;
+  /** v3: "what the coach knows" panel + photo feedback */
+  onRemember?: (fact: string, category: AgentMemoryCategory, source: AgentMemoryEntry['source']) => void;
+  onForget?: (id: string) => void;
+  onToast?: (text: string, kind?: 'info' | 'success' | 'warn') => void;
 }
 
 const VOICES: Array<{ id: VoiceName; label: string; style: string }> = [
@@ -91,6 +102,8 @@ const QUICK_PROMPTS = [
   'Help me get out of bed right now',
   'I feel a smoking / scroll urge',
   'Log raw garlic & fresh ginger',
+  'Break my goal into tasks',
+  'Plan my day',
 ];
 
 export const AgentView: React.FC<AgentViewProps> = ({
@@ -102,8 +115,16 @@ export const AgentView: React.FC<AgentViewProps> = ({
   onToggleAutoSpeak,
   onToggleTalkative,
   onOpenCheckIn,
+  onRemember,
+  onForget,
+  onToast,
 }) => {
   const aiStore = useAiProfiles();
+  // ---- v3 ----
+  const [photo, setPhoto] = useState<{ dataUrl: string; base64: string; mimeType: string } | null>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
+  const voiceTalkOnRef = useRef(false);
+  const speakingIdRef = useRef<string | null>(null);
   const [voiceTalk, setVoiceTalk] = useState(false);
   const [voiceTalkError, setVoiceTalkError] = useState('');
   const speechRecoRef = useRef<{ stop: () => void } | null>(null);
@@ -111,7 +132,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
     {
       id: 'welcome',
       role: 'assistant',
-      text: `Ready, ${data.settings.name}. I can log anything, change your bedtime or alarm, play your music, write scripts to read aloud, set up medicines and ask what you're doing. Try Voice Talk to speak with me on any provider.`,
+      text: `Ready, ${data.settings.name}. I can log anything, change your bedtime or alarm, play your music, write scripts to read aloud, plan your day, remember what matters to you and ask what you're doing. Send a meal photo and I'll read it. Try Voice Talk to speak with me on any provider.`,
     },
   ]);
   const [input, setInput] = useState('');
@@ -264,6 +285,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
       activityToText(data.activitySamples, today),
       musicLine,
       scriptLine,
+      ...v3ContextLines(data),
     ].join('\n');
   }, [data, weather]);
 
@@ -334,19 +356,22 @@ export const AgentView: React.FC<AgentViewProps> = ({
   );
 
   const sendMessage = useCallback(
-    async (textToSend: string) => {
+    async (textToSend: string, attach?: { dataUrl: string; base64: string; mimeType: string } | null) => {
       const trimmed = textToSend.trim();
-      if (!trimmed || busyRef.current) return;
+      // v3: a pending photo goes with the next message unless the caller says otherwise.
+      const attachment = attach === undefined ? photo : attach;
+      if ((!trimmed && !attachment) || busyRef.current) return;
 
       busyRef.current = true;
       setErrorMsg('');
-      const userMsg: ChatMessage = { id: `u_${Date.now()}`, role: 'user', text: trimmed };
-      const history = [...messagesRef.current, userMsg].filter((m) => !m.error).slice(-10);
+      const userMsg: ChatMessage = { id: `u_${Date.now()}`, role: 'user', text: trimmed || '📷 Photo', photo: attachment?.dataUrl };
+      const history = [...messagesRef.current, { ...userMsg, photo: undefined, text: trimmed || '(sent a photo)' }].filter((m) => !m.error).slice(-10);
       setMessages((prev) => [...prev, userMsg]);
       setInput('');
+      setPhoto(null);
 
-      // Fast zero-token local execution for clear instant logs
-      const localCmd = parseQuickLocalCommand(trimmed);
+      // Fast zero-token local execution for clear instant logs (never for photos)
+      const localCmd = attachment ? null : parseQuickLocalCommand(trimmed);
       if (localCmd) {
         let applied: string[] = [];
         if (localCmd.kind === 'workout_reps') {
@@ -407,6 +432,10 @@ export const AgentView: React.FC<AgentViewProps> = ({
       try {
         const payload = await aiRequest<{ reply?: string; actions?: AgentAction[]; provider?: string }>('/api/agent', {
           message: trimmed,
+          imageBase64: attachment?.base64,
+          mimeType: attachment?.mimeType,
+          strictness: data.settings.strictness || 'normal',
+          memory: memoryToText(data.agentMemory, 12),
           talkative,
           name: data.settings.name,
           timeText: formatTime12h(new Date()),
@@ -448,8 +477,27 @@ export const AgentView: React.FC<AgentViewProps> = ({
         busyRef.current = false;
       }
     },
-    [buildSnapshot, data.settings.autoSpeak, onExecuteActions, speakReply, talkative]
+    [buildSnapshot, data.settings.autoSpeak, data.settings.strictness, onExecuteActions, photo, speakReply, talkative]
   );
+
+  // v3: attach a photo (meal, proof, anything) — compressed locally, sent to a vision-capable provider.
+  const pickPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await compressProofImage(file);
+      const base64 = dataUrl.split(',')[1] || '';
+      if (!base64) throw new Error('empty');
+      setPhoto({ dataUrl, base64, mimeType: dataUrl.match(/^data:([^;]+);/)?.[1] || 'image/jpeg' });
+    } catch {
+      onToast?.('Could not read that photo — try another one.', 'warn');
+    }
+  };
+
+  useEffect(() => {
+    speakingIdRef.current = speakingId;
+  }, [speakingId]);
 
   const toggleLiveVoice = () => {
     unlockAudio();
@@ -471,6 +519,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
     setErrorMsg('');
     setVoiceTalkError('');
     if (voiceTalk) {
+      voiceTalkOnRef.current = false;
       speechRecoRef.current?.stop();
       setVoiceTalk(false);
       return;
@@ -489,9 +538,35 @@ export const AgentView: React.FC<AgentViewProps> = ({
         const said = String(e.results[0][0].transcript || '').trim();
         if (said && !busyRef.current) void sendMessage(said);
       };
-      reco.onerror = () => setVoiceTalkError('Microphone unavailable — check the mic permission.');
-      reco.onend = () => setVoiceTalk(false);
+      reco.onerror = (e) => {
+        const code = String((e as { error?: string } | null)?.error || '');
+        // Silence and interrupts end the capture; the mic re-opens below (continuous mode).
+        if (code === 'no-speech' || code === 'aborted' || code === 'audio-capture') return;
+        setVoiceTalkError('Microphone unavailable — check the mic permission.');
+      };
+      reco.onend = () => {
+        if (!voiceTalkOnRef.current) {
+          setVoiceTalk(false);
+          return;
+        }
+        // v3 Continuous Voice Talk: re-open the mic once the coach has finished answering and speaking,
+        // so the conversation never needs a button press (and the mic never hears its own reply).
+        window.setTimeout(function rearm() {
+          if (!voiceTalkOnRef.current) return;
+          if (busyRef.current || speakingIdRef.current) {
+            window.setTimeout(rearm, 400);
+            return;
+          }
+          try {
+            reco.start();
+          } catch {
+            voiceTalkOnRef.current = false;
+            setVoiceTalk(false);
+          }
+        }, 350);
+      };
       speechRecoRef.current = reco;
+      voiceTalkOnRef.current = true;
       setVoiceTalk(true);
       reco.start();
     } catch {
@@ -499,9 +574,13 @@ export const AgentView: React.FC<AgentViewProps> = ({
     }
   };
 
-  useEffect(() => () => {
-    speechRecoRef.current?.stop();
-  }, []);
+  useEffect(
+    () => () => {
+      voiceTalkOnRef.current = false;
+      speechRecoRef.current?.stop();
+    },
+    []
+  );
 
   useEffect(() => {
     return () => {
@@ -775,6 +854,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
                       : 'bg-slate-100 dark:bg-slate-800/80 text-slate-800 dark:text-slate-100'
                   }`}
                 >
+                  {msg.photo && <img src={msg.photo} alt="Attached photo" className="max-h-44 rounded-xl mb-2 border border-white/10" />}
                   <p>{msg.text}</p>
                   {msg.actions && msg.actions.length > 0 && (
                     <div className="mt-2 pt-2 border-t border-slate-200/70 dark:border-slate-700 text-xs font-mono text-teal-700 dark:text-teal-300 space-y-1">
@@ -800,6 +880,13 @@ export const AgentView: React.FC<AgentViewProps> = ({
           </div>
 
           <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+            {photo && (
+              <div className="inline-flex items-center gap-2 rounded-xl bg-teal-50 dark:bg-teal-500/10 border border-teal-200 dark:border-teal-500/30 p-1.5 pr-2">
+                <img src={photo.dataUrl} alt="Photo to send" className="h-12 w-12 rounded-lg object-cover" />
+                <span className="text-[11px] text-teal-800 dark:text-teal-200">Photo ready — add a caption or just send</span>
+                <button type="button" onClick={() => setPhoto(null)} aria-label="Remove photo" className="p-1 text-teal-700 dark:text-teal-300 hover:text-rose-500">×</button>
+              </div>
+            )}
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
               {QUICK_PROMPTS.map((q) => (
                 <button
@@ -820,16 +907,26 @@ export const AgentView: React.FC<AgentViewProps> = ({
               }}
               className="flex items-center gap-2"
             >
+              <button
+                type="button"
+                onClick={() => photoInputRef.current?.click()}
+                aria-label="Attach a photo"
+                title="Attach a photo (meal, proof, anything) — analysed by your vision AI"
+                className={`h-12 w-12 rounded-2xl border flex items-center justify-center shrink-0 active:scale-95 transition ${photo ? 'border-teal-500 bg-teal-50 dark:bg-teal-500/15 text-teal-600' : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-300 hover:text-teal-600'}`}
+              >
+                <ImagePlus className="w-4 h-4" />
+              </button>
+              <input ref={photoInputRef} type="file" accept="image/*" capture="environment" onChange={(e) => void pickPhoto(e)} className="hidden" />
               <input
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Ask Coach to check stats, log food/workouts, or motivate you…"
+                placeholder="Ask Coach to check stats, log food/workouts, or motivate me…"
                 className="flex-1 min-w-0 h-12 px-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D131B] text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/40"
               />
               <button
                 type="submit"
-                disabled={!input.trim() || textThinking}
+                disabled={(!input.trim() && !photo) || textThinking}
                 aria-label="Send"
                 className="h-12 w-12 rounded-2xl bg-teal-600 text-white flex items-center justify-center hover:bg-teal-700 disabled:opacity-40 active:scale-95 transition"
               >
@@ -838,6 +935,8 @@ export const AgentView: React.FC<AgentViewProps> = ({
             </form>
           </div>
         </section>
+        {/* v3: what the coach knows */}
+        {onRemember && onForget && <AgentMemoryPanel data={data} compact onRemember={onRemember} onForget={onForget} />}
       </div>
     </div>
   );
@@ -848,7 +947,7 @@ interface SpeechReco {
   interimResults: boolean;
   maxAlternatives: number;
   onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onerror: (() => void) | null;
+  onerror: ((e: unknown) => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;

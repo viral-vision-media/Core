@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
+  Gift,
   Camera,
   Check,
   CheckCircle2,
@@ -25,11 +26,19 @@ import {
   CoreData,
   DailyChecklist,
   ExpenseEntry,
+  PenaltyEntry,
   ProofCategory,
+  RewardRequirement,
+  Stake,
+  StakeVerdict,
   TriggerReason,
   UserSettings,
+  WeeklyReview,
 } from '../types/core';
 import { speakCoachSpeech } from '../utils/audio';
+import { RewardsCard, StakesCard } from '../components/v3/StakesRewards';
+import { WeeklyReviewCard } from '../components/v3/WeeklyReviewCard';
+import { ShareCardButton } from '../components/v3/ShareCardButton';
 import { emptyDailyMetrics, toDateKey } from '../utils/date';
 import { BookTrackerCard } from '../components/BookTrackerCard';
 import { ProofVaultSection } from '../components/ProofVaultSection';
@@ -80,9 +89,22 @@ interface DisciplinePageProps {
   onAddBook: (title: string, author: string, totalPages: number) => void;
   onLogBookPages: (bookId: string, pages: number, dateKey?: string) => void;
   onDeleteBook: (bookId: string) => void;
+  /** ---- v3: stakes, rewards, AI weekly review, share card ---- */
+  onToast?: (text: string, kind?: 'info' | 'success' | 'warn') => void;
+  onAddStake?: (rule: string, penalty: string, category?: Stake['category']) => void;
+  onSetStakeVerdict?: (stakeId: string, verdict: StakeVerdict) => void;
+  onToggleStake?: (id: string, active: boolean) => void;
+  onDeleteStake?: (id: string) => void;
+  onLogPenalty?: (entry: Omit<PenaltyEntry, 'id' | 'createdAt'>) => void;
+  onAddReward?: (title: string, requirementType: RewardRequirement, requirementValue: number, subject?: string) => void;
+  onClaimReward?: (id: string) => void;
+  onDeleteReward?: (id: string) => void;
+  onSaveReview?: (review: Omit<WeeklyReview, 'id' | 'createdAt'>) => string;
+  onDeleteReview?: (id: string) => void;
+  onReadReview?: (review: WeeklyReview) => void;
 }
 
-type Section = 'command' | 'challenge' | 'pillars' | 'proof';
+type Section = 'command' | 'commit' | 'challenge' | 'pillars' | 'proof';
 
 const EXPENSE_CATEGORIES: ExpenseEntry['category'][] = ['Food', 'Needs', 'Impulse', 'Bills', 'Other'];
 const TRIGGER_REASONS: TriggerReason[] = ['Bored', 'Tired', 'Stressed', 'Late Night', 'Social'];
@@ -111,6 +133,18 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
   onAddBook,
   onLogBookPages,
   onDeleteBook,
+  onToast,
+  onAddStake,
+  onSetStakeVerdict,
+  onToggleStake,
+  onDeleteStake,
+  onLogPenalty,
+  onAddReward,
+  onClaimReward,
+  onDeleteReward,
+  onSaveReview,
+  onDeleteReview,
+  onReadReview,
 }) => {
   const today = toDateKey();
   const todayMetrics = data.dailyLogs[today] || emptyDailyMetrics();
@@ -323,6 +357,7 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
       <div className="flex gap-1.5 p-1 rounded-2xl bg-slate-200/70 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto no-scrollbar">
         {[
           { id: 'command' as const, label: 'Score & Contracts', icon: Shield },
+          { id: 'commit' as const, label: 'Stakes · Rewards · Review', icon: Gift },
           { id: 'challenge' as const, label: 'Challenges', icon: Flame },
           { id: 'pillars' as const, label: 'Money · Read · Body', icon: Wallet },
           { id: 'proof' as const, label: 'Triggers & Proof', icon: Camera },
@@ -611,6 +646,28 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
               <strong className="text-slate-900 dark:text-white">One Rule Next Week:</strong> {weekly.nextWeekRule}
             </p>
           </section>
+        </div>
+      )}
+
+      {/* ======================================================= */}
+      {/* v3: STAKES, REWARDS, AI WEEKLY REVIEW                  */}
+      {/* ======================================================= */}
+      {section === 'commit' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {onAddStake && onSetStakeVerdict && onToggleStake && onDeleteStake && onLogPenalty && (
+            <StakesCard data={data} onAddStake={onAddStake} onVerdict={onSetStakeVerdict} onLogPenalty={onLogPenalty} onToggleActive={onToggleStake} onDeleteStake={onDeleteStake} />
+          )}
+          {onAddReward && onClaimReward && onDeleteReward && <RewardsCard data={data} onAddReward={onAddReward} onClaim={onClaimReward} onDeleteReward={onDeleteReward} />}
+          {onSaveReview && onDeleteReview && onReadReview && onToast && (
+            <WeeklyReviewCard data={data} onSave={onSaveReview} onReadAloud={onReadReview} onDelete={onDeleteReview} onToast={onToast} />
+          )}
+          {onToast && (
+            <section className="rounded-3xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 p-5 flex flex-col items-start gap-3">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">Share today</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Today's discipline score as an image for your accountability partner or your feed.</p>
+              <ShareCardButton data={data} onToast={onToast} />
+            </section>
+          )}
         </div>
       )}
 

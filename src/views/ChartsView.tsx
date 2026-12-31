@@ -9,13 +9,16 @@ import {
   RadarChart,
 } from '../components/Charts';
 import { CoreData, HabitCategory } from '../types/core';
+const TimeUseTimeline = React.lazy(() => import('../components/v3/TimeUseTimeline').then((m) => ({ default: m.TimeUseTimeline })));
 import { addDays, formatShortDate, getLastNDays, isHabitComplete, toDateKey } from '../utils/date';
 
 interface ChartsViewProps {
   data: CoreData;
+  /** v3: 24-hour time-use strip at the top. */
+  showTimeline?: boolean;
 }
 
-export const ChartsView: React.FC<ChartsViewProps> = ({ data }) => {
+export const ChartsView: React.FC<ChartsViewProps> = ({ data, showTimeline }) => {
   const [range, setRange] = useState<7 | 14 | 30 | 84>(30);
   const [copied, setCopied] = useState(false);
   const [logScope, setLogScope] = useState<'all' | 'pushups'>('all');
@@ -281,6 +284,13 @@ export const ChartsView: React.FC<ChartsViewProps> = ({ data }) => {
           </div>
         </div>
       </div>
+
+      {/* v3: 24-hour time-use timeline + focus hours insight */}
+      {showTimeline && (
+        <React.Suspense fallback={null}>
+          <TimeUseTimeline data={data} />
+        </React.Suspense>
+      )}
 
       {/* Summary metrics */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">

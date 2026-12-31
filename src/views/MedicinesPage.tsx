@@ -5,6 +5,7 @@ import { aiRequest } from '../services/ai';
 import { adherence, dueWindow, foodRuleLabel, medicineStreak, medicinesToText, normalizeHhmmList, stockDaysLeft } from '../utils/medicines';
 import { formatHHMM12h, formatTime12h, toDateKey } from '../utils/date';
 import { speakCoachSpeech } from '../utils/audio';
+const ShoppingCard = React.lazy(() => import('../components/v3/ShoppingCard').then((m) => ({ default: m.ShoppingCard })));
 
 const WEEKDAY_OPTIONS = [
   { d: 0, l: 'রবি' },
@@ -30,6 +31,11 @@ interface MedicinesPageProps {
   onDelete: (id: string) => void;
   onLogDose: (dateKey: string, medicineId: string, time: string, status: 'taken' | 'skipped') => void;
   onNavigate: (tab: string) => void;
+  /** v3: shopping list (refills land here automatically) */
+  onAddShopping?: (item: string) => void;
+  onRemoveShopping?: (item: string) => void;
+  onClearShopping?: () => void;
+  onToast?: (text: string, kind?: 'info' | 'success' | 'warn') => void;
 }
 
 interface FormState {
@@ -54,7 +60,7 @@ interface Analysis {
   disclaimer: string;
 }
 
-export const MedicinesPage: React.FC<MedicinesPageProps> = ({ data, onAdd, onUpdate, onDelete, onLogDose, onNavigate }) => {
+export const MedicinesPage: React.FC<MedicinesPageProps> = ({ data, onAdd, onUpdate, onDelete, onLogDose, onNavigate, onAddShopping, onRemoveShopping, onClearShopping, onToast }) => {
   const now = new Date();
   const today = toDateKey(now);
   const medicines = data.medicines || [];
@@ -269,6 +275,13 @@ export const MedicinesPage: React.FC<MedicinesPageProps> = ({ data, onAdd, onUpd
           </ul>
         )}
       </section>
+
+      {/* v3: shopping list — low stock is added here automatically */}
+      {onAddShopping && onRemoveShopping && onClearShopping && (
+        <React.Suspense fallback={null}>
+          <ShoppingCard items={data.shopping || []} onAdd={onAddShopping} onRemove={onRemoveShopping} onClear={() => { onClearShopping(); onToast?.('Shopping list cleared'); }} />
+        </React.Suspense>
+      )}
 
       {/* AI analysis */}
       <section className="rounded-3xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">

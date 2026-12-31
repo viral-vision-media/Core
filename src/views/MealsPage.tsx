@@ -17,7 +17,8 @@ import {
   Wind,
   Zap,
 } from 'lucide-react';
-import { DailyChecklist, MealEntry, MealType, ShampooTracker } from '../types/core';
+import { DailyChecklist, FastLogs, FastingState, MealEntry, MealType, ShampooTracker } from '../types/core';
+const FastingCard = React.lazy(() => import('../components/v3/FastingCard').then((m) => ({ default: m.FastingCard })));
 import { addDays, formatHHMM12h, toDateKey } from '../utils/date';
 import { aiRequest } from '../services/ai';
 
@@ -41,6 +42,9 @@ interface MealsPageProps {
   calorieGoal?: number;
   proteinGoalGrams?: number;
   shampoo?: ShampooTracker;
+  /** v3 */
+  fasting?: FastingState;
+  fastLogs?: FastLogs;
   onAddMeal: (meal: Omit<MealEntry, 'id'>) => void;
   onDeleteMeal: (id: string) => void;
   onToggleCare: (field: CareField) => void;
@@ -48,6 +52,10 @@ interface MealsPageProps {
   onRemoveShampoo?: (dateKey: string) => void;
   onSetShampooCadence?: (days: number) => void;
   onOpenProof?: () => void;
+  /** v3: fasting window tracker */
+  onFasting?: (patch: Partial<FastingState>) => void;
+  onLogFast?: (hours: number) => void;
+  onClearFast?: (dateKey: string) => void;
 }
 
 interface NutritionScanResult {
@@ -157,6 +165,11 @@ export const MealsPage: React.FC<MealsPageProps> = ({
   onRemoveShampoo,
   onSetShampooCadence,
   onOpenProof,
+  fasting,
+  fastLogs,
+  onFasting,
+  onLogFast,
+  onClearFast,
 }) => {
   const today = toDateKey();
   const [type, setType] = useState<MealType>(() => {
@@ -385,6 +398,13 @@ export const MealsPage: React.FC<MealsPageProps> = ({
           </div>
         </div>
       </div>
+
+      {/* v3: fasting window */}
+      {onFasting && onLogFast && onClearFast && (
+        <React.Suspense fallback={null}>
+          <FastingCard fasting={fasting} fastLogs={fastLogs} onUpdate={onFasting} onLogFast={onLogFast} onClearFast={onClearFast} />
+        </React.Suspense>
+      )}
 
       {/* Daily Calories & Protein Dashboard */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

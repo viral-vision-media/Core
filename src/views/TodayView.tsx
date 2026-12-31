@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   AlarmClock,
   AlertCircle,
@@ -61,6 +61,7 @@ import { aiRequest } from '../services/ai';
 import { useNow } from '../hooks/useAgentExecutor';
 import { HomeV2Widgets } from '../components/HomeV2Widgets';
 import { ROOM_CARE_FIELDS } from '../utils/discipline';
+const TodayPlanCard = lazy(() => import('../components/v3/TodayPlanCard').then((m) => ({ default: m.TodayPlanCard })));
 
 interface NewsItem {
   title: string;
@@ -101,6 +102,9 @@ interface TodayViewProps {
   onOpenBedEscape?: () => void;
   /** v2: log a medicine dose straight from the Home widget. */
   onLogDose?: (dateKey: string, medicineId: string, time: string, status: 'taken' | 'skipped') => void;
+  /** v3: AI day planner (Today's plan card). */
+  onPlanDay?: () => void;
+  onClearDayPlan?: () => void;
 }
 
 export const TodayView: React.FC<TodayViewProps> = ({
@@ -130,6 +134,9 @@ export const TodayView: React.FC<TodayViewProps> = ({
   onOpenBedEscape,
   now: nowProp,
   onOpenCheckIn,
+  onPlanDay,
+  onClearDayPlan,
+  onLogDose,
 }) => {
   // v2 perf: this large tree only re-renders every 15 s; the hero clock ticks on its own.
   const liveNow = useNow(1000);
@@ -672,7 +679,14 @@ export const TodayView: React.FC<TodayViewProps> = ({
       </section>
 
       {/* v2: Now timeline · Coach radar · Time ledger · Medicines */}
-      <HomeV2Widgets data={data} onNavigate={onNavigate} onOpenCheckIn={(prompt) => onOpenCheckIn?.(prompt)} onSpeakLine={(line) => void onSpeakBriefing(line)} />
+      <HomeV2Widgets data={data} onNavigate={onNavigate} onOpenCheckIn={(prompt) => onOpenCheckIn?.(prompt)} onSpeakLine={(line) => void onSpeakBriefing(line)} onLogDose={onLogDose} />
+
+      {/* v3: Today's plan (AI day planner) */}
+      {onPlanDay && onClearDayPlan && (
+        <Suspense fallback={null}>
+          <TodayPlanCard data={data} onPlan={onPlanDay} onClear={onClearDayPlan} />
+        </Suspense>
+      )}
 
       {/* Creative Life-Change Widgets: Bed-Loop Breaker, Quit Clocks, Garlic/Ginger Boosters, Hygiene, Push-Ups, 6L Cap */}
       <LifeWidgets

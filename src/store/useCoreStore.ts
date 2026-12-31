@@ -12,7 +12,19 @@ import {
   DailyChecklist,
   DailyMetrics,
   DoseStatus,
+  AgentMemoryCategory,
+  AgentMemoryEntry,
+  DayPlanItem,
   ExpenseEntry,
+  FastingState,
+  PenaltyEntry,
+  Reward,
+  RewardRequirement,
+  Stake,
+  StakeVerdict,
+  WorkoutPlan,
+  WeeklyReview,
+
   FocusSession,
   Goal,
   Habit,
@@ -33,6 +45,7 @@ import {
   Routine,
   Script,
   ShampooTracker,
+  Strictness,
   Task,
   TriggerLog,
   UserSettings,
@@ -54,6 +67,8 @@ const SAFETY_BACKUP_AT_KEY = 'core_self_improvement_safety_at_v1';
 /** v2: lines older than this are pruned from the AI line cache. */
 const AI_LINE_KEEP_DAYS = 3;
 const ACTIVITY_KEEP = 2000;
+/** v3: the prompt carries at most this many remembered facts. */
+export const AGENT_MEMORY_MAX = 60;
 
 export function getSafetyBackup(): { data: CoreData; savedAt: string } | null {
   try {
@@ -126,6 +141,21 @@ export function normalizeCoreData(input: unknown, fallbackName = 'Friend'): Core
         placeMode: parsed.settings.placeMode || 'Home',
         phoneRealityEnabled: parsed.settings.phoneRealityEnabled ?? false,
         phoneRealityPerAppLimits: parsed.settings.phoneRealityPerAppLimits || {},
+        // ---- v3 defaults. Data saved before v3 has no schemaVersion → that user already set the
+        // app up, so the first-day wizard must not pop up; fresh v3 installs start at version 3.
+        schemaVersion: Math.max(3, Number(parsed.settings.schemaVersion) || 0),
+        onboarded: parsed.settings.onboarded ?? parsed.settings.schemaVersion === undefined,
+        strictness: isStrictness(parsed.settings.strictness) ? parsed.settings.strictness : 'normal',
+        coachInitiative: parsed.settings.coachInitiative ?? true,
+        aiPersonalNudges: parsed.settings.aiPersonalNudges ?? true,
+        digitalSunset: parsed.settings.digitalSunset ?? true,
+        surpriseAudits:
+          parsed.settings.surpriseAudits ??
+          (parsed.settings.strictness === 'hard' || parsed.settings.strictness === 'extreme'),
+        proteinByWeight: parsed.settings.proteinByWeight ?? true,
+        waterByHeat: parsed.settings.waterByHeat ?? true,
+        haptics: parsed.settings.haptics ?? true,
+        pinLockEnabled: parsed.settings.pinLockEnabled ?? false,
         modules: {
           ...fallback.settings.modules,
           ...(parsed.settings.modules || {}),
@@ -212,8 +242,26 @@ export function normalizeCoreData(input: unknown, fallbackName = 'Friend'): Core
       activitySamples: Array.isArray(parsed.activitySamples) ? parsed.activitySamples.filter((s) => s && typeof s.activity === 'string').slice(0, ACTIVITY_KEEP) : [],
       aiLines: parsed.aiLines && typeof parsed.aiLines === 'object' && parsed.aiLines.days && typeof parsed.aiLines.days === 'object' ? { days: parsed.aiLines.days } : { days: {} },
       appUsage: parsed.appUsage && typeof parsed.appUsage === 'object' ? parsed.appUsage : {},
+      // ---- v3 ----
+      stakes: Array.isArray(parsed.stakes) ? parsed.stakes.filter((x) => x && typeof x.rule === 'string') : [],
+      stakeLogs: parsed.stakeLogs && typeof parsed.stakeLogs === 'object' ? parsed.stakeLogs : {},
+      penalties: Array.isArray(parsed.penalties) ? parsed.penalties.filter((x) => x && typeof x.label === 'string') : [],
+      rewards: Array.isArray(parsed.rewards) ? parsed.rewards.filter((x) => x && typeof x.title === 'string') : [],
+      fasting: { ...createEmptyData().fasting!, ...(parsed.fasting || {}) },
+      fastLogs: parsed.fastLogs && typeof parsed.fastLogs === 'object' ? parsed.fastLogs : {},
+      workoutPlan: parsed.workoutPlan && typeof parsed.workoutPlan === 'object' ? parsed.workoutPlan : null,
+      dayPlans: parsed.dayPlans && typeof parsed.dayPlans === 'object' ? parsed.dayPlans : {},
+      agentMemory: Array.isArray(parsed.agentMemory) ? parsed.agentMemory.filter((x) => x && typeof x.fact === 'string').slice(0, AGENT_MEMORY_MAX) : [],
+      weeklyReviews: Array.isArray(parsed.weeklyReviews) ? parsed.weeklyReviews.filter((x) => x && typeof x.summary === 'string').slice(0, 52) : [],
+      audits: parsed.audits && typeof parsed.audits === 'object' ? parsed.audits : {},
+      refill: { notifiedAtStock: { ...(parsed.refill?.notifiedAtStock || {}) } },
+      shopping: Array.isArray(parsed.shopping) ? parsed.shopping.filter((x) => typeof x === 'string') : [],
     };
   }
+}
+
+function isStrictness(value: unknown): value is Strictness {
+  return value === 'relaxed' || value === 'normal' || value === 'hard' || value === 'extreme';
 }
 
 /** Strict shape check so a random JSON file can never be imported as a backup. */
@@ -233,9 +281,9 @@ export function looksLikeCoreBackup(input: unknown): input is Partial<CoreData> 
 function loadInitialData(): CoreData {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return createSeedData();
+    if (!raw) return normalizeCoreData(createSeedData()) || createSeedData();
     const normalized = normalizeCoreData(JSON.parse(raw));
-    return normalized || createSeedData();
+    return normalized || normalizeCoreData(createSeedData()) || createSeedData();
   } catch {
     return createSeedData();
   }
@@ -755,8 +803,9 @@ export function useCoreStore() {
   }, []);
 
   // Reminders
-  const addReminder = useCallback((rem: Omit<Reminder, 'id'>) => {
-    const next: Reminder = { ...rem, id: createId('rem') };
+  /** `id` is optional so planners can link back to the reminder they created. */
+  const addReminder = useCallback((rem: Omit<Reminder, 'id'> & { id?: string }) => {
+    const next: Reminder = { ...rem, id: rem.id || createId('rem') };
     setData((prev) => ({ ...prev, reminders: [next, ...prev.reminders] }));
   }, []);
 
@@ -1642,6 +1691,180 @@ export function useCoreStore() {
     []
   );
 
+  // ---- v3 commitment stakes + penalty ledger ----
+  const addStake = useCallback((rule: string, penalty: string, category: Stake['category'] = 'Habit') => {
+    const item: Stake = {
+      id: createId('stake'),
+      rule: rule.trim().slice(0, 160),
+      penalty: penalty.trim().slice(0, 160),
+      category,
+      active: true,
+      misses: 0,
+      createdAt: new Date().toISOString(),
+    };
+    setData((prev) => ({ ...prev, stakes: [item, ...(prev.stakes || [])] }));
+    return item.id;
+  }, []);
+
+  const updateStake = useCallback((id: string, patch: Partial<Stake>) => {
+    setData((prev) => ({ ...prev, stakes: (prev.stakes || []).map((s) => (s.id === id ? { ...s, ...patch } : s)) }));
+  }, []);
+
+  const deleteStake = useCallback((id: string) => {
+    setData((prev) => ({ ...prev, stakes: (prev.stakes || []).filter((s) => s.id !== id) }));
+  }, []);
+
+  /** Mark a stake kept or broken for a day (default today). Breaking it increments `misses`. */
+  const setStakeVerdict = useCallback((stakeId: string, verdict: StakeVerdict, dateKey = toDateKey()) => {
+    setData((prev) => {
+      const day = { ...(prev.stakeLogs?.[dateKey] || {}) };
+      const before = day[stakeId];
+      day[stakeId] = verdict;
+      const delta = verdict === 'broke' && before !== 'broke' ? 1 : verdict === 'kept' && before === 'broke' ? -1 : 0;
+      return {
+        ...prev,
+        stakeLogs: { ...prev.stakeLogs, [dateKey]: day },
+        stakes: (prev.stakes || []).map((s) => (s.id === stakeId && delta ? { ...s, misses: Math.max(0, s.misses + delta) } : s)),
+      };
+    });
+  }, []);
+
+  const logPenalty = useCallback((entry: Omit<PenaltyEntry, 'id' | 'createdAt'>) => {
+    const item: PenaltyEntry = { ...entry, id: createId('pen'), createdAt: new Date().toISOString() };
+    setData((prev) => ({ ...prev, penalties: [item, ...(prev.penalties || []).slice(0, 200)] }));
+    return item.id;
+  }, []);
+
+  const deletePenalty = useCallback((id: string) => {
+    setData((prev) => ({ ...prev, penalties: (prev.penalties || []).filter((p) => p.id !== id) }));
+  }, []);
+
+  // ---- v3 rewards ----
+  const addReward = useCallback((title: string, requirementType: RewardRequirement, requirementValue: number, subject?: string) => {
+    const item: Reward = {
+      id: createId('rwd'),
+      title: title.trim().slice(0, 120),
+      requirementType,
+      requirementValue: Math.max(1, Math.round(requirementValue)),
+      subject: subject?.trim().slice(0, 120),
+      claimed: false,
+      createdAt: new Date().toISOString(),
+    };
+    setData((prev) => ({ ...prev, rewards: [item, ...(prev.rewards || [])] }));
+    return item.id;
+  }, []);
+
+  const deleteReward = useCallback((id: string) => {
+    setData((prev) => ({ ...prev, rewards: (prev.rewards || []).filter((r) => r.id !== id) }));
+  }, []);
+
+  const claimReward = useCallback((id: string) => {
+    setData((prev) => ({ ...prev, rewards: (prev.rewards || []).map((r) => (r.id === id ? { ...r, claimed: true, claimedAt: new Date().toISOString() } : r)) }));
+  }, []);
+
+  // ---- v3 fasting ----
+  const setFasting = useCallback((patch: Partial<FastingState>) => {
+    setData((prev) => ({ ...prev, fasting: { ...createEmptyData().fasting!, ...(prev.fasting || {}), ...patch } }));
+  }, []);
+
+  const logFast = useCallback((hours: number, dateKey = toDateKey()) => {
+    setData((prev) => ({
+      ...prev,
+      fastLogs: { ...prev.fastLogs, [dateKey]: { hours: Math.max(0, Math.min(48, Math.round(hours * 10) / 10)), endedAt: new Date().toISOString() } },
+    }));
+  }, []);
+
+  const clearFast = useCallback((dateKey: string) => {
+    setData((prev) => {
+      const next = { ...prev.fastLogs };
+      delete next[dateKey];
+      return { ...prev, fastLogs: next };
+    });
+  }, []);
+
+  // ---- v3 workout plan ----
+  const setWorkoutPlan = useCallback((plan: WorkoutPlan | null) => {
+    setData((prev) => ({ ...prev, workoutPlan: plan }));
+  }, []);
+
+  // ---- v3 day plan ----
+  const setDayPlan = useCallback((dateKey: string, items: DayPlanItem[]) => {
+    setData((prev) => {
+      const next = { ...prev.dayPlans };
+      if (items.length === 0) delete next[dateKey];
+      else next[dateKey] = items;
+      // Keep only the current + previous week of plans so storage stays small.
+      const cutoff = new Date();
+      cutoff.setDate(cutoff.getDate() - 14);
+      const cutKey = toDateKey(cutoff);
+      for (const key of Object.keys(next)) if (key < cutKey) delete next[key];
+      return { ...prev, dayPlans: next };
+    });
+  }, []);
+
+  // ---- v3 agent memory ----
+  const rememberFact = useCallback((fact: string, category: AgentMemoryCategory, source: AgentMemoryEntry['source'] = 'ai', importance = 50) => {
+    const clean = fact.trim().replace(/\s+/g, ' ').slice(0, 200);
+    if (clean.length < 3) return null;
+    setData((prev) => {
+      const existing = prev.agentMemory || [];
+      const lower = clean.toLowerCase();
+      const match = existing.find((e) => e.fact.toLowerCase() === lower || e.fact.toLowerCase().includes(lower) || lower.includes(e.fact.toLowerCase()));
+      if (match) {
+        return { ...prev, agentMemory: existing.map((e) => (e.id === match.id ? { ...e, fact: clean, category, importance: Math.max(e.importance || 0, importance) } : e)) };
+      }
+      return { ...prev, agentMemory: [{ id: createId('mem'), fact: clean, category, source, importance, createdAt: new Date().toISOString() }, ...existing].slice(0, AGENT_MEMORY_MAX) };
+    });
+    return clean;
+  }, []);
+
+  const forgetFact = useCallback((match: string) => {
+    const lower = match.trim().toLowerCase();
+    setData((prev) => ({ ...prev, agentMemory: (prev.agentMemory || []).filter((e) => !(e.id === match || e.fact.toLowerCase().includes(lower))) }));
+  }, []);
+
+  // ---- v3 weekly review, audits, refill, shopping ----
+  const addWeeklyReview = useCallback((review: Omit<WeeklyReview, 'id' | 'createdAt'>) => {
+    const item: WeeklyReview = { ...review, id: createId('rev'), createdAt: new Date().toISOString() };
+    setData((prev) => ({ ...prev, weeklyReviews: [item, ...(prev.weeklyReviews || []).filter((r) => r.weekKey !== review.weekKey)] }));
+    return item.id;
+  }, []);
+
+  const deleteWeeklyReview = useCallback((id: string) => {
+    setData((prev) => ({ ...prev, weeklyReviews: (prev.weeklyReviews || []).filter((r) => r.id !== id) }));
+  }, []);
+
+  const setReviewScript = useCallback((reviewId: string, scriptId: string) => {
+    setData((prev) => ({ ...prev, weeklyReviews: (prev.weeklyReviews || []).map((r) => (r.id === reviewId ? { ...r, scriptId } : r)) }));
+  }, []);
+
+  const bumpAudit = useCallback((dateKey = toDateKey()) => {
+    setData((prev) => ({ ...prev, audits: { ...prev.audits, [dateKey]: ((prev.audits || {})[dateKey] || 0) + 1 } }));
+  }, []);
+
+  const setRefillNotified = useCallback((medicineId: string, stock: number) => {
+    setData((prev) => ({ ...prev, refill: { notifiedAtStock: { ...(prev.refill?.notifiedAtStock || {}), [medicineId]: stock } } }));
+  }, []);
+
+  const addShoppingItem = useCallback((item: string) => {
+    const clean = item.trim().slice(0, 120);
+    if (!clean) return;
+    setData((prev) => {
+      const list = prev.shopping || [];
+      if (list.some((x) => x.toLowerCase() === clean.toLowerCase())) return prev;
+      return { ...prev, shopping: [clean, ...list].slice(0, 60) };
+    });
+  }, []);
+
+  const removeShoppingItem = useCallback((item: string) => {
+    setData((prev) => ({ ...prev, shopping: (prev.shopping || []).filter((x) => x !== item) }));
+  }, []);
+
+  const clearShopping = useCallback(() => setData((prev) => ({ ...prev, shopping: [] })), []);
+
+  /** Replaces the whole data set with an already-shaped object (onboarding pack merge). */
+  const replaceData = useCallback((next: CoreData) => setData(next), []);
+
   // Memoised so consumers that list `store` in effect deps only re-run when data actually changes.
   return useMemo(
     () => ({
@@ -1749,6 +1972,32 @@ export function useCoreStore() {
     logAppUsage,
     mergeAppUsage,
     setQuitPlan,
+    // v3
+    addStake,
+    updateStake,
+    deleteStake,
+    setStakeVerdict,
+    logPenalty,
+    deletePenalty,
+    addReward,
+    deleteReward,
+    claimReward,
+    setFasting,
+    logFast,
+    clearFast,
+    setWorkoutPlan,
+    setDayPlan,
+    rememberFact,
+    forgetFact,
+    addWeeklyReview,
+    setReviewScript,
+    deleteWeeklyReview,
+    bumpAudit,
+    setRefillNotified,
+    addShoppingItem,
+    removeShoppingItem,
+    clearShopping,
+    replaceData,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [data]

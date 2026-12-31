@@ -14,6 +14,8 @@ export interface CoreDevicePlugin {
   requestExactAlarms(): Promise<void>;
   openNotificationSettings(): Promise<void>;
   openAppSettings(): Promise<void>;
+  /** v3: Quick Settings tile tap that launched / resumed the app (consumed once). */
+  getLaunchAction(): Promise<{ action: string | null }>;
 }
 
 export const CoreDevice = registerPlugin<CoreDevicePlugin>('CoreDevice');

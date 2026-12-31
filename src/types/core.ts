@@ -579,6 +579,143 @@ export type TrainingDiscipline =
   | 'Stretching'
   | 'Meditation';
 
+// ---- v3 ----
+export type Strictness = 'relaxed' | 'normal' | 'hard' | 'extreme';
+
+/** "If I break X, consequence Y" — checked daily and by the Night Audit. */
+export interface Stake {
+  id: string;
+  rule: string;
+  penalty: string;
+  category: 'Health' | 'Focus' | 'Money' | 'Sleep' | 'Habit' | 'Other';
+  active: boolean;
+  misses: number;
+  createdAt: string; // ISO
+}
+
+export type StakeVerdict = 'kept' | 'broke';
+/** stakeLogs[dateKey][stakeId] = kept | broke */
+export type StakeLog = Record<string, Record<string, StakeVerdict>>;
+
+export interface PenaltyEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  stakeId?: string;
+  label: string;
+  /** Optional money value of the penalty (e.g. fine to your savings jar). */
+  amount?: number;
+  createdAt: string; // ISO
+}
+
+export type RewardRequirement = 'streak' | 'cleanDays' | 'score' | 'checkins';
+
+export interface Reward {
+  id: string;
+  title: string;
+  requirementType: RewardRequirement;
+  requirementValue: number;
+  /** Optional habit / quit-clock title the streak or clean days refer to. */
+  subject?: string;
+  claimed: boolean;
+  claimedAt?: string; // ISO
+  createdAt: string; // ISO
+}
+
+export interface FastingState {
+  enabled: boolean;
+  /** Eating window (24h). Fasting is everything outside it. */
+  windowStart: string; // HH:MM
+  windowEnd: string; // HH:MM
+  /** Planned fast length in hours (default 16). */
+  targetHours: number;
+}
+
+export interface FastLog {
+  hours: number;
+  startedAt?: string; // ISO
+  endedAt: string; // ISO
+}
+
+/** fastLogs[dateKey] = completed fast logged that day */
+export type FastLogs = Record<string, FastLog>;
+
+export interface WorkoutPlanDay {
+  title: string;
+  exerciseIds: string[];
+  sets: number;
+  reps: number;
+}
+
+export interface WorkoutPlan {
+  goal: 'strength' | 'fatloss' | 'flexibility' | 'endurance';
+  level: 'beginner' | 'intermediate' | 'advanced';
+  /** weekday 0 (Sun) … 6 (Sat) → session; empty array = rest day */
+  days: Record<string, WorkoutPlanDay | null>;
+  notes?: string;
+  createdAt: string; // ISO
+}
+
+export type DayPlanCategory =
+  | 'Water'
+  | 'Breathing'
+  | 'Gym'
+  | 'Focus'
+  | 'Sleep'
+  | 'Stoic'
+  | 'Meal'
+  | 'Care'
+  | 'Room'
+  | 'Wake'
+  | 'Posture'
+  | 'Medicine'
+  | 'Activity'
+  | 'General';
+
+export interface DayPlanItem {
+  time: string; // HH:MM
+  title: string;
+  category: DayPlanCategory;
+  aiNote?: string;
+  reminderId?: string;
+}
+
+export type DayPlan = Record<string, DayPlanItem[]>; // dateKey → items
+
+export type AgentMemoryCategory = 'goal' | 'struggle' | 'preference' | 'health' | 'routine' | 'other';
+
+/** Something the coach learned about the user (facts the agent judges worth keeping). */
+export interface AgentMemoryEntry {
+  id: string;
+  fact: string;
+  category: AgentMemoryCategory;
+  createdAt: string; // ISO
+  source: 'ai' | 'user';
+  /** Relevance score so the prompt only carries the most useful facts (0-100). */
+  importance?: number;
+}
+
+export interface WeeklyReview {
+  id: string;
+  /** ISO week key like "2026-W01" */
+  weekKey: string;
+  title: string;
+  summary: string;
+  wins: string[];
+  misses: string[];
+  plan: string[];
+  createdAt: string; // ISO
+  /** Script created to read the review aloud (Script Library). */
+  scriptId?: string;
+}
+
+/** Per-day counts of surprise audits already run. */
+export type AuditLog = Record<string, number>;
+
+export interface RefillState {
+  /** medicineId → stock level when the user was last notified (re-notify only after a change). */
+  notifiedAtStock: Record<string, number>;
+}
+
 export interface TrainingSlot {
   id: string;
   label: 'Morning' | 'Evening' | 'Night';
@@ -659,6 +796,27 @@ export interface UserSettings {
   // ---- v2 screen reality (Android usage stats) ----
   phoneRealityEnabled?: boolean; // default false — needs Usage Access
   phoneRealityPerAppLimits?: Record<string, number>; // package -> minutes/day
+  // ---- v3 ----
+  /** Data shape version: 3 from this release on. Absent on data saved by v1/v2. */
+  schemaVersion?: number;
+  /** First-day wizard completed (existing users count as onboarded). */
+  onboarded?: boolean;
+  strictness?: Strictness;
+  /** Coach decides what to do at check-in intervals (speak / ask / remind) instead of always asking. */
+  coachInitiative?: boolean;
+  /** Ask the AI for a personal nudge line when a coach rule fires (budget-aware) instead of the static line. */
+  aiPersonalNudges?: boolean;
+  /** Wind-down nudge at bedtime −60 and a dimming, locked screen at bedtime −30. */
+  digitalSunset?: boolean;
+  /** Random strict photo-proof check-ins (default on for Hard / Extreme strictness). */
+  surpriseAudits?: boolean;
+  /** Daily protein goal follows the latest body weight (1.8 g / kg) when on. */
+  proteinByWeight?: boolean;
+  /** More water (+500 ml goal) on hot days (≥ 30 °C). */
+  waterByHeat?: boolean;
+  haptics?: boolean;
+  /** Lock the app on launch with a PIN (hash lives outside backups). */
+  pinLockEnabled?: boolean;
   modules: ModuleToggles;
 }
 
@@ -702,4 +860,18 @@ export interface CoreData {
   aiLines?: AiLineCache;
   /** v2 app-usage snapshots (per-day, per-package foreground minutes) when Phone Reality is on. */
   appUsage?: Record<string, Record<string, number>>;
+  // ---- v3 ----
+  stakes?: Stake[];
+  stakeLogs?: StakeLog;
+  penalties?: PenaltyEntry[];
+  rewards?: Reward[];
+  fasting?: FastingState;
+  fastLogs?: FastLogs;
+  workoutPlan?: WorkoutPlan | null;
+  dayPlans?: DayPlan;
+  agentMemory?: AgentMemoryEntry[];
+  weeklyReviews?: WeeklyReview[];
+  audits?: AuditLog;
+  refill?: RefillState;
+  shopping?: string[];
 }

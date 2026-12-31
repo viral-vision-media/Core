@@ -254,3 +254,25 @@
   will-change: auto;
 }
 
+/* ---- v3: printable monthly report (Backups & export) ---- */
+@media print {
+  html.print-report body * {
+    visibility: hidden;
+  }
+  html.print-report .report-print,
+  html.print-report .report-print * {
+    visibility: visible;
+  }
+  html.print-report .report-print {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    background: #fff;
+    color: #111;
+    overflow: visible;
+  }
+  html.print-report .report-print [data-print-hide] {
+    display: none !important;
+  }
+}

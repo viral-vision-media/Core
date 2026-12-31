@@ -34,6 +34,9 @@ interface DisciplineLockModalProps {
   now: Date;
   speaking: boolean;
   frictionDelaySeconds?: number;
+  /** v3: Hard / Extreme strictness removes the snooze control. */
+  snoozeAllowed?: boolean;
+  snoozeMinutes?: number;
   onSpeakText: (text: string) => void;
   onComplete: () => void;
   onSnooze: (minutes: number) => void;
@@ -69,6 +72,8 @@ export const DisciplineLockModal: React.FC<DisciplineLockModalProps> = ({
   now,
   speaking,
   frictionDelaySeconds = 30,
+  snoozeAllowed = true,
+  snoozeMinutes = 10,
   onSpeakText,
   onComplete,
   onSnooze,
@@ -93,8 +98,8 @@ export const DisciplineLockModal: React.FC<DisciplineLockModalProps> = ({
       setMode('math');
     }
     const isStrict = Boolean(alert.reminder?.strict) || alert.kind === 'night' || alert.kind === 'screentime';
-    setSnoozeUnlockIn(isStrict ? Math.max(0, Math.min(60, frictionDelaySeconds)) : 0);
-  }, [alert?.kind, alert?.title, alert?.alarmEndsAt, alert?.reminder?.strict, frictionDelaySeconds]);
+    setSnoozeUnlockIn(!snoozeAllowed ? 0 : isStrict ? Math.max(0, Math.min(120, frictionDelaySeconds)) : 0);
+  }, [alert?.kind, alert?.title, alert?.alarmEndsAt, alert?.reminder?.strict, frictionDelaySeconds, snoozeAllowed]);
 
   useEffect(() => {
     if (!alert || snoozeUnlockIn <= 0) return;
@@ -450,15 +455,17 @@ export const DisciplineLockModal: React.FC<DisciplineLockModalProps> = ({
                 >
                   Mark Checked In
                 </button>
-                <button
-                  type="button"
-                  disabled={snoozeUnlockIn > 0}
-                  onClick={() => onSnooze(10)}
-                  className="px-4 h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 disabled:opacity-60 whitespace-nowrap shrink-0"
-                >
-                  <ShieldAlert className="w-3.5 h-3.5 text-amber-500" />
-                  {snoozeUnlockIn > 0 ? `Snooze locked (${snoozeUnlockIn}s)` : 'Snooze 10m'}
-                </button>
+                {snoozeAllowed && (
+                  <button
+                    type="button"
+                    disabled={snoozeUnlockIn > 0}
+                    onClick={() => onSnooze(snoozeMinutes)}
+                    className="px-4 h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 disabled:opacity-60 whitespace-nowrap shrink-0"
+                  >
+                    <ShieldAlert className="w-3.5 h-3.5 text-amber-500" />
+                    {snoozeUnlockIn > 0 ? `Snooze locked (${snoozeUnlockIn}s)` : `Snooze ${snoozeMinutes}m`}
+                  </button>
+                )}
               </div>
               {category === 'Wake' && (
                 <button

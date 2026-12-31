@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v3: Quick Settings tile icon (same mark as the app: teal ring on a dark tile). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="32"
+    android:viewportHeight="32">
+    <path android:fillColor="#00000000" android:pathData="M0,0h32v32h-32z" />
+    <path
+        android:fillColor="#FF14B8A6"
+        android:pathData="M16,7a9,9 0 1,0 9,9h-2.8a6.2,6.2 0 1,1 -6.2,-6.2z" />
+    <path android:fillColor="#FF14B8A6" android:pathData="M16,12.6a3.4,3.4 0 1,0 3.4,3.4a3.4,3.4 0 0,0 -3.4,-3.4z" />
+</vector>

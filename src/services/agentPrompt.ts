@@ -12,6 +12,10 @@ export interface AgentPromptInput {
   weatherLine?: string;
   place?: string;
   snapshot: string;
+  /** v3: strictness-dependent tone line (utils/strictness.toneInstruction). */
+  tone?: string;
+  /** v3: remembered facts about the user (utils/agentMemory.memoryToText). */
+  memory?: string;
 }
 
 const PERSONA_FULL = [
@@ -44,6 +48,9 @@ export function buildAgentSystemPrompt(input: AgentPromptInput): string {
     input.weatherLine ? `Weather: ${input.weatherLine}.` : '',
     input.place && input.place !== 'Other' ? `User's current place mode: ${input.place}.` : '',
     `Live Core Snapshot:\n${input.snapshot}`,
+    'v3 tools to remember: remember_fact (durable personal facts the user shares: goals, struggles, health notes, preferences — keep it to what matters), plan_day (AI plans the day), break_down_goal, build_workout_plan, add_stake (commitment with a consequence), log_stake (kept/broke), add_reward, log_fast, set_fasting, set_strictness, start_nap, add_shopping.',
+    input.tone || '',
+    input.memory || '',
   ].filter(Boolean);
   return [...persona, style, ...habits, '', buildActionProtocol(input.compact)].join('\n\n');
 }

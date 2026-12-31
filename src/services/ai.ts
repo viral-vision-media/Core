@@ -223,10 +223,12 @@ async function callServer<T>(path: string, body: unknown, timeoutMs: number): Pr
 // Capability routing
 // ---------------------------------------------------------------------------
 
-function capabilityFor(path: string): AiCapability {
+/** Capability a request needs. A photo in the agent chat needs a vision-capable profile. */
+export function capabilityFor(path: string, body?: Json): AiCapability {
   if (path === '/api/voice/speak') return 'tts';
   if (path === '/api/voice/transcribe') return 'stt';
   if (path === '/api/nutrition/analyze' || path === '/api/proof/verify') return 'vision';
+  if (path === '/api/agent' && body && typeof body.imageBase64 === 'string' && body.imageBase64) return 'vision';
   return 'chat';
 }
 
@@ -239,6 +241,11 @@ const V2_ONLY_PATHS = new Set([
   '/api/coach/quit-review',
   '/api/coach/phone-review',
   '/api/coach/lines-batch',
+  // v3
+  '/api/coach/initiative',
+  '/api/coach/weekly-review',
+  '/api/workout/plan',
+  '/api/goal/breakdown',
 ]);
 
 let transportPromise: Promise<typeof import('./aiTransport')> | null = null;
@@ -252,7 +259,7 @@ async function callDirect<T>(path: string, body: Json, opts: AiRequestOptions): 
   const { handleDirect } = await loadTransport();
   const profiles = getAiProfiles();
   const usage = getAiUsage();
-  const cap = capabilityFor(path);
+  const cap = capabilityFor(path, body);
   const background = Boolean(opts.background);
   let candidates = opts.profileId ? profiles.filter((p) => p.id === opts.profileId) : rankProfiles(profiles, usage, cap, { background });
   if (path === '/api/news') candidates = candidates.filter((p) => p.provider === 'gemini');

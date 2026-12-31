@@ -2,11 +2,11 @@
 
 <img src="public/pwa-512x512.png" alt="Core" width="96" height="96" />
 
-# Core v2
+# Core v3
 
 ### The 24/7 AI discipline coach that lives on your phone.
 
-**Multi-provider AI agent · medicines · scoped music · AI scripts · activity check-ins · habits · hard alarms · quit clocks · workouts · sleep — offline-first, no account, no ads, your data never leaves your device.**
+**First-day wizard · strictness levels · stakes & rewards · surprise audits · a coach that decides, remembers and plans · multi-provider AI · medicines · scoped music · habits · hard alarms · quit clocks · workouts · sleep — offline-first, no account, no ads, your data never leaves your device.**
 
 [![Download APK](https://img.shields.io/badge/Android-Download%20APK-14B8A6?style=for-the-badge&logo=android&logoColor=white)](https://github.com/viral-vision-media/Core/releases/latest)
 [![Latest release](https://img.shields.io/github/v/release/viral-vision-media/Core?style=flat-square&color=0F172A)](https://github.com/viral-vision-media/Core/releases/latest)
@@ -24,7 +24,8 @@
 1. Open the **[latest release](https://github.com/viral-vision-media/Core/releases/latest)**.
 2. Download **`Core-vX.Y.Z.apk`**.
 3. Open the file and tap **Install** (allow *Install from this source*).
-4. Open Core. On first launch it asks for the permissions the 24/7 coach needs — notifications, exact alarms and "ignore battery optimisation". Android 7.0+.
+4. Open Core. The **first-day wizard** sets you up in about two minutes (name, sleep, goals, a starter pack, how hard it should push, an AI key), then asks for the permissions the 24/7 coach needs — notifications, exact alarms and "ignore battery optimisation". Android 7.0+.
+5. Optional: edit the Quick Settings shade and drag in **Core check-in** and **Core panic reset** — one tap opens the check-in card or the 90-second panic reset.
 
 Every release is signed with the same release key, so a new version **installs as an update over the old one** — history, photos, music and settings stay intact. A `.sha256` file ships with each APK.
 
@@ -51,7 +52,7 @@ Base URL, model ids, TTS voice and STT model are all editable. Keys stay on the 
 
 The brain wants comfort. Most self-improvement apps are trackers — they record what you did and hope you do better tomorrow. **Core is a discipline system** that puts a structure in front of every moment where willpower fails, and an AI coach that *acts* instead of just talking.
 
-| The moment | What Core v2 does |
+| The moment | What Core v3 does |
 |---|---|
 | You reach for the phone at 6 a.m. | Hard alarm lock (math / *I AM AWAKE*), loudness overdrive, your own song, a spoken wake-up briefing — and it still rings while the phone is off. |
 | You are still in bed scrolling | Bed-Loop Breaker: 60-second escape mission, daytime "you're in bed" voice alerts, streaks. |
@@ -67,7 +68,22 @@ Underneath it all is a **Discipline Score (0–100)** computed daily from habits
 
 ---
 
-## 🧭 Everything inside Core v2
+## 🆕 What v3 adds
+
+| Area | New in v3 |
+|---|---|
+| **Day one** | First-day wizard · starter packs (Morning Ritual, Student, Athlete, Quit Phone, Early Bird) |
+| **How hard it pushes** | **Strictness levels** Relaxed → Extreme: dismiss friction, snooze rules, check-in cadence, coach tone, alarm boost, surprise-audit count |
+| **Skin in the game** | **Commitment stakes** + penalty ledger · **rewards** unlocked by streaks / clean days / score · **surprise photo audits** · **Digital Sunset** |
+| **A coach that decides** | **Coach initiative** (speak / ask / remind / stay quiet) · **agent memory** ("what the coach knows") · **day planner** · **weekly deep review** · **AI 7-day workout plan** · goal breakdown · **photo in chat** · personal nudge lines · **Continuous Voice Talk** |
+| **Body** | **Sleep debt** (14 days) · naps 20 / 90 min · **fasting window** · protein by body weight · refill → **shopping list** · focus-hours insight |
+| **Insights & system** | **24-hour time-use strip** · **command palette** (Ctrl-K) · **share card PNG** · **PIN lock** · **backup snapshots + CSV + printable monthly report** · haptics · **Android Quick Settings tiles** |
+
+Full details in [CHANGELOG.md](CHANGELOG.md); what is queued next in [docs/ROADMAP.md](docs/ROADMAP.md).
+
+---
+
+## 🧭 Everything inside Core v3
 
 ### 🏠 Home — the cockpit
 - Live clock, discipline ring, body pulse, weather-aware coaching.
@@ -162,26 +178,34 @@ Every push to `main` runs **Build Android APK**: typecheck → tests → web bui
 
 ```
 ├─ src/
-│  ├─ App.tsx                     # shell: scheduler tick, medicine safety-net, check-ins, milestones, bus, music bar
+│  ├─ App.tsx                     # shell: scheduler tick, medicine safety-net, check-ins, coach initiative, audits, sunset, bus, music bar
 │  ├─ views/                      # one file per screen (Today, Medicines, Music, Scripts, Gym, Sleep…)
 │  ├─ components/                  # AiProvidersPanel, HomeV2Widgets, MusicPlayerBar, CoachCheckInModal, PermissionsCenter…
+│  │   └─ v3/                     # OnboardingWizard, DayPlannerModal, SurpriseAuditModal, CommandPalette, AppLockGate, StrictnessCard, BackupsCard…
 │  ├─ store/useCoreStore.ts        # single data store + persistence + backup normalisation
 │  ├─ services/
 │  │   ├─ aiCore.ts                # AiError + HTTP primitives (shared)
 │  │   ├─ aiProfiles.ts            # provider profiles, presets, usage, rotation rules (pure, unit-tested)
 │  │   ├─ ai.ts                    # gateway: capability routing, failover, budget (eager)
 │  │   ├─ aiTransport.ts           # Gemini + OpenAI-compatible transports, path handlers (lazy)
-│  │   ├─ agentTools.ts            # 55+ tools, compact digest, <<ACTIONS>> protocol parser
+│  │   ├─ agentTools.ts            # 70+ tools, compact digest, <<ACTIONS>> protocol parser
 │  │   ├─ agentExecutor.ts         # runs tool calls against the store (lazy)
 │  │   ├─ agentPrompt.ts           # shared system prompt (compact / full)
-│  │   ├─ native.ts / nativeDevice.ts  # Capacitor bridge + v2 CoreDevice plugin
+│  │   ├─ native.ts / nativeDevice.ts  # Capacitor bridge + CoreDevice plugin (battery, usage stats, exact alarms, tile taps)
 │  ├─ utils/
 │  │   ├─ coachEngine.ts           # time-aware zero-token rules + next-up timeline
 │  │   ├─ aiBackground.ts          # pre-generated lines for offline notifications
+│  │   ├─ aiSnapshot.ts            # shared AI context (agent, planner, initiative, weekly review)
+│  │   ├─ strictness.ts · audits.ts · agentMemory.ts · starterPacks.ts · weekly.ts · timeline.ts
+│  │   ├─ sleepDebt.ts · fasting.ts · rewards.ts · workoutPlan.ts · smartTargets.ts · searchIndex.ts
+│  │   ├─ appLock.ts · snapshots.ts · reportData.ts · csv.ts · shareCard.ts · haptics.ts
 │  │   ├─ medicines.ts · quitEngine.ts · activity.ts · music.ts · audio.ts · scheduler.ts
-│  └─ android/app/.../CoreDevicePlugin.java   # battery optimisation, usage stats, exact alarms
+│  └─ android/app/.../CoreDevicePlugin.java   # battery optimisation, usage stats, exact alarms, launch action
+│     …/CheckInTileService.java, PanicTileService.java   # v3 Quick Settings tiles
 ├─ server.ts                      # optional Express + Gemini relay (hosted deployments)
-├─ tests/logic.test.ts, v2.test.ts
+├─ tests/logic.test.ts, v2.test.ts, v3.test.ts, v3.gateway.test.ts
+├─ scripts/smoke.mjs (all pages) · scripts/flows-v3.mjs (v3 flows with a mock provider)
+├─ docs/ROADMAP.md                # what shipped in v3 and what is queued next
 └─ .github/workflows/build-android-apk.yml
 ```
 

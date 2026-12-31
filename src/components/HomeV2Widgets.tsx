@@ -13,6 +13,8 @@ interface HomeV2WidgetsProps {
   onNavigate: (tab: NavTab) => void;
   onOpenCheckIn: (prompt?: string) => void;
   onSpeakLine: (line: string) => void;
+  /** v3: log a dose straight from the widget. */
+  onLogDose?: (dateKey: string, medicineId: string, time: string, status: 'taken' | 'skipped') => void;
 }
 
 const VERDICT_DOT: Record<string, string> = { good: 'bg-emerald-500', neutral: 'bg-amber-400', bad: 'bg-rose-500', unclear: 'bg-slate-400' };
@@ -30,7 +32,7 @@ const Card: React.FC<{ title: string; icon: React.ReactNode; action?: React.Reac
 );
 
 /** v2 Home widgets: Now timeline · Coach radar · Activity ledger · Medicines today. */
-export const HomeV2Widgets: React.FC<HomeV2WidgetsProps> = ({ data, onNavigate, onOpenCheckIn, onSpeakLine }) => {
+export const HomeV2Widgets: React.FC<HomeV2WidgetsProps> = ({ data, onNavigate, onOpenCheckIn, onSpeakLine, onLogDose }) => {
   const now = useNow(30000);
   const today = toDateKey(now);
   const metrics = data.dailyLogs[today] || { waterMl: 0, sleepHours: 0, sleepQuality: 0, mood: 0, energy: 0, workoutMinutes: 0, workoutType: '', focusMinutes: 0, screenTimeHours: 0, gratitude: '' };
@@ -156,7 +158,14 @@ export const HomeV2Widgets: React.FC<HomeV2WidgetsProps> = ({ data, onNavigate, 
               <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                 <div className="h-full bg-teal-500 transition-all" style={{ width: `${doses.length ? (taken / doses.length) * 100 : 0}%` }} />
               </div>
-              {next && <p className="text-[11px] text-slate-600 dark:text-slate-300">Next: {next.medicine.name} {next.medicine.dose} at {next.time} · {next.foodLabel}</p>}
+              {next && (
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 min-w-0">Next: {next.medicine.name} {next.medicine.dose} at {next.time} · {next.foodLabel}</p>
+                  {onLogDose && (
+                    <button type="button" onClick={() => onLogDose(today, next.medicine.id, next.time, 'taken')} className="px-2.5 h-7 rounded-lg bg-teal-600 text-white text-[10px] font-semibold shrink-0 active:scale-95">Taken</button>
+                  )}
+                </div>
+              )}
               {doses.length > 0 && taken === doses.length && <p className="text-[11px] text-emerald-600 dark:text-emerald-300">All doses done for today.</p>}
             </>
           )}
