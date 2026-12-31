@@ -159,6 +159,8 @@ jobs:
 
   deploy-web:
     # The same web bundle as an installable PWA on GitHub Pages (AI features use the in-app API key).
+    # Only from branch pushes: a tag push on the same commit would race the branch deploy.
+    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'branch'
     runs-on: ubuntu-latest
     permissions:
       pages: write
