@@ -63,6 +63,8 @@ jobs:
         run: npm test
 
       - name: Build web bundle
+        env:
+          VITE_PRESET_GEMINI_KEY: ${{ secrets.CORE_PRESET_GEMINI_KEY }}
         run: npm run build
 
       - name: Sync Capacitor (web assets + native plugins)
@@ -130,6 +132,9 @@ jobs:
             echo "### Changes in this build"
             git log -n 20 --pretty='- %s (`%h`)'
             echo
+            echo "### Fixed in v5.1"
+            echo "**The Gemini AI now works** — the app had been calling model ids that do not exist since v1, so chat, photo analysis, speech-to-text and live voice all failed. Real ids + a built-in key, so it works from the first launch. · **AI voice only** (no more robotic device voice). · **Voice Talk no longer switches off** on Android. · **Install fix**: removed the permissions that made Android block the sideload with a *harmful app* warning. · Full-figure gym images, **AI rep counter** that counts aloud, honest day-one stats, meal presets for every type, proactive time-aware coach, sound effects everywhere, 3 more workout mixes, chart zoom & pan, storage mirror."
+            echo
             echo "### What's new in v5"
             echo "**Fresh start** — a new install is completely empty (no prebuilt habits, reminders, quit clocks or alarms), and deleting things finally sticks. Upgraders keep their data and get a one-tap *Remove prebuilt*. · **Clock from your location** — the time zone follows GPS (offline lookup) and the clock is corrected with network time, so reminders fire at the right moment even if the phone clock is wrong. · **Daily / weekly / monthly** reminders and habits, with **missed tracking**: see what you missed today, this week or this month and mark it done. · **Core Index candlestick chart** — your day as trading candles (open / high / low / close, volume, moving average). · **83 reminder templates** and **52 habit templates**. · **Voice Talk** with a live transcript, 12 languages and transcription through your AI key on browsers without a speech engine. · **Phone side drawer** (☰ to open, swipe to close) and a collapsible desktop sidebar. Still inside: everything from v4, v3 and v2 (rank & badges, run mode, insights, urge shield, encrypted backups, wizard, strictness, stakes, coach initiative, multi-provider AI, medicines, music, scripts). Full details in [CHANGELOG.md](https://github.com/viral-vision-media/Core/blob/main/CHANGELOG.md)."
             echo
@@ -185,6 +190,7 @@ jobs:
         # GitHub Pages serves project sites from /<repo>/, so asset URLs must carry that base path.
         env:
           VITE_BASE_PATH: /Core/
+          VITE_PRESET_GEMINI_KEY: ${{ secrets.CORE_PRESET_GEMINI_KEY }}
         run: npm run build -- --base=/Core/
 
       - name: Add Pages redirect for SPA routes

@@ -34,10 +34,14 @@ export const LiveStatsStrip: React.FC<LiveStatsStripProps> = ({ data, todayKey, 
       const v = data.habitLogs[todayKey]?.[h.id] || 0;
       return h.type === 'boolean' ? v >= 1 : v >= h.target;
     }).length;
-    const score = calculateDisciplineScore(data, todayKey).score;
-    const yesterday = calculateDisciplineScore(data, addDays(todayKey, -1)).score;
+    const todayScore = calculateDisciplineScore(data, todayKey);
+    const yesterdayScore = calculateDisciplineScore(data, addDays(todayKey, -1));
+    const score = todayScore.score;
+    const tracked = todayScore.tracked;
+    const yesterday = yesterdayScore.score;
+    const yesterdayTracked = yesterdayScore.tracked;
     const samples = data.scoreSamples?.[todayKey] || [];
-    return { day, done, missed, pending, dueToday: dueToday.length, habitsDone, habitsTotal: habits.length, score, yesterday, samples: samples.length };
+    return { day, done, missed, pending, dueToday: dueToday.length, habitsDone, habitsTotal: habits.length, score, tracked, yesterday, yesterdayTracked, samples: samples.length };
   }, [data, todayKey]);
 
   const missedRows = stats.missed.slice(-3).reverse();
@@ -68,7 +72,7 @@ export const LiveStatsStrip: React.FC<LiveStatsStripProps> = ({ data, todayKey, 
         <div className="lg:col-span-2 grid grid-cols-2 gap-2.5 content-start">
           <Tile label="Reminders" value={`${stats.done}/${stats.dueToday}`} sub={`${stats.pending} pending`} tone={stats.missed.length ? 'rose' : 'teal'} />
           <Tile label="Habits" value={stats.habitsTotal ? `${stats.habitsDone}/${stats.habitsTotal}` : '—'} sub={stats.habitsTotal ? `${Math.round((stats.habitsDone / stats.habitsTotal) * 100)}%` : 'add a habit'} tone="indigo" />
-          <Tile label="Score now" value={`${stats.score}`} sub={stats.yesterday ? `yesterday ${stats.yesterday}` : 'first day'} tone={stats.score >= stats.yesterday ? 'emerald' : 'amber'} />
+          <Tile label="Score now" value={stats.tracked ? `${stats.score}` : '—'} sub={!stats.tracked ? 'log something to start' : stats.yesterdayTracked ? `yesterday ${stats.yesterday}` : 'first tracked day'} tone={stats.score >= stats.yesterday ? 'emerald' : 'amber'} />
           <Tile label="Focus" value={`${stats.day?.focusMinutes || 0}m`} sub={`${stats.day?.waterMl || 0} ml water`} tone="sky" />
           <button type="button" onClick={() => onNavigate('reminders')} className="col-span-2 rounded-2xl border border-slate-200 dark:border-slate-700/80 px-3 py-2 text-left flex items-center justify-between hover:border-teal-500/50 transition" aria-label="Open reminders">
             <span className="text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5">

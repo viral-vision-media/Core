@@ -32,6 +32,21 @@ export interface DisciplineScoreResult {
   rank: DisciplineRank;
   label: string;
   breakdown: DisciplinePillar[];
+  /** v5: false when nothing at all was logged that day — the UI shows "—" instead of a fake score. */
+  tracked: boolean;
+}
+
+/** True when the user logged anything for this day (habits, metrics, meals, training, focus, journal, contract). */
+export function isDayTracked(data: CoreData, dateKey: string): boolean {
+  if (data.dailyLogs?.[dateKey]) return true;
+  if (data.habitLogs?.[dateKey] && Object.keys(data.habitLogs[dateKey]).length) return true;
+  if ((data.meals || []).some((m) => m.date === dateKey)) return true;
+  if ((data.workoutLogs || []).some((w) => w.date === dateKey)) return true;
+  if ((data.focusSessions || []).some((f) => f.date === dateKey)) return true;
+  if ((data.journal || []).some((j) => j.date === dateKey)) return true;
+  if (data.contracts?.[dateKey]?.locked) return true;
+  if ((data.nightAudits || []).some((a) => a.date === dateKey)) return true;
+  return false;
 }
 
 export function getRankForScore(score: number): { rank: DisciplineRank; label: string } {
@@ -47,6 +62,22 @@ export function calculateDisciplineScore(data: CoreData, dateKey = toDateKey()):
   const habits = data.habits || [];
   const dayHabits = data.habitLogs[dateKey] || {};
   const meals = (data.meals || []).filter((m) => m.date === dateKey);
+  const tracked = isDayTracked(data, dateKey);
+  if (!tracked) {
+    // v5: an empty day has no score. Earlier versions gave it 20 free points, so a brand-new
+    // install showed "yesterday 20", streaks and progress for days that never happened.
+    const empty: DisciplinePillar[] = [
+      { key: 'habits', label: 'Habits', earned: 0, max: 20, detail: '—' },
+      { key: 'room', label: 'Morning & Room', earned: 0, max: 15, detail: '—' },
+      { key: 'water', label: 'Water', earned: 0, max: 12, detail: '—' },
+      { key: 'workout', label: 'Workout', earned: 0, max: 15, detail: '—' },
+      { key: 'focus', label: 'Deep Focus', earned: 0, max: 13, detail: '—' },
+      { key: 'protein', label: 'Protein', earned: 0, max: 10, detail: '—' },
+      { key: 'screen', label: 'Screen Limit', earned: 0, max: 10, detail: '—' },
+      { key: 'protocol', label: 'Contract & Audit', earned: 0, max: 5, detail: '—' },
+    ];
+    return { score: 0, rank: 'C', label: 'No data yet', breakdown: empty, tracked: false };
+  }
 
   // 1. Habits (20 pts)
   let habitRatio = 0;
@@ -57,7 +88,7 @@ export function calculateDisciplineScore(data: CoreData, dateKey = toDateKey()):
     }, 0);
     habitRatio = sum / habits.length;
   } else {
-    habitRatio = 0.5;
+    habitRatio = 0; // no habits yet → nothing earned (was a free 10 points)
   }
   const habitPts = Math.round(habitRatio * 20);
 
@@ -85,7 +116,9 @@ export function calculateDisciplineScore(data: CoreData, dateKey = toDateKey()):
   // 7. Screen Discipline (10 pts)
   const screenLimit = Math.max(1, data.settings.screenTimeLimitHours ?? 3.5);
   const screenHrs = day.screenTimeHours || 0;
-  const screenRatio = screenHrs <= screenLimit ? 1 : Math.max(0, 1 - (screenHrs - screenLimit) / screenLimit);
+  // Screen discipline only counts when the time was actually logged (an unlogged day earns nothing).
+  const screenLogged = Boolean(data.dailyLogs[dateKey]) && typeof data.dailyLogs[dateKey].screenTimeHours === 'number';
+  const screenRatio = !screenLogged ? 0 : screenHrs <= screenLimit ? 1 : Math.max(0, 1 - (screenHrs - screenLimit) / screenLimit);
   const screenPts = Math.round(screenRatio * 10);
 
   // 8. Morning Contract / Audit Bonus (5 pts)
@@ -107,7 +140,7 @@ export function calculateDisciplineScore(data: CoreData, dateKey = toDateKey()):
   const score = Math.min(100, breakdown.reduce((sum, p) => sum + p.earned, 0));
   const { rank, label } = getRankForScore(score);
 
-  return { score, rank, label, breakdown };
+  return { score, rank, label, breakdown, tracked };
 }
 
 export function getMissedYesterdayHabits(data: CoreData, todayKey = toDateKey()): Habit[] {

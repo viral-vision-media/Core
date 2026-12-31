@@ -841,11 +841,11 @@ export async function speakCoachSpeech(
     opts.onEnd?.();
   };
 
-  const engine: TTSEngine = settings.ttsEngine || 'local';
-  const useLocalOnly =
-    engine === 'local' ||
-    (engine === 'hybrid' && opts.isCue) ||
-    (typeof navigator !== 'undefined' && navigator.onLine === false);
+  // v5: the AI voice is the only default. The device's built-in voice is used only when the user
+  // explicitly chose it, or switched on "device voice as fallback".
+  const engine: TTSEngine = settings.ttsEngine || 'gemini';
+  const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  const allowLocal = engine === 'local' || settings.localVoiceFallback === true;
 
   const localFallback = () =>
     speakLocalMale(clean, {
@@ -858,8 +858,17 @@ export async function speakCoachSpeech(
       onEnd: restore,
     });
 
-  if (useLocalOnly) {
+  if (engine === 'local') {
     await localFallback();
+    return;
+  }
+  if (offline) {
+    if (allowLocal) {
+      await localFallback();
+      return;
+    }
+    notifyTtsFailure('The coach voice needs a connection — you are offline. Turn on "device voice as fallback" in Settings to hear a phone voice offline.');
+    restore();
     return;
   }
 
@@ -877,9 +886,37 @@ export async function speakCoachSpeech(
       };
       audio.onerror = done;
     });
-  } catch {
-    await localFallback();
+  } catch (err) {
+    if (allowLocal) {
+      await localFallback();
+      return;
+    }
+    const message = err instanceof Error ? err.message : String(err || '');
+    notifyTtsFailure(`Coach voice unavailable${message ? ` — ${message}` : ''}. Add your own free Google AI Studio key in Settings → AI Providers.`);
+    restore();
   }
+}
+
+let lastTtsFailureNotice = 0;
+const ttsFailureListeners = new Set<(message: string) => void>();
+/** Subscribe to "the AI voice could not speak" messages (the UI shows them once in a while). */
+export function onTtsFailure(listener: (message: string) => void): () => void {
+  ttsFailureListeners.add(listener);
+  return () => {
+    ttsFailureListeners.delete(listener);
+  };
+}
+function notifyTtsFailure(message: string): void {
+  const now = Date.now();
+  if (now - lastTtsFailureNotice < 20_000) return; // one notice per 20 s is enough
+  lastTtsFailureNotice = now;
+  ttsFailureListeners.forEach((fn) => {
+    try {
+      fn(message);
+    } catch {
+      // Ignore listener errors
+    }
+  });
 }
 
 // ---- v2 Script narration (Script Library, play_script tool, bedtime wind-down) ----
@@ -1009,4 +1046,67 @@ export function playBreathWave(kind: 'inhale' | 'exhale' | 'hold', durationSec: 
   } catch {
     // Ignore when audio is blocked
   }
+}
+
+// ---------------------------------------------------------------------------
+// v5 AI rep counter — the coach voice counts your reps out loud
+// ---------------------------------------------------------------------------
+
+const countClipCache = new Map<string, string>();
+let countPriming: Promise<void> | null = null;
+let countAudio: HTMLAudioElement | null = null;
+
+/** Styles for the spoken count: crisp for numbers, energetic for milestones. */
+export const COUNT_STYLE = 'Confident, energetic male personal trainer speaking clearly and rhythmically, close mic, no background music';
+
+/**
+ * Generates "1"…"max" once per session in the background (the AI voice, so every number sounds
+ * like the coach). Numbers already cached are reused, so the count is instant from rep one on.
+ */
+export function primeRepCountVoice(max = 40, voice: VoiceName = 'Charon'): Promise<void> {
+  if (countPriming) return countPriming;
+  countPriming = (async () => {
+    for (let n = 1; n <= max; n++) {
+      const key = `${voice}:count:${n}`;
+      if (countClipCache.has(key)) continue;
+      try {
+        countClipCache.set(key, await fetchCloudAudioDataUrl(String(n), voice, COUNT_STYLE));
+      } catch {
+        return; // no key / over quota — stop quietly
+      }
+      if (n % 5 === 0) await new Promise((r) => setTimeout(r, 150)); // do not hammer the API
+    }
+  })();
+  return countPriming;
+}
+
+/** Plays the spoken count for `n` right away. If the clip is not generated yet, generates it now. */
+export async function speakRepCount(n: number, voice: VoiceName = 'Charon'): Promise<void> {
+  if (n < 1) return;
+  const key = `${voice}:count:${n}`;
+  try {
+    const url = countClipCache.get(key) || (countClipCache.set(key, await fetchCloudAudioDataUrl(String(n), voice, COUNT_STYLE)), countClipCache.get(key)!);
+    if (countAudio) {
+      countAudio.pause();
+      countAudio = null;
+    }
+    const audio = new Audio(url);
+    audio.volume = Math.min(1, Math.max(0, 1));
+    countAudio = audio;
+    audio.onended = () => {
+      if (countAudio === audio) countAudio = null;
+    };
+    await audio.play();
+  } catch {
+    // Silent — the visual counter still updates
+  }
+}
+
+/** Spoken encouragement for a milestone ("Five!", "Halfway there!", "Last three — go!"). */
+export function repMilestone(n: number, target: number): string | null {
+  if (target >= 4 && n === target) return 'All reps. Perfect set!';
+  if (target >= 6 && n === target - 3) return 'Last three. Finish strong!';
+  if (target >= 6 && n === Math.ceil(target / 2)) return 'Halfway. Keep that form tight!';
+  if (n > 0 && n % 5 === 0 && n < target) return `${n}! Keep going!`;
+  return null;
 }

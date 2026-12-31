@@ -15,10 +15,13 @@ import { useSyncExternalStore } from 'react';
 import type { MusicScope, MusicTrack } from '../types/core';
 import { getMusicAudio } from './mediaDb';
 
-export type ProceduralKind = 'epic' | 'calm' | 'focus' | 'sleep';
+export type ProceduralKind = 'epic' | 'beast' | 'champion' | 'hustle' | 'calm' | 'focus' | 'sleep';
 
 export const PROCEDURAL_META: Record<ProceduralKind, { label: string; scope: MusicScope; blurb: string }> = {
   epic: { label: 'Epic Drive', scope: 'workout', blurb: 'Pulsing bass, kick and arpeggio — for hard sets.' },
+  beast: { label: 'Beast Mode', scope: 'workout', blurb: 'Faster, heavier, all minor — for the last reps.' },
+  champion: { label: 'Champion', scope: 'workout', blurb: 'Bright major fanfare — for PRs and finishers.' },
+  hustle: { label: 'Hustle', scope: 'workout', blurb: 'Quick plucked 16ths with offbeat hats — cardio and HIIT.' },
   calm: { label: 'Calm Mind', scope: 'meditation', blurb: 'Slow major-7 pads and a distant bell.' },
   focus: { label: 'Deep Focus', scope: 'focus', blurb: 'Soft 16th-note triangle arpeggio over brown noise.' },
   sleep: { label: 'Drift Off', scope: 'sleep', blurb: 'Very slow pads and a low drone for lights-out.' },
@@ -314,6 +317,54 @@ function playStep(p: ProceduralCtx, at: number): void {
       if (beat8 % 2 === 1) hat(ctx, out, at, 0.035);
       break;
     }
+    case 'beast': {
+      // Faster and heavier than Epic Drive: every bar minor, kick on every beat, low roots.
+      const bar = Math.floor(p.step / 8) % 4;
+      const beat8 = p.step % 8;
+      const root = EPIC_ROOTS[bar] - 2;
+      const third = root + 3;
+      const arpNotes = [root + 12, third + 12, root + 19, third + 12, root + 24, root + 19, third + 12, root + 15];
+      tone(ctx, out, midiHz(arpNotes[beat8]), at, stepDur * 0.9, 0.085, 'sawtooth', 0.004, 1100);
+      if (beat8 % 2 === 0) {
+        tone(ctx, out, midiHz(root), at, stepDur * 2, 0.2, 'sawtooth', 0.03, 260);
+        tone(ctx, out, midiHz(root), at, stepDur * 2, 0.14, 'sine', 0.03);
+        kick(ctx, out, at, 0.6);
+      }
+      if (beat8 === 7) kick(ctx, out, at, 0.35);
+      if (beat8 % 2 === 1) hat(ctx, out, at, 0.05);
+      break;
+    }
+    case 'champion': {
+      // Triumphant major progression with a bright square lead and a clap on 2 and 4.
+      const bar = Math.floor(p.step / 8) % 4;
+      const beat8 = p.step % 8;
+      const root = EPIC_ROOTS[bar] + (bar === 1 ? 5 : 0);
+      const third = root + 4;
+      const arpNotes = [root + 12, third + 12, root + 19, root + 24, root + 19, third + 12, root + 16, third + 12];
+      tone(ctx, out, midiHz(arpNotes[beat8]), at, stepDur * 0.95, 0.06, 'square', 0.006, 2200);
+      if (beat8 === 0) {
+        tone(ctx, out, midiHz(root), at, stepDur * 8, 0.15, 'sawtooth', 0.05, 420);
+        padChord(ctx, out, [root + 12, third + 12, root + 19], at, stepDur * 8, 0.03, 'triangle', 0.3);
+      }
+      if (beat8 === 0 || beat8 === 4) kick(ctx, out, at, 0.5);
+      if (beat8 === 2 || beat8 === 6) hat(ctx, out, at, 0.09);
+      if (beat8 % 2 === 1) hat(ctx, out, at, 0.03);
+      break;
+    }
+    case 'hustle': {
+      // Quick plucked 16ths over a bouncing bass — cardio pace.
+      const bar = Math.floor(p.step / 8) % 4;
+      const beat8 = p.step % 8;
+      const root = EPIC_ROOTS[bar];
+      const minor = bar !== 2;
+      const third = root + (minor ? 3 : 4);
+      const pluck = [root + 24, third + 24, root + 31, third + 24, root + 19, third + 24, root + 24, third + 24];
+      tone(ctx, out, midiHz(pluck[beat8]), at, stepDur * 0.7, 0.055, 'triangle', 0.003, 2600);
+      if (beat8 % 2 === 0) tone(ctx, out, midiHz(root + (beat8 === 4 ? 7 : 0)), at, stepDur * 1.8, 0.16, 'sawtooth', 0.02, 300);
+      if (beat8 === 0 || beat8 === 3 || beat8 === 4) kick(ctx, out, at, 0.45);
+      if (beat8 % 2 === 1) hat(ctx, out, at, 0.055);
+      break;
+    }
     case 'calm': {
       const chord = CALM_CHORDS[p.step % 4];
       padChord(ctx, out, chord, at, stepDur * 1.1, 0.055, 'triangle', 0.9);
@@ -337,7 +388,7 @@ function playStep(p: ProceduralCtx, at: number): void {
   }
 }
 
-const PROC_STEP: Record<ProceduralKind, number> = { epic: 0.3, calm: 3.2, focus: 0.1667, sleep: 3.6 };
+const PROC_STEP: Record<ProceduralKind, number> = { epic: 0.3, beast: 0.235, champion: 0.3, hustle: 0.19, calm: 3.2, focus: 0.1667, sleep: 3.6 };
 
 function schedule(p: ProceduralCtx): void {
   if (p.ctx.state !== 'running') return;
@@ -457,12 +508,12 @@ export function playByRequest(
     return `Playing "${chosen.name}"`;
   }
   const kind: ProceduralKind | undefined =
-    opts.procedural || (opts.scope === 'workout' ? 'epic' : opts.scope === 'meditation' ? 'calm' : opts.scope === 'focus' ? 'focus' : opts.scope === 'sleep' ? 'sleep' : needle.includes('calm') ? 'calm' : needle.includes('epic') || needle.includes('hype') ? 'epic' : undefined);
+    opts.procedural || (needle.includes('beast') ? 'beast' : needle.includes('champion') || needle.includes('victory') ? 'champion' : needle.includes('hustle') || needle.includes('cardio') || needle.includes('hiit') ? 'hustle' : opts.scope === 'workout' ? 'epic' :  opts.scope === 'meditation' ? 'calm' : opts.scope === 'focus' ? 'focus' : opts.scope === 'sleep' ? 'sleep' : needle.includes('calm') ? 'calm' : needle.includes('epic') || needle.includes('hype') ? 'epic' : undefined);
   if (kind) {
     playProcedural(kind);
     return `No uploaded track for that scope yet — playing ${PROCEDURAL_META[kind].label} (procedural)`;
   }
-  return 'No music found for that scope. Upload a track in Music or ask for epic / calm / focus / sleep.';
+  return 'No music found for that scope. Upload a track in Music or ask for epic / beast / champion / hustle / calm / focus / sleep.';
 }
 
 export function toggleMusic(): void {

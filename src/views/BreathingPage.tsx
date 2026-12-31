@@ -10,6 +10,7 @@ import {
   stopBreathWave,
   unlockAudio,
 } from '../utils/audio';
+import { playSfx } from '../utils/sfx';
 import { toDateKey } from '../utils/date';
 import { on as busOn } from '../utils/appBus';
 import { playByRequest, playProcedural, playTrack, stopMusic, tracksForScope, useMusicPlayer, getMusicState } from '../utils/music';
@@ -261,6 +262,8 @@ export const BreathingPage: React.FC<BreathingPageProps> = ({ data, onOpenRemind
 
         if (waveSound) {
           playBreathWave(phase.kind, phase.seconds);
+          if (phase.kind === 'inhale') playSfx('breathIn');
+          else if (phase.kind === 'exhale') playSfx('breathOut');
         } else if (data.settings.soundAlerts) {
           playTone(
             phase.kind === 'inhale' ? 440 : phase.kind === 'exhale' ? 329 : 392,
@@ -473,6 +476,24 @@ export const BreathingPage: React.FC<BreathingPageProps> = ({ data, onOpenRemind
                   className="fill-teal-500 dark:fill-teal-300"
                 />
               )}
+            </svg>
+
+            {/* v5 airflow — specks that stream in as you inhale and drift out as you exhale */}
+            <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 296 296" aria-hidden="true">
+              {Array.from({ length: 28 }).map((_, i) => {
+                const angle = (i / 28) * Math.PI * 2 + (i % 3) * 0.17;
+                const kind = running ? currentPhase.kind : 'exhale';
+                // 0 = far edge, 1 = at the orb. Inhale pulls specks in; exhale pushes them out.
+                const t = kind === 'inhale' ? 1 - phaseProgress : kind === 'exhale' ? phaseProgress : 0.5 + Math.sin(phaseProgress * Math.PI * 2) * 0.08;
+                const stagger = ((i * 37) % 100) / 100; // per-speck offset so the stream is not a ring
+                const tt = Math.min(1, Math.max(0, t * 0.85 + stagger * 0.15));
+                const r = 148 + 138 - tt * 112;
+                const x = 148 + Math.cos(angle) * r;
+                const y = 148 + Math.sin(angle) * r;
+                const opacity = running ? (kind === 'hold' ? 0.5 : 0.15 + 0.75 * Math.sin(tt * Math.PI)) : 0.12;
+                const size = 1.6 + ((i * 13) % 5) * 0.5;
+                return <circle key={i} cx={x} cy={y} r={size} className="fill-teal-400 dark:fill-cyan-300" style={{ opacity }} />;
+              })}
             </svg>
 
             {/* Layered Organic Lung / Lotus Petals */}

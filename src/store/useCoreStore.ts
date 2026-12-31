@@ -64,7 +64,9 @@ import { accentMetaColor, applyAccent } from '../utils/accents';
 import { encryptText, isEncryptedBackup } from '../utils/secureBackup';
 import { deleteProofImage, saveProofImage } from '../utils/mediaDb';
 import { resetAiRouteCache } from '../services/ai';
-import { migrateLegacyGeminiKey } from '../services/aiProfiles';
+import { ensurePresetProfile, migrateLegacyGeminiKey } from '../services/aiProfiles';
+import { playSfx } from '../utils/sfx';
+import { compactForStorage, mirrorRead, mirrorWrite } from '../utils/storageMirror';
 import { logDose as logDosePure, normalizeHhmmList } from '../utils/medicines';
 
 const VALID_MALE_VOICES = new Set<VoiceName>(['Charon', 'Fenrir', 'Puck']);
@@ -118,7 +120,12 @@ export function normalizeCoreData(input: unknown, fallbackName = 'Friend'): Core
         screenTimeLimitHours: parsed.settings.screenTimeLimitHours ?? 3.5,
         screenTimeAlertEnabled: parsed.settings.screenTimeAlertEnabled ?? true,
         talkativeCoach: parsed.settings.talkativeCoach ?? true,
-        ttsEngine: parsed.settings.ttsEngine || 'local',
+        // v5: the AI voice is the default. Older installs had the device voice only because it was the default.
+        ttsEngine: parsed.settings.ttsEngineChosen && parsed.settings.ttsEngine ? parsed.settings.ttsEngine : 'gemini',
+        ttsEngineChosen: Boolean(parsed.settings.ttsEngineChosen),
+        localVoiceFallback: parsed.settings.localVoiceFallback === true,
+        sfx: parsed.settings.sfx ?? true,
+        sfxVolume: typeof parsed.settings.sfxVolume === 'number' ? Math.max(0, Math.min(1, parsed.settings.sfxVolume)) : 0.6,
         localVoiceURI: parsed.settings.localVoiceURI || '',
         localVoiceRate: parsed.settings.localVoiceRate ?? 0.98,
         localVoicePitch: parsed.settings.localVoicePitch ?? 0.9,
@@ -303,11 +310,19 @@ export function useCoreStore() {
   // the whole JSON must not be serialised on every keystroke). Flushed immediately on page hide.
   useEffect(() => {
     const write = () => {
+      const json = JSON.stringify(dataRef.current);
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(dataRef.current));
+        localStorage.setItem(STORAGE_KEY, json);
       } catch {
-        // Storage full or unavailable
+        // v5: over the localStorage quota → drop rebuildable/cache fields and retry, never lose the user's logs.
+        try {
+          localStorage.setItem(STORAGE_KEY, compactForStorage(dataRef.current));
+        } catch {
+          // Mirror below still holds the full data
+        }
       }
+      // Mirror every save to IndexedDB (more room, survives storage clears).
+      void mirrorWrite(json);
     };
     const timer = window.setTimeout(write, 250);
     const onHide = () => {
@@ -323,10 +338,49 @@ export function useCoreStore() {
     };
   }, [data]);
 
+  // v5: if localStorage was wiped (storage pressure, cleared browser data) restore the IndexedDB mirror once.
+  useEffect(() => {
+    let raw: string | null = null;
+    try {
+      raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) JSON.parse(raw);
+    } catch {
+      raw = null;
+    }
+    if (raw) return;
+    let cancelled = false;
+    void mirrorRead().then((json) => {
+      if (cancelled || !json) return;
+      try {
+        const restored = normalizeCoreData(JSON.parse(json));
+        if (!restored) return;
+        // Only restore when the mirror holds more than the empty workspace we just created.
+        const fresh = dataRef.current;
+        const richer = (restored.habits?.length || 0) + (restored.reminders?.length || 0) + Object.keys(restored.habitLogs || {}).length > (fresh.habits?.length || 0) + (fresh.reminders?.length || 0) + Object.keys(fresh.habitLogs || {}).length;
+        if (richer) {
+          setData((prev) => ({ ...restored, settings: { ...restored.settings, onboarded: prev.settings.onboarded ?? restored.settings.onboarded } }));
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(restored));
+          } catch {
+            // Mirror keeps it
+          }
+        }
+      } catch {
+        // Corrupt mirror — ignore
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // v2: the v1 single Gemini key becomes a Gemini profile once (the gateway only reads profiles).
   useEffect(() => {
     if (data.settings.aiProfilesMigrated) return;
     migrateLegacyGeminiKey(data.settings.geminiApiKey);
+    // v5: a built-in key so the AI works on first launch (only when the user has no key of their own).
+    ensurePresetProfile();
     resetAiRouteCache();
     setData((prev) => ({ ...prev, settings: { ...prev.settings, aiProfilesMigrated: true } }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -446,6 +500,7 @@ export function useCoreStore() {
     setData((prev) => {
       const current = prev.habitLogs[dateKey]?.[habit.id] || 0;
       const done = habit.type === 'boolean' ? current >= 1 : current >= habit.target;
+      if (!(prev.settings.sfx === false)) playSfx(done ? 'tick' : 'success');
       const nextVal = done ? 0 : habit.type === 'boolean' ? 1 : habit.target;
       return {
         ...prev,
@@ -480,6 +535,7 @@ export function useCoreStore() {
 
   // Hard 6L (6000 ml) safety lock on water intake
   const addWater = useCallback((dateKey: string, amountMl: number) => {
+    playSfx('water');
     setData((prev) => {
       const current = prev.dailyLogs[dateKey] || emptyDailyMetrics();
       const nextWater = Math.min(MAX_WATER_ML, Math.max(0, current.waterMl + amountMl));
@@ -543,6 +599,8 @@ export function useCoreStore() {
   }, []);
 
   const toggleTask = useCallback((id: string) => {
+    const wasDone = dataRef.current.tasks.find((t) => t.id === id)?.completed;
+    playSfx(wasDone ? 'tick' : 'success');
     setData((prev) => ({
       ...prev,
       tasks: prev.tasks.map((t) =>
@@ -1008,6 +1066,7 @@ export function useCoreStore() {
   /** v5: record what happened with one reminder occurrence on one day (defaults to today). */
   const logReminderOutcome = useCallback((id: string, status: ReminderOutcome['status'], via: ReminderOutcome['via'] = 'manual', dateKey: string = clockTodayKey()) => {
     const at = clockNow().toISOString();
+    if (via !== 'auto') playSfx(status === 'done' ? 'complete' : status === 'skipped' ? 'tick' : 'missed');
     setData((prev) => ({
       ...prev,
       reminderLogs: { ...(prev.reminderLogs || {}), [dateKey]: { ...(prev.reminderLogs?.[dateKey] || {}), [id]: { status, at, via } } },
@@ -1712,6 +1771,7 @@ export function useCoreStore() {
   // Full Persistent Workout Set Logs (100+ days)
   const recordWorkoutSetLog = useCallback(
     (entry: Omit<WorkoutLogEntry, 'id' | 'timestamp'>) => {
+    playSfx('complete');
       const next: WorkoutLogEntry = {
         ...entry,
         id: createId('wl'),

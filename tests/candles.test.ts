@@ -206,9 +206,10 @@ describe('v5 candles: aggregation', () => {
     const day = buildCandles(d, 'score', 'D', '1M', '2026-01-10');
     assert.equal(day.length, 3);
     const [week] = buildCandles(d, 'score', 'W', '3M', '2026-01-10');
-    assert.deepEqual([week.key, week.label, week.startKey, week.endKey, week.open, week.high, week.low, week.close, week.volume, week.sampled], ['2026-01-05', 'Jan 5', '2026-01-05', '2026-01-07', 50, 70, 12, 12, 8, true]);
+    // v5.1: the legacy day scores only what was logged (2), not the 12 free points empty days used to get.
+    assert.deepEqual([week.key, week.label, week.startKey, week.endKey, week.open, week.high, week.low, week.close, week.volume, week.sampled], ['2026-01-05', 'Jan 5', '2026-01-05', '2026-01-07', 50, 70, 2, 2, 8, true]);
     const [month] = buildCandles(d, 'score', 'M', 'ALL', '2026-01-10');
-    assert.deepEqual([month.key, month.label, month.open, month.close, month.volume], ['2026-01-01', 'Jan', 50, 12, 8]);
+    assert.deepEqual([month.key, month.label, month.open, month.close, month.volume], ['2026-01-01', 'Jan', 50, 2, 8]);
     assert.deepEqual(buildCandles(d, 'score', 'D', '1M', '2025-06-01'), []); // range ends before the data starts
   });
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { CoreData, Habit, Reminder } from '../src/types/core';
 import { createEmptyData } from '../src/data/seed';
 import { zoneForCoordinates, zoneOffsetMs, parseHttpDate, deviceZone } from '../src/utils/clock';
-import { addDays, weekStartKey, monthDays, formatAge, daysInMonth } from '../src/utils/date';
+import { addDays, weekStartKey, monthDays, formatAge, daysInMonth, emptyDailyMetrics } from '../src/utils/date';
 import {
   habitMissedPeriods,
   habitProgress,
@@ -17,6 +17,7 @@ import {
   reminderFrequency,
 } from '../src/utils/recurrence';
 import { createSchedulerState, runSchedulerTick, type SchedulerCallbacks } from '../src/utils/scheduler';
+import { pickProactiveNudge } from '../src/utils/proactiveCoach';
 
 // ---------------------------------------------------------------------------
 // Clock — location zone
@@ -357,5 +358,73 @@ describe('v5 scheduler', () => {
     assert.deepEqual(fired, []);
     runSchedulerTick(new Date(2026, 0, 5, 6, 30), d, createSchedulerState(), cb); // Monday
     assert.deepEqual(fired, ['al']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// v5.1 — proactive coach + storage compaction
+// ---------------------------------------------------------------------------
+
+describe('v5.1 proactive coach', () => {
+  const base = (): CoreData => ({ ...createEmptyData('Nia'), settings: { ...createEmptyData('Nia').settings } });
+  const at = (h: number, m = 0) => h * 60 + m;
+  const input = (over: Partial<Parameters<typeof pickProactiveNudge>[1]> = {}) => ({ wallMinutes: at(10), todayKey: '2026-01-06', justMissed: [], firedToday: new Set<string>(), quiet: false, ...over });
+
+  it('stays quiet during quiet hours or right after a nudge', () => {
+    const d = base();
+    assert.equal(pickProactiveNudge(d, input({ quiet: true, justMissed: [{ id: 'a', title: 'Water', time: '08:00' }] })), null);
+    assert.equal(pickProactiveNudge(d, input({ wallMinutes: at(10), justMissed: [{ id: 'a', title: 'Water', time: '08:00' }] }), at(9, 30)), null);
+  });
+
+  it('speaks about a just-missed reminder, once', () => {
+    const d = base();
+    const just = [{ id: 'a', title: 'Morning stretch', time: '07:00' }, { id: 'b', title: 'Vitamins', time: '07:30' }];
+    const n = pickProactiveNudge(d, input({ justMissed: just }));
+    assert.ok(n);
+    assert.equal(n.reason, 'missed');
+    assert.equal(n.key, 'missed:a');
+    assert.match(n.detail, /Morning stretch/);
+    assert.match(n.detail, /1 more reminder/);
+    const fired = new Set([n.key]);
+    assert.equal(pickProactiveNudge(d, input({ justMissed: just, firedToday: fired })), null, 'already fired → quiet');
+  });
+
+  it('nudges about pending habits after 16:00 once a day', () => {
+    const d = base();
+    d.habits = [habit({ id: 'h1', title: 'Read' }), habit({ id: 'h2', title: 'Push-ups' })];
+    d.habitLogs = { '2026-01-06': { h1: 1 } };
+    assert.equal(pickProactiveNudge(d, input({ wallMinutes: at(15, 59) })), null, 'too early');
+    const n = pickProactiveNudge(d, input({ wallMinutes: at(16, 5) }));
+    assert.ok(n);
+    assert.equal(n.reason, 'pending_habits');
+    assert.match(n.detail, /1 of 2 habits/);
+    assert.match(n.detail, /Push-ups/);
+  });
+
+  it('nudges a quiet afternoon and the evening wrap', () => {
+    const d = base();
+    const quiet = pickProactiveNudge(d, input({ wallMinutes: at(13, 30) }));
+    assert.ok(quiet);
+    assert.equal(quiet.reason, 'quiet_day');
+    d.dailyLogs = { '2026-01-06': { ...emptyDailyMetrics(), waterMl: 500 } };
+    assert.equal(pickProactiveNudge(d, input({ wallMinutes: at(13, 30) })), null, 'something was logged');
+    const wrap = pickProactiveNudge(d, input({ wallMinutes: at(21, 2) }));
+    assert.ok(wrap);
+    assert.equal(wrap.reason, 'evening_wrap');
+  });
+});
+
+describe('v5.1 storage compaction', () => {
+  it('drops rebuildable fields but keeps every log', async () => {
+    const { compactForStorage } = await import('../src/utils/storageMirror');
+    const d = createEmptyData('Ada');
+    d.proofs = [{ id: 'p1', date: '2026-01-01', category: 'Meal', note: '', createdAt: '', mediaId: 'm1', dataUrl: 'data:image/png;base64,' + 'A'.repeat(5000) }];
+    d.aiLines = { days: { '2026-01-01': { 'a:b': 'line' } } };
+    d.habitLogs = { '2026-01-01': { h: 1 } };
+    const compact = JSON.parse(compactForStorage(d)) as CoreData;
+    assert.equal(compact.proofs?.[0]?.dataUrl, undefined);
+    assert.equal(compact.proofs?.[0]?.mediaId, 'm1', 'the IndexedDB reference is kept');
+    assert.deepEqual(compact.aiLines, { days: {} });
+    assert.deepEqual(compact.habitLogs, { '2026-01-01': { h: 1 } });
   });
 });

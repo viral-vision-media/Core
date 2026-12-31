@@ -2,14 +2,21 @@
 // Changing a model here changes it everywhere at once.
 
 export const AI_MODELS = {
-  /** Text + vision workhorse: agent chat, coaching lines, nutrition, proof judging, news. */
-  text: 'gemini-helium',
-  /** Neural text-to-speech used for the Core coach voice. */
-  tts: 'gemini-3.8-flash-lite-tts',
-  /** Speech-to-text for voice notes. */
-  transcribe: 'gemini-3.5-transcribe',
-  /** Real-time bidirectional voice session for the Live Coach. */
-  live: 'gemini-4-live',
+  /**
+   * Text + vision workhorse: agent chat, coaching lines, nutrition, proof judging, news.
+   * `gemini-flash-latest` is the SDK's own alias for the current Flash model, so it keeps working
+   * when Google ships a new Flash generation. (v1–v5 used a model id that never existed — every
+   * chat call failed with "model not found".)
+   */
+  text: 'gemini-flash-latest',
+  /** Neural text-to-speech used for the Core coach voice — the full-quality TTS model. */
+  tts: 'gemini-3.8-flash-tts',
+  /** Cheaper / faster TTS model used when the full one is unavailable or over quota. */
+  ttsFallback: 'gemini-3.8-flash-lite-tts',
+  /** Speech-to-text: Gemini reads audio with the text model (there is no separate transcribe model). */
+  transcribe: 'gemini-flash-latest',
+  /** Real-time bidirectional voice session for the Live Coach (the SDK's documented Live model). */
+  live: 'gemini-live-2.5-flash-preview',
 } as const;
 
 /** Male-only grounded coach voices the app is allowed to use. */

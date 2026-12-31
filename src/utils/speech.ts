@@ -184,8 +184,26 @@ export interface Recording {
  * Records from the microphone until `shouldStop()` returns true or `maxMs` passes.
  * Resolves `null` when the microphone is unavailable or nothing was captured.
  */
-export async function recordUntil(shouldStop: () => boolean, maxMs = 30_000, onLevel?: (level: number) => void): Promise<Recording | null> {
+export interface RecordOptions {
+  /** Stop automatically after this much silence once the user has spoken (default 1400 ms). 0 = off. */
+  silenceMs?: number;
+  /** Level above which the input counts as speech (0..1, default 0.12). */
+  speechLevel?: number;
+  onLevel?: (level: number) => void;
+  onSpeechStart?: () => void;
+}
+
+/**
+ * Hands-free recording: stops when `shouldStop()` returns true, after `maxMs`, or — when
+ * `silenceMs` > 0 — after the user has spoken and then stayed silent for `silenceMs`.
+ */
+export async function recordUntil(shouldStop: () => boolean, maxMs = 30_000, opts: RecordOptions = {}): Promise<Recording | null> {
   if (!canRecord()) return null;
+  const silenceMs = opts.silenceMs ?? 1400;
+  const speechLevel = opts.speechLevel ?? 0.12;
+  let spoke = false;
+  let spokeFor = 0;
+  let silentSince = 0;
   let stream: MediaStream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -204,7 +222,7 @@ export async function recordUntil(shouldStop: () => boolean, maxMs = 30_000, onL
   let ctx: AudioContext | null = null;
   try {
     const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (AC && onLevel) {
+    if (AC && opts.onLevel) {
       ctx = new AC();
       const src = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
@@ -218,7 +236,18 @@ export async function recordUntil(shouldStop: () => boolean, maxMs = 30_000, onL
           const v = (buf[i] - 128) / 128;
           sum += v * v;
         }
-        onLevel(Math.min(1, Math.sqrt(sum / buf.length) * 4));
+        const level = Math.min(1, Math.sqrt(sum / buf.length) * 4);
+        opts.onLevel?.(level);
+        if (level > speechLevel) {
+          spokeFor += 32;
+          if (!spoke && spokeFor > 240) {
+            spoke = true;
+            silentSince = 0;
+            opts.onSpeechStart?.();
+          }
+        } else if (spoke) {
+          silentSince = silentSince || Date.now();
+        }
         raf = requestAnimationFrame(tick);
       };
       raf = requestAnimationFrame(tick);
@@ -232,7 +261,9 @@ export async function recordUntil(shouldStop: () => boolean, maxMs = 30_000, onL
   recorder.start(250);
   await new Promise<void>((resolve) => {
     const poll = () => {
-      if (shouldStop() || Date.now() - started > maxMs) {
+      const silentFor = silentSince ? Date.now() - silentSince : 0;
+      const spokeLongAgo = spoke && silentSince === 0 && Date.now() - started > 1500;
+      if (shouldStop() || Date.now() - started > maxMs || (spoke && silenceMs > 0 && (silentFor > silenceMs || spokeLongAgo))) {
         resolve();
         return;
       }

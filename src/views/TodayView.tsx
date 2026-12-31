@@ -358,7 +358,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
     icon: typeof Droplets;
     accent: string;
   }> = [
-    { id: 'discipline', label: 'Discipline HQ', stat: `${disciplineScore} · Rank ${disciplineResult.rank}`, icon: Shield, accent: 'text-rose-500' },
+    { id: 'discipline', label: 'Discipline HQ', stat: disciplineResult.tracked ? `${disciplineScore} · Rank ${disciplineResult.rank}` : 'Not started', icon: Shield, accent: 'text-rose-500' },
     { id: 'habits', label: 'Habits', stat: `${habitsCompleted}/${data.habits.length} done`, icon: Flame, accent: 'text-orange-500' },
     { id: 'tasks', label: 'To-Do Tasks', stat: `${Math.max(0, tasksForToday.length - tasksCompleted)} open`, icon: CheckSquare, accent: 'text-slate-700 dark:text-slate-200' },
     { id: 'routines', label: 'Routines', stat: `${routineStepsDone}/${routineStepsTotal} steps`, icon: Repeat, accent: 'text-emerald-500' },
@@ -589,19 +589,22 @@ export const TodayView: React.FC<TodayViewProps> = ({
               />
               <div className="absolute inset-0 flex flex-col items-center justify-center font-mono tabular-nums">
                 <span className="text-2xl font-bold text-slate-900 dark:text-white leading-none">
-                  {disciplineScore}
+                  {disciplineResult.tracked ? disciplineScore : '—'}
                 </span>
-                <span className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">Score</span>
+                <span className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">{disciplineResult.tracked ? 'Score' : 'Not started'}</span>
               </div>
             </div>
 
             <div className="min-w-0">
               <p className="text-xs font-mono text-teal-600 dark:text-teal-400">
-                Daily Discipline · Rank {disciplineResult.rank}
+                Daily Discipline{disciplineResult.tracked ? ` · Rank ${disciplineResult.rank}` : ''}
               </p>
               <h2 className="mt-0.5 text-xl font-bold text-slate-900 dark:text-white truncate">
-                {disciplineResult.label}
+                {disciplineResult.tracked ? disciplineResult.label : 'Start your day'}
               </h2>
+              {!disciplineResult.tracked && (
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">Your score appears after the first thing you log — no numbers for days that did not happen.</p>
+              )}
               <button
                 type="button"
                 onClick={() => onNavigate('discipline')}

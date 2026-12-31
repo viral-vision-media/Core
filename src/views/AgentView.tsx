@@ -131,8 +131,9 @@ export const AgentView: React.FC<AgentViewProps> = ({
   const speakingIdRef = useRef<string | null>(null);
   const [voiceTalk, setVoiceTalk] = useState(false);
   const [voiceTalkError, setVoiceTalkError] = useState('');
-  const speechRecoRef = useRef<{ stop: () => void } | null>(null);
+  const speechRecoRef = useRef<{ stop: () => void; abort: () => void } | null>(null);
   const providerStopRef = useRef(false);
+  const watchdogRef = useRef<number | null>(null);
   const [heardText, setHeardText] = useState('');
   const [micLevel, setMicLevel] = useState(0);
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -542,25 +543,112 @@ export const AgentView: React.FC<AgentViewProps> = ({
   };
 
   // v2 Voice Talk: continuous dictation → agent → spoken reply. Works on every provider.
-  const toggleVoiceTalk = () => {
-    unlockAudio();
-    setErrorMsg('');
-    setVoiceTalkError('');
+  const stopVoiceTalk = useCallback(() => {
+    voiceTalkOnRef.current = false;
+    providerStopRef.current = true;
+    if (watchdogRef.current) {
+      window.clearTimeout(watchdogRef.current);
+      watchdogRef.current = null;
+    }
+    speechRecoRef.current?.abort();
+    speechRecoRef.current = null;
+    setVoiceTalk(false);
     setHeardText('');
-    if (voiceTalk) {
+    setMicLevel(0);
+  }, []);
+
+  /** Re-arms the mic after the coach has finished speaking, so the conversation stays hands-free. */
+  const rearmVoiceTalk = useCallback(() => {
+    window.setTimeout(function rearm() {
+      if (!voiceTalkOnRef.current) return;
+      if (busyRef.current || speakingIdRef.current) {
+        window.setTimeout(rearm, 400);
+        return;
+      }
       voiceTalkOnRef.current = false;
-      providerStopRef.current = true;
-      speechRecoRef.current?.stop();
-      setVoiceTalk(false);
+      startVoiceTalk();
+    }, 350);
+    // startVoiceTalk is defined below; the ref indirection keeps this stable
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** v5 engine 2 — record with the microphone and transcribe through the AI provider. */
+  const startProviderListening = useCallback(() => {
+    if (!canRecord()) {
+      setVoiceTalkError('Voice Talk needs a microphone. Check the permission and try again.');
+      stopVoiceTalk();
       return;
     }
+    if (!hasSttProvider(getAiProfiles())) {
+      setVoiceTalkError('This device has no working built-in speech engine. Add an AI key with speech-to-text (Gemini or Groq Whisper) in Settings → AI Providers and Core will transcribe your voice with it.');
+      stopVoiceTalk();
+      return;
+    }
+    voiceTalkOnRef.current = true;
+    providerStopRef.current = false;
+    setVoiceTalk(true);
+    setHeardText('Listening… just speak, it stops when you pause.');
+    let rearm = true;
+    void (async () => {
+      const rec = await recordUntil(() => providerStopRef.current, 30_000, {
+        onLevel: (lvl) => setMicLevel(lvl),
+        onSpeechStart: () => setHeardText('Listening…'),
+      });
+      setMicLevel(0);
+      if (!voiceTalkOnRef.current || providerStopRef.current) return; // the user tapped stop
+      if (!rec) {
+        setVoiceTalkError('Could not access the microphone — allow the microphone for Core and try again.');
+        stopVoiceTalk();
+        return;
+      }
+      setHeardText('Transcribing…');
+      const text = await transcribeWithProvider(rec);
+      if (!voiceTalkOnRef.current) return;
+      setHeardText('');
+      if (text) {
+        if (!busyRef.current) void sendMessage(text);
+        rearmVoiceTalk();
+      } else if (rec.durationMs < 2500) {
+        // Nothing was said — keep listening rather than switching off.
+        if (voiceTalkOnRef.current) startProviderListening();
+      } else {
+        setVoiceTalkError('Nothing was heard. Speak a little louder, closer to the microphone.');
+        stopVoiceTalk();
+      }
+      void rearm;
+    })();
+  }, [rearmVoiceTalk, stopVoiceTalk]);
+
+  const startVoiceTalk = useCallback(() => {
     const lang = data.settings.sttLanguage || 'en-US';
-    const engine = detectSttEngine(getAiProfiles());
-    // v5 engine 1: browser speech recognition with a live transcript.
+    const providerAvailable = hasSttProvider(getAiProfiles());
+    let started = false;
+    let gotResult = false;
+    // Watchdog: on some Android WebViews the browser engine exists but never starts. If it has not
+    // started within 2.5 s, switch to the AI-provider engine instead of silently switching off.
+    watchdogRef.current = window.setTimeout(() => {
+      if (started || !voiceTalkOnRef.current) return;
+      speechRecoRef.current?.abort();
+      speechRecoRef.current = null;
+      if (providerAvailable || canRecord()) startProviderListening();
+      else {
+        setVoiceTalkError('The built-in speech engine did not start on this device. Add an AI key with speech-to-text in Settings → AI Providers.');
+        stopVoiceTalk();
+      }
+    }, 2500);
     const session = listen(lang, {
-      onStart: () => setVoiceTalk(true),
+      onStart: () => {
+        started = true;
+        if (watchdogRef.current) {
+          window.clearTimeout(watchdogRef.current);
+          watchdogRef.current = null;
+        }
+        setVoiceTalk(true);
+        setHeardText('Listening…');
+      },
       onInterim: (t) => setHeardText(t),
       onFinal: (said) => {
+        gotResult = true;
         setHeardText('');
         if (said && !busyRef.current) void sendMessage(said);
       },
@@ -570,76 +658,45 @@ export const AgentView: React.FC<AgentViewProps> = ({
           setVoiceTalk(false);
           return;
         }
-        // v3 Continuous Voice Talk: re-open the mic once the coach finished speaking so the
-        // conversation never needs a button press (and the mic never hears its own reply).
-        window.setTimeout(function rearm() {
-          if (!voiceTalkOnRef.current) return;
-          if (busyRef.current || speakingIdRef.current) {
-            window.setTimeout(rearm, 400);
-            return;
-          }
-          voiceTalkOnRef.current = false;
-          toggleVoiceTalk();
-        }, 350);
+        // The engine gave up without ever starting or hearing anything → fall back to the provider.
+        if (!started && !gotResult && (providerAvailable || canRecord())) {
+          speechRecoRef.current = null;
+          startProviderListening();
+          return;
+        }
+        rearmVoiceTalk();
       },
     });
-    if (session) {
-      speechRecoRef.current = session;
-      voiceTalkOnRef.current = true;
+    if (!session) {
+      if (watchdogRef.current) {
+        window.clearTimeout(watchdogRef.current);
+        watchdogRef.current = null;
+      }
+      startProviderListening();
       return;
     }
-    // v5 engine 2: no browser speech engine (Firefox / Safari / desktop) → record and transcribe
-    // through the user's AI provider (Gemini audio or Whisper). Works with any configured key.
-    if (!canRecord()) {
-      setVoiceTalkError('Voice Talk needs a microphone. Check the permission and try again.');
-      return;
-    }
-    if (!hasSttProvider(getAiProfiles())) {
-      setVoiceTalkError('This browser has no built-in speech engine. Add an AI key with speech-to-text (Groq Whisper or Gemini) in Settings → AI Providers, and Core will transcribe your voice with it. You can still type.');
-      return;
-    }
+    speechRecoRef.current = session;
     voiceTalkOnRef.current = true;
-    providerStopRef.current = false;
-    setVoiceTalk(true);
-    setHeardText('Listening… tap the mic again when you finish speaking.');
-    void (async () => {
-      const rec = await recordUntil(() => providerStopRef.current, 30_000, (lvl) => setMicLevel(lvl));
-      setMicLevel(0);
-      if (!rec) {
-        setVoiceTalkError('Could not access the microphone — allow the microphone for Core and try again.');
-        voiceTalkOnRef.current = false;
-        setVoiceTalk(false);
-        setHeardText('');
-        return;
-      }
-      setHeardText('Transcribing…');
-      const text = await transcribeWithProvider(rec);
-      setHeardText('');
-      if (!voiceTalkOnRef.current) return;
-      if (text) {
-        if (!busyRef.current) void sendMessage(text);
-        // Re-arm for the next turn once the coach is done.
-        window.setTimeout(function rearm() {
-          if (!voiceTalkOnRef.current) return;
-          if (busyRef.current || speakingIdRef.current) {
-            window.setTimeout(rearm, 400);
-            return;
-          }
-          voiceTalkOnRef.current = false;
-          toggleVoiceTalk();
-        }, 350);
-      } else {
-        setVoiceTalkError('Nothing was heard. Tap the mic and speak a little louder.');
-        voiceTalkOnRef.current = false;
-        setVoiceTalk(false);
-      }
-    })();
+  }, [data.settings.sttLanguage, rearmVoiceTalk, startProviderListening, stopVoiceTalk]);
+
+  const toggleVoiceTalk = () => {
+    unlockAudio();
+    setErrorMsg('');
+    setVoiceTalkError('');
+    setHeardText('');
+    if (voiceTalk || voiceTalkOnRef.current) {
+      stopVoiceTalk();
+      return;
+    }
+    startVoiceTalk();
   };
 
   useEffect(
     () => () => {
       voiceTalkOnRef.current = false;
-      speechRecoRef.current?.stop();
+      providerStopRef.current = true;
+      if (watchdogRef.current) window.clearTimeout(watchdogRef.current);
+      speechRecoRef.current?.abort();
     },
     []
   );

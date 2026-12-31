@@ -82,12 +82,14 @@ import {
   stopActiveSpeech,
   stopAlarmSound,
   unlockAudio,
+  onTtsFailure,
 } from './utils/audio';
 import { installMusicVisibilityGuard } from './utils/music';
 import {
   addDays,
   createId,
   emptyDailyMetrics,
+  formatHHMM12h,
   formatTime12h,
   isHabitComplete,
   isWithinSleepWindow,
@@ -119,6 +121,8 @@ import { proteinGoalFor } from './utils/smartTargets';
 import type { WeeklyReview } from './types/core';
 import { on as busOn, emitWhenReady } from './utils/appBus';
 import { isReminderDueOn } from './utils/recurrence';
+import { installSfxTaps, playSfx, setSfxEnabled, setSfxVolume, unlockSfx } from './utils/sfx';
+import { pickProactiveNudge, type ProactiveReason } from './utils/proactiveCoach';
 import { ZONE_REFRESH_MS, NET_REFRESH_MS, currentZone, currentZoneSource, detectZone, isNetworkSynced, networkOffsetMs, syncNetworkTime, wall, wallMinutes, zoneLabel, zoneShortLabel } from './utils/clock';
 
 // Heavy pages and overlays are split into their own chunks and loaded on first visit,
@@ -493,7 +497,10 @@ export default function App() {
     });
   }, []);
   // Drawer: Esc closes, body scroll locks while open, swipe right→left on the panel closes it.
+  const drawerMountedRef = useRef(false);
   useEffect(() => {
+    if (drawerMountedRef.current) playSfx(drawerOpen ? 'open' : 'close');
+    drawerMountedRef.current = true;
     if (!drawerOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setDrawerOpen(false);
@@ -607,6 +614,10 @@ export default function App() {
   const showToast = useCallback((text: string, kind: ToastState['kind'] = 'info') => {
     if (!text) return;
     setToast({ id: Date.now() + Math.random(), text, kind });
+    // v5: toasts have a voice of their own
+    if (kind === 'success') playSfx('success');
+    else if (kind === 'warn') playSfx('warn');
+    else playSfx('tick');
   }, []);
 
   useEffect(() => {
@@ -615,9 +626,21 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [toast]);
 
+  // v5: when the AI voice cannot speak (offline / no key / over quota) tell the user once — never silently swap to a robotic voice.
+  useEffect(() => onTtsFailure((message) => showToast(message, 'warn')), [showToast]);
+
   // Unlock Web Audio cleanly on first user interaction so alarms & pours play reliably on mobile
   useEffect(() => {
-    const unlock = () => unlockAudio();
+    installSfxTaps();
+    setSfxEnabled(data.settings.sfx !== false);
+    setSfxVolume(typeof data.settings.sfxVolume === 'number' ? data.settings.sfxVolume : 0.6);
+  }, [data.settings.sfx, data.settings.sfxVolume]);
+
+  useEffect(() => {
+    const unlock = () => {
+      unlockAudio();
+      unlockSfx();
+    };
     window.addEventListener('pointerdown', unlock, { once: true });
     window.addEventListener('keydown', unlock, { once: true });
     return () => {
@@ -1066,6 +1089,62 @@ export default function App() {
     auditOpenRef.current = Boolean(audit);
   }, [audit]);
 
+  // ---- v5 proactive coach: speaks first when something is missed, pending or the day went quiet ----
+  const firedNudgesRef = useRef<Set<string>>(new Set());
+  const firedDayRef = useRef('');
+  const lastNudgeMinuteRef = useRef(-999);
+  const maybeProactive = useCallback(
+    (justMissed: Array<{ id: string; title: string; time: string }>) => {
+      const latest = dataRef.current;
+      const w = wall();
+      const today = toDateKey(w);
+      if (firedDayRef.current !== today) {
+        firedDayRef.current = today;
+        firedNudgesRef.current = new Set();
+        lastNudgeMinuteRef.current = -999;
+      }
+      const mins = w.getHours() * 60 + w.getMinutes();
+      const quiet = isWithinSleepWindow(w, latest.settings.bedTime, latest.settings.wakeTime) || latest.settings.coachInitiative === false;
+      const nudge = pickProactiveNudge(
+        latest,
+        { wallMinutes: mins, todayKey: today, justMissed, firedToday: firedNudgesRef.current, quiet },
+        lastNudgeMinuteRef.current
+      );
+      if (!nudge) return;
+      firedNudgesRef.current.add(nudge.key);
+      lastNudgeMinuteRef.current = mins;
+      const reasonText: Record<ProactiveReason, string> = {
+        missed: 'a scheduled reminder was just missed',
+        pending_habits: 'the day is getting late and habits are still open',
+        quiet_day: 'nothing has been logged yet today',
+        evening_wrap: 'the day is ending',
+      };
+      playSfx(nudge.reason === 'missed' ? 'notify' : 'bell');
+      void aiRequestBackground<{ text?: string }>('/api/coach/proactive', {
+        name: latest.settings.name || 'Champion',
+        reason: reasonText[nudge.reason],
+        detail: nudge.detail,
+        timeText: formatTime12h(w),
+        snapshot: compactProgress(latest, today),
+      }, 20000)
+        .then((json) => {
+          const text = json?.text?.trim();
+          if (text) {
+            showToast(text, 'info');
+            if (latest.settings.stoicAutoVoice) void speakTextRef.current(text);
+          } else {
+            showToast(nudge.detail, 'warn');
+          }
+        })
+        .catch(() => showToast(nudge.detail, 'warn'));
+    },
+    [showToast]
+  );
+  useEffect(() => {
+    const id = window.setInterval(() => maybeProactive([]), 60_000);
+    return () => window.clearInterval(id);
+  }, [maybeProactive]);
+
   // ---- Scheduler: alarms, reminders, chimes, training slots, briefings, medicine doses ----
   // Runs every second (on an interval, not on render) and again whenever the app returns to
   // the foreground, so alarms/reminders whose time passed while the phone was asleep are caught up.
@@ -1099,6 +1178,12 @@ export default function App() {
         // v5: reminders whose time passed un-done become "missed" (shown on Home + Reminders + stats).
         markMissed: () => {
           const missedIds = store.markMissedReminders();
+          if (missedIds.length) playSfx('missed');
+          if (missedIds.length) {
+            const just = missedIds.map((id) => latest.reminders.find((r) => r.id === id)).filter((r): r is Reminder => Boolean(r)).map((r) => ({ id: r.id, title: r.title, time: formatHHMM12h(r.time) }));
+            // The store write lands on the next render; the nudge reads the live ref a moment later.
+            window.setTimeout(() => maybeProactive(just), 400);
+          }
           if (missedIds.length && latest.settings.talkativeCoach !== false) {
             const titles = missedIds.map((id) => latest.reminders.find((r) => r.id === id)?.title).filter(Boolean);
             showToast(`Missed: ${titles.slice(0, 2).join(', ')}${titles.length > 2 ? ` +${titles.length - 2}` : ''}`, 'warn');
@@ -1126,7 +1211,7 @@ export default function App() {
         if (latest.settings.stoicAutoVoice && cached) speakTextRef.current(cached);
       }
     },
-    [pushLockAlert, showToast, store.markReminderTriggered]
+    [pushLockAlert, showToast, store.markReminderTriggered, maybeProactive]
   );
 
   // ---- v5 clock: time zone from the device location + network time correction ----

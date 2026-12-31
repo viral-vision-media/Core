@@ -1,5 +1,27 @@
 # Changelog
 
+## v5.1.0 — the AI actually works: real model ids, AI voice only, install fix, SFX everywhere
+
+### Fixed — the big ones
+- **Gemini AI never worked.** Since v1 the app called model ids that do not exist (`gemini-helium`, `gemini-3.5-transcribe`, `gemini-4-live`), so every chat, photo analysis, speech-to-text and live-voice request failed with "model not found" no matter which key you pasted. All ids are now the real ones from the installed SDK: `gemini-flash-latest` (chat + vision + transcription), `gemini-3.8-flash-tts` (voice, with `gemini-3.8-flash-lite-tts` as automatic fallback) and `gemini-live-2.5-flash-preview` (live voice). The hosted server uses the same constants.
+- **Robotic device voice removed from the default path.** The coach voice is the Gemini voice everywhere (briefings, check-ins, gym cues, scripts). The phone's built-in voice is used only if you pick "Device voice" yourself, or switch on "Device voice as fallback" (Settings → Sound & voice). When the AI voice cannot speak you now get a clear message instead of a silent swap to a robotic voice.
+- **Voice Talk switching itself off.** On Android's WebView the browser speech engine often exists but never starts; the app now detects that within 2.5 s and switches to recording + transcribing through your AI key (Gemini / Whisper). Hands-free: it stops when you pause speaking and re-opens after the coach answers. A live transcript shows what Core hears. 12 spoken languages.
+- **Install blocked / "harmful app" warning.** The manifest no longer requests `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` and `USE_EXACT_ALARM` — the two permissions Google Play Protect flags on sideloaded apps, which made the installer hang on a warning screen. Battery optimisation now opens the system settings list (no special permission); alarms use the runtime exact-alarm permission as before. *(Android may still scan an unknown app on first install — that part is the OS, not the app.)*
+- **Workout images cut off.** Exercise images are two-frame strips (start | peak); they were magnified to 206 % and cropped top and bottom. Frames are now sized by height and centred — the full figure is visible in every exercise.
+- **Fake numbers on day one.** An empty day no longer earns 20 free points. The score only counts what you logged; untracked days show "—" and "Start your day" instead of "yesterday 20".
+- **Meals**: "Quick fill" now has presets for every meal type (Lunch ×3, Dinner ×3, Snack ×3, Breakfast ×3) and meal times follow the location clock.
+
+### New
+- **Built-in Gemini key** so official builds work from the first launch. The key lives in the encrypted repository secret `CORE_PRESET_GEMINI_KEY` and is injected at build time (`VITE_PRESET_GEMINI_KEY`) — it is never committed. Add your own key in Settings → AI Providers for your own quota; the built-in one is used only when no other key is set.
+- **AI rep counter** (gym): the coach voice counts "1, 2, 3…" as you tap, and generates motivation live at milestones (halfway, last three, all reps). No canned lines.
+- **Proactive, time-aware coach**: when a reminder is missed, habits are still open late in the day, the afternoon went quiet, or the night audit is pending, the coach speaks first with a line generated at that moment (quiet hours respected, at most one nudge per 90 minutes, each kind once a day).
+- **Sound effects everywhere** — synthesised live (no audio files): a soft tick on every tap, toggles, drawer open/close, success, complete, streak fanfare, level-up, reward, water, reps, PR, reminders, missed, bell, breath in/out, send/receive, plus a volume control (Settings → Sound & voice).
+- **Three more motivational mixes**: Beast Mode (fast, heavy), Champion (bright major fanfare), Hustle (cardio pace) — alongside Epic Drive, Calm Mind, Deep Focus and Drift Off.
+- **Chart zoom & pan**: pinch, scroll, drag, and + / − / reset buttons; a plain-language "How to read it" line under the chart.
+- **Storage safety**: every save is mirrored to IndexedDB and restored if localStorage is wiped; when the localStorage quota is hit, rebuildable fields are dropped so your logs are never lost.
+- **Breathing**: airflow specks stream in as you inhale and out as you exhale; breath sound effects.
+- Tests: 203 (was 198).
+
 ## v5.0.0 — a fresh start, a clock that knows where you are, and nothing missed quietly
 
 ### Fresh start (the big one)

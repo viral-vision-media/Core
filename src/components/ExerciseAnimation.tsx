@@ -42,6 +42,7 @@ export const ExerciseAnimation: React.FC<ExerciseAnimationProps> = ({
   return (
     <div className="space-y-3">
       {/* Studio Viewport — 100% Real-Human Core-Branded Studio Renders */}
+      {/* Each image is a 2-frame strip (start | peak, 1024x572). Frames are sized by HEIGHT so the whole figure fits; translateX centres the left (19.7%) or right (-30.3%) frame in a 16:10 box. */}
       <div className="relative w-full aspect-[16/10] rounded-3xl overflow-hidden bg-[#0f172a] border border-slate-800 shadow-lg select-none">
         {imgFailed ? (
           <div className="w-full h-full bg-gradient-to-br from-[#0F172A] via-[#132238] to-[#0B1120] flex flex-col items-center justify-center p-6 text-center gap-2">
@@ -65,8 +66,8 @@ export const ExerciseAnimation: React.FC<ExerciseAnimationProps> = ({
                 alt={`${spec.name} starting position`}
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}
-                className="w-[206%] max-w-none h-full object-cover object-left"
-                style={{ transform: 'translateX(-0.5%)' }}
+                className="h-full w-auto max-w-none"
+                style={{ transform: 'translateX(19.7%)' }}
                 draggable={false}
               />
             </div>
@@ -83,8 +84,8 @@ export const ExerciseAnimation: React.FC<ExerciseAnimationProps> = ({
                 alt={`${spec.name} peak position`}
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}
-                className="w-[206%] max-w-none h-full object-cover object-left"
-                style={{ transform: 'translateX(-51.8%)' }}
+                className="h-full w-auto max-w-none"
+                style={{ transform: 'translateX(-30.3%)' }}
                 draggable={false}
               />
             </div>

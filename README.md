@@ -71,6 +71,18 @@ Underneath it all is a **Discipline Score (0–100)** computed daily from habits
 
 ---
 
+## 🆕 What v5.1 fixes and adds
+
+| | |
+|---|---|
+| **AI now works** | the Gemini model ids the app shipped with since v1 did not exist — chat, vision, speech-to-text and live voice all failed. Real ids now, plus a **built-in key in official builds** (injected from an encrypted secret at build time) so it works from the first launch. |
+| **AI voice only** | the robotic device voice is gone from the default path; the coach speaks with the Gemini voice, and tells you when it cannot. |
+| **Voice Talk stays on** | falls back to recording + AI transcription when the browser engine will not start; live transcript; 12 languages. |
+| **Install** | removed the two permissions that made Android block the sideloaded install with a "harmful app" warning. |
+| **Gym** | full-figure exercise images; **AI rep counter** that counts aloud and motivates live. |
+| **Honest day one** | no score for days you did not log. |
+| **More** | proactive time-aware coach, sound effects everywhere, 3 more workout mixes, chart zoom & pan, storage mirror, breathing airflow. |
+
 ## 🆕 What v5 adds
 
 | Area | New in v5 |
@@ -192,7 +204,7 @@ GEMINI_API_KEY=your_key npm run dev      # http://localhost:3000
 
 ```bash
 npm install
-npm run typecheck && npm test   # type check + 198 unit tests (router, medicines, coach rules, gateway, rank, insights, clock & DST, recurrence, candles, presets…)
+npm run typecheck && npm test   # type check + 203 unit tests (router, medicines, coach rules, gateway, rank, insights, clock & DST, recurrence, candles, presets…)
 npm run build                   # static site in dist/
 npm run preview                 # then: node scripts/smoke.mjs http://127.0.0.1:4173/ (runtime smoke test)
                                 #       node scripts/flows-v3.mjs · scripts/flows-v4.mjs (feature flows) · scripts/audit-ui.mjs (UI audit)

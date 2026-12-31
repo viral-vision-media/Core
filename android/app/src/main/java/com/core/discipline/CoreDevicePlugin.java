@@ -62,8 +62,11 @@ public class CoreDevicePlugin extends Plugin {
                 return;
             }
             Context ctx = getContext();
-            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
-            intent.setData(Uri.parse("package:" + ctx.getPackageName()));
+            // v5.1: open the system "Battery optimisation" list instead of the direct dialog.
+            // The direct dialog needs REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, a permission Google Play
+            // Protect flags on sideloaded apps ("harmful app" install block). The list needs no
+            // permission — the user finds Core in it and picks "Don't optimise".
+            Intent intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
             getActivity().startActivity(intent);
             call.resolve();
         } catch (Exception e) {

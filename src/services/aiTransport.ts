@@ -308,25 +308,37 @@ async function openAiStt(profile: AiProfile, audioBase64: string, mimeType: stri
   return String(data.text || '').trim();
 }
 
+async function geminiTtsOnce(ai: GeminiClient, model: string, text: string, voice: string, style: string): Promise<{ audioBase64: string; mimeType: string }> {
+  const interaction = await withTimeout(
+    ai.interactions.create({
+      model,
+      input: [{ type: 'text' as const, text, annotations: [{ type: 'speech_metadata' as const, style }] }],
+      response_format: { type: 'audio' as const },
+      generation_config: { speech_config: [{ language: 'en-US', voice: isAllowedVoice(voice) ? voice : 'Charon' }] },
+      store: false,
+    } as never),
+    DEFAULT_TIMEOUT_MS,
+    'Voice generation'
+  );
+  const audio = (interaction as unknown as { output_audio?: { data?: string; mime_type?: string } }).output_audio;
+  if (!audio?.data) throw new AiError('The voice model returned no audio.', 'parse', 502);
+  return { audioBase64: audio.data, mimeType: audio.mime_type || 'audio/wav' };
+}
+
 async function geminiTts(profile: AiProfile, text: string, voice: string, style: string): Promise<{ audioBase64: string; mimeType: string }> {
   const model = profile.ttsModel || AI_MODELS.tts;
   const ai = await geminiClient(profile.apiKey, 'v1beta');
+  // v5.1: the full-quality voice first; the lighter model when the first is unavailable or over quota.
   try {
-    const interaction = await withTimeout(
-      ai.interactions.create({
-        model,
-        input: [{ type: 'text' as const, text, annotations: [{ type: 'speech_metadata' as const, style }] }],
-        response_format: { type: 'audio' as const },
-        generation_config: { speech_config: [{ language: 'en-US', voice: isAllowedVoice(voice) ? voice : 'Charon' }] },
-        store: false,
-      } as never),
-      DEFAULT_TIMEOUT_MS,
-      'Voice generation'
-    );
-    const audio = (interaction as unknown as { output_audio?: { data?: string; mime_type?: string } }).output_audio;
-    if (!audio?.data) throw new AiError(`${profile.label}: voice model returned no audio.`, 'parse', 502);
-    return { audioBase64: audio.data, mimeType: audio.mime_type || 'audio/wav' };
+    return await geminiTtsOnce(ai, model, text, voice, style);
   } catch (err) {
+    if (model !== AI_MODELS.ttsFallback) {
+      try {
+        return await geminiTtsOnce(ai, AI_MODELS.ttsFallback, text, voice, style);
+      } catch {
+        // fall through to the original error
+      }
+    }
     if (err instanceof AiError) throw err;
     throw formatGeminiError(err, profile.label);
   }
@@ -561,6 +573,31 @@ export async function handleDirect(path: string, body: Json, profile: AiProfile,
         prompt,
         'You are Core, a calm Stoic personal discipline mentor speaking directly to your user. Sound like a respected human coach — concise, steady, sharp, and encouraging.',
         `It is ${timeText || 'time to reset'}. Breathe deep, drink water, and command the next hour with calm focus.`
+      );
+      return { text, provider: profile.label };
+    }
+    case '/api/coach/proactive': {
+      // v5: the coach notices something on its own (a missed reminder, pending habits, a quiet day) and speaks first.
+      const name = String(body.name || 'Buddy').trim();
+      const reason = String(body.reason || 'check-in').trim();
+      const detail = String(body.detail || '').trim();
+      const timeText = String(body.timeText || '').trim();
+      const snapshot = String(body.snapshot || '').trim();
+      const seedHint = Math.floor(Math.random() * 10000);
+      const prompt = [
+        `You are speaking FIRST — ${name} did not ask anything. Produce one short proactive nudge (variation #${seedHint}).`,
+        `Why now: ${reason}. ${detail}`,
+        timeText ? `Exact local time right now: ${timeText}.` : '',
+        snapshot ? `Live progress:\n${snapshot}` : '',
+        'Rules: 1 to 2 natural spoken sentences (max 40 words), warm but direct, mention the specific thing and why it matters right now, end with one clear action. Plain text only — zero markdown or emojis.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      const text = await generateText(
+        profile,
+        prompt,
+        'You are Core Coach — a grounded male discipline mentor who notices what is slipping and speaks up before being asked, like a trainer who is paying attention. Never naggy, never canned.',
+        detail ? `${detail} — do it now, ${name}.` : `Check in with your day now, ${name}.`
       );
       return { text, provider: profile.label };
     }

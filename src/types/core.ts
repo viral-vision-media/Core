@@ -908,6 +908,14 @@ export interface UserSettings {
   missedTracking?: boolean;
   /** v5: language for speech-to-text (BCP-47, default en-US). */
   sttLanguage?: string;
+  /** v5: true once the user picked a TTS engine themselves (older data had the device voice as an untouched default). */
+  ttsEngineChosen?: boolean;
+  /** v5: also use the device's built-in voice when the AI voice is unavailable (offline / over quota). Off by default. */
+  localVoiceFallback?: boolean;
+  /** v5: interface sound effects (default true). */
+  sfx?: boolean;
+  /** v5: sound-effects volume 0..1 (default 0.6). */
+  sfxVolume?: number;
 }
 
 export interface CoreData {

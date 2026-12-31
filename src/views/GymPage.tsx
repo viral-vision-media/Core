@@ -40,9 +40,11 @@ import {
   playReminderChime,
   playRepTick,
   playTone,
-  preloadGeminiSpeech,
   speakCoachSpeech,
   stopActiveSpeech,
+  primeRepCountVoice,
+  speakRepCount,
+  repMilestone,
 } from '../utils/audio';
 import { addDays, formatHHMM12h, formatTime12h, toDateKey } from '../utils/date';
 import { parseQuickLocalCommand, parseWorkoutVoiceCommand } from '../utils/quickCommand';
@@ -341,21 +343,11 @@ export const GymPage: React.FC<GymPageProps> = ({
     },
   });
 
-  // Pre-warm natural Gemini male TTS clips ONLY when using Hybrid/Gemini mode
+  // v5: the AI voice counts your reps. Numbers 1–40 are generated once per session in the
+  // background so the count is instant from the first tap; motivation is generated live at milestones.
   useEffect(() => {
-    if (!voiceEnabled || (data.settings.ttsEngine || 'local') === 'local') return;
-    preloadGeminiSpeech(
-      [
-        'Locked in. Go!',
-        'Halfway there! Keep driving!',
-        'Last three! Finish strong!',
-        'Set complete! Great discipline.',
-        'Rest over. Get back in position.',
-      ],
-      data.settings.voiceName,
-      COACH_TTS_STYLE,
-      data.settings.ttsEngine || 'local'
-    );
+    if (!voiceEnabled || (data.settings.ttsEngine || 'gemini') === 'local') return;
+    void primeRepCountVoice(40, data.settings.voiceName || 'Charon');
   }, [data.settings.ttsEngine, data.settings.voiceName, voiceEnabled]);
 
   const schedule = useMemo(
@@ -1375,10 +1367,15 @@ export const GymPage: React.FC<GymPageProps> = ({
                         key={burst}
                         type="button"
                         onClick={() => {
-                          setReps((r) => r + burst);
+                          const next = reps + burst;
+                          setReps(next);
                           setPopKey((k) => k + 1);
                           recordTapTempo(burst);
                           if (data.settings.soundAlerts) playRepTick(burst >= 5);
+                          // v5: the AI voice counts — the last number of a burst, instantly.
+                          if (voiceEnabled && !liveTrainer.isLive) void speakRepCount(next, data.settings.voiceName || 'Charon');
+                          const milestone = repMilestone(next, targetReps);
+                          if (milestone && burst === 1) void speakDynamicMotivation(`is at ${next} of ${targetReps} reps mid-set (${milestone})`, next);
                         }}
                         className="h-9 px-3.5 rounded-xl bg-slate-900 dark:bg-teal-500/20 text-white dark:text-teal-300 border border-transparent dark:border-teal-500/40 text-xs font-mono font-bold active:scale-95 transition"
                       >
@@ -1603,8 +1600,8 @@ export const GymPage: React.FC<GymPageProps> = ({
                     src={assetUrl(ex.image)}
                     alt={ex.name}
                     referrerPolicy="no-referrer"
-                    className="w-[205%] max-w-none h-full object-cover object-left group-hover:scale-[1.03] transition-transform duration-300"
-                    style={{ transform: 'translateX(-51.8%)' }}
+                    className="h-full w-auto max-w-none group-hover:scale-[1.03] transition-transform duration-300"
+                    style={{ transform: 'translateX(-30.3%)' }}
                     loading="lazy"
                   />
                   <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-lg bg-slate-950/75 text-[10px] font-mono text-teal-300">

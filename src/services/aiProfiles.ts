@@ -13,6 +13,8 @@ import type {
   AiProfileUsage,
   AiRouterSettings,
 } from '../types/core';
+import { AI_MODELS } from './aiModels';
+import { PRESET_GEMINI_API_KEY } from './presetKey';
 import { toDateKey } from '../utils/date';
 
 const STORE_KEY = 'core_ai_profiles_v2';
@@ -24,6 +26,8 @@ export interface AiProfileStore {
   usage: Record<string, AiProfileUsage>;
   /** Set once the v1 `settings.geminiApiKey` has been copied into a Gemini profile. */
   migrated: boolean;
+  /** v5: set once the built-in key was added as a profile (so removing it is respected). */
+  presetApplied?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -38,9 +42,9 @@ export interface AiPreset {
   keyUrl: string;
 }
 
-/** Gemini model ids are the ones the v1 app already used (shared with server.ts via aiModels). */
-const GEMINI_TEXT = 'gemini-helium';
-const GEMINI_TTS = 'gemini-3.8-flash-lite-tts';
+/** Gemini model ids — the real ids from the installed SDK's model list (shared via aiModels). */
+const GEMINI_TEXT = AI_MODELS.text;
+const GEMINI_TTS = AI_MODELS.tts;
 
 export const AI_PRESETS: AiPreset[] = [
   {
@@ -52,7 +56,7 @@ export const AI_PRESETS: AiPreset[] = [
       baseUrl: '',
       model: GEMINI_TEXT,
       ttsModel: GEMINI_TTS,
-      sttModel: 'gemini-3.5-transcribe',
+      sttModel: AI_MODELS.transcribe,
       caps: ['chat', 'vision', 'tts', 'stt'],
       enabled: true,
       priority: 2,
@@ -239,6 +243,28 @@ function subscribe(l: () => void): () => void {
 /** React access to the profile list and usage counters. */
 export function useAiProfiles(): AiProfileStore {
   return useSyncExternalStore(subscribe, load, load);
+}
+
+/**
+ * v5: makes sure the app has a working AI key on first launch. Adds the built-in Gemini profile when
+ * the user has no keyed profile of their own. Never re-adds it once the user removed it.
+ */
+export function ensurePresetProfile(): boolean {
+  const store = load();
+  if (store.presetApplied) return false;
+  if (!PRESET_GEMINI_API_KEY) {
+    persist({ ...store, presetApplied: true });
+    return false;
+  }
+  if (store.profiles.some((p) => p.enabled && p.apiKey.trim())) {
+    persist({ ...store, presetApplied: true });
+    return false;
+  }
+  const preset = createProfileFromPreset('gemini', PRESET_GEMINI_API_KEY);
+  preset.label = 'Gemini (built-in key)';
+  preset.notes = 'Works out of the box. Add your own free Google AI Studio key in Settings → AI Providers for your own quota.';
+  persist({ ...store, profiles: [preset, ...store.profiles], presetApplied: true });
+  return true;
 }
 
 export function getAiProfiles(): AiProfile[] {

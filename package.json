@@ -1,7 +1,7 @@
 {
   "name": "core",
   "private": true,
-  "version": "5.0.0",
+  "version": "5.1.0",
   "description": "Core \u2014 the 24/7 AI discipline coach: location-aware clock, daily/weekly/monthly tracking with missed detection, Core Index candlestick chart, 83 reminder + 52 habit templates, multi-provider AI with voice (PWA + Android)",
   "type": "module",
   "scripts": {

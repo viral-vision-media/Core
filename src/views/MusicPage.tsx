@@ -1,10 +1,10 @@
 import React, { useRef, useState } from 'react';
-import { AudioLines, Music2, Music4, Play, Plus, LoaderCircle, Square, Trash2 } from 'lucide-react';
+import { AudioLines, Flame, Music2, Music4, Play, Plus, LoaderCircle, Square, Trash2, Trophy, Zap } from 'lucide-react';
 import type { CoreData, MusicScope, MusicTrack } from '../types/core';
 import { MAX_MUSIC_TRACK_BYTES, deleteMusicAudio, readAudioDuration, saveMusicAudio } from '../utils/mediaDb';
 import { MUSIC_SCOPES, PROCEDURAL_META, playProcedural, playTrack, stopMusic, tracksForScope, useMusicPlayer, type ProceduralKind } from '../utils/music';
 
-const PROC_ICON: Record<ProceduralKind, typeof Music4> = { epic: AudioLines, calm: Music4, focus: Music2, sleep: Music2 };
+const PROC_ICON: Record<ProceduralKind, typeof Music4> = { epic: AudioLines, beast: Flame, champion: Trophy, hustle: Zap, calm: Music4, focus: Music2, sleep: Music2 };
 
 interface MusicPageProps {
   data: CoreData;

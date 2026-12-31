@@ -277,6 +277,9 @@ export const CandleChart: React.FC<CandleChartProps> = ({ data, todayKey, classN
   const [range, setRange] = useState<CandleRange>('3M');
   const [resolution, setResolution] = useState<CandleResolution>(() => suggestedResolution('3M'));
   const [hover, setHover] = useState<number | null>(null);
+  // v5.1 zoom & pan: `zoom` 1 = whole range, up to 12 = a few candles; `offset` = candles scrolled back in time.
+  const [view, setView] = useState<{ zoom: number; offset: number }>({ zoom: 1, offset: 0 });
+  const gesture = useRef<{ pinchDist: number | null; lastX: number | null; dragging: boolean }>({ pinchDist: null, lastX: null, dragging: false });
   const [wrapRef, measuredWidth] = useElementWidth<HTMLDivElement>();
   const svgRef = useRef<SVGSVGElement | null>(null);
 
@@ -284,7 +287,14 @@ export const CandleChart: React.FC<CandleChartProps> = ({ data, todayKey, classN
   const width = measuredWidth || FALLBACK_WIDTH;
   const meta = SERIES_META[series];
 
-  const candles = useMemo(() => buildCandles(data, series, resolution, range, todayKey), [data, series, resolution, range, todayKey]);
+  const allCandles = useMemo(() => buildCandles(data, series, resolution, range, todayKey), [data, series, resolution, range, todayKey]);
+  const visibleCount = Math.max(1, Math.ceil(allCandles.length / Math.max(1, Math.min(12, view.zoom))));
+  const maxOffset = Math.max(0, allCandles.length - visibleCount);
+  const offset = Math.min(view.offset, maxOffset);
+  const candles = useMemo(
+    () => allCandles.slice(Math.max(0, allCandles.length - visibleCount - offset), allCandles.length - offset),
+    [allCandles, visibleCount, offset]
+  );
   const geometry = useMemo(() => computeGeometry(candles, series, width, height, compact), [candles, series, width, height, compact]);
   const change = useMemo(() => periodChange(candles), [candles]);
   const highLow = useMemo(() => periodHighLow(candles), [candles]);
@@ -299,15 +309,41 @@ export const CandleChart: React.FC<CandleChartProps> = ({ data, todayKey, classN
     setRange(r);
     setResolution(suggestedResolution(r));
     setHover(null);
+    setView({ zoom: 1, offset: 0 });
   };
   const pickSeries = (s: CandleSeries) => {
     setSeries(s);
     setHover(null);
+    setView({ zoom: 1, offset: 0 });
   };
   const pickResolution = (r: CandleResolution) => {
     setResolution(r);
     setHover(null);
+    setView({ zoom: 1, offset: 0 });
   };
+  const clampView = (zoom: number, off: number) => {
+    const z = Math.max(1, Math.min(12, zoom));
+    const count = Math.max(1, Math.ceil(allCandles.length / z));
+    return { zoom: z, offset: Math.max(0, Math.min(allCandles.length - count, Math.round(off))) };
+  };
+  const zoomBy = (factor: number) => setView((v) => clampView(v.zoom * factor, v.offset));
+  const panBy = (dxPixels: number) => {
+    if (view.zoom <= 1 || !geometry) return;
+    setView((v) => clampView(v.zoom, v.offset + dxPixels / geometry.slot));
+  };
+  // Mouse wheel zoom (needs a non-passive listener so the page does not scroll while zooming the chart).
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el || compact) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey && Math.abs(e.deltaY) < 40) return;
+      e.preventDefault();
+      zoomBy(e.deltaY < 0 ? 1.18 : 1 / 1.18);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allCandles.length, compact]);
 
   const locate = (clientX: number): number | null => {
     const svg = svgRef.current;
@@ -317,10 +353,57 @@ export const CandleChart: React.FC<CandleChartProps> = ({ data, todayKey, classN
     const x = ((clientX - rect.left) / rect.width) * width;
     return Math.min(geometry.plotted.length - 1, Math.max(0, Math.floor((x - geometry.plotL) / geometry.slot)));
   };
-  const onMove = (e: React.MouseEvent<SVGSVGElement>) => setHover(locate(e.clientX));
-  const onTouch = (e: React.TouchEvent<SVGSVGElement>) => {
-    const touch = e.touches[0];
-    setHover(touch ? locate(touch.clientX) : null);
+  const onTouchStart = (e: React.TouchEvent<SVGSVGElement>) => {
+    if (e.touches.length >= 2) {
+      gesture.current.pinchDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+      setHover(null);
+      return;
+    }
+    gesture.current.lastX = e.touches[0]?.clientX ?? null;
+    if (view.zoom <= 1) setHover(locate(e.touches[0].clientX));
+  };
+  const onTouchMove = (e: React.TouchEvent<SVGSVGElement>) => {
+    if (e.touches.length >= 2 && gesture.current.pinchDist) {
+      const dist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+      const ratio = dist / gesture.current.pinchDist;
+      if (ratio > 1.06 || ratio < 0.94) {
+        zoomBy(ratio);
+        gesture.current.pinchDist = dist;
+      }
+      if (e.cancelable) e.preventDefault();
+      return;
+    }
+    const x = e.touches[0]?.clientX;
+    if (x !== undefined && gesture.current.lastX !== null && view.zoom > 1) {
+      panBy(gesture.current.lastX - x);
+      gesture.current.lastX = x;
+    } else if (x !== undefined) {
+      setHover(locate(x));
+    }
+  };
+  const onTouchEnd = () => {
+    gesture.current.pinchDist = null;
+    gesture.current.lastX = null;
+    setHover(null);
+  };
+  // Mouse: drag sideways to pan when zoomed, otherwise hover for the crosshair.
+  const onMouseDown = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (view.zoom > 1) {
+      gesture.current.dragging = true;
+      gesture.current.lastX = e.clientX;
+    }
+  };
+  const onMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (gesture.current.dragging && gesture.current.lastX !== null) {
+      panBy(gesture.current.lastX - e.clientX);
+      gesture.current.lastX = e.clientX;
+      return;
+    }
+    setHover(locate(e.clientX));
+  };
+  const onMouseUp = () => {
+    gesture.current.dragging = false;
+    gesture.current.lastX = null;
   };
   const clearHover = () => setHover(null);
 
@@ -396,6 +479,14 @@ export const CandleChart: React.FC<CandleChartProps> = ({ data, todayKey, classN
             <rect x="162" y="16" width="9" height="18" rx="2" className="fill-slate-200 dark:fill-slate-800" />
             <rect x="178" y="10" width="9" height="24" rx="2" className="fill-teal-500/40" />
           </svg>
+          {!compact && candles.length > 0 && (
+            <p className="mt-2 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+              <span className="font-semibold text-slate-700 dark:text-slate-200">How to read it:</span> each candle is one {resolution === 'D' ? 'day' : resolution === 'W' ? 'week' : 'month'}.
+              <span className="font-semibold text-emerald-600 dark:text-emerald-400"> Green</span> means it ended better than it started;
+              <span className="font-semibold text-rose-600 dark:text-rose-400"> red</span> means it ended lower. The thin line is your best and worst moment; the bar below is how much you logged.
+              Tap a candle for exact numbers · pinch, scroll or use + / − to zoom · drag to move back in time.
+            </p>
+          )}
           <div>
             <p className="text-sm font-medium text-slate-900 dark:text-white">
               {hasOlderData ? 'Nothing logged in this range' : 'Your first candle appears after you log something today'}
@@ -461,12 +552,17 @@ export const CandleChart: React.FC<CandleChartProps> = ({ data, todayKey, classN
               className="block w-full cursor-crosshair select-none touch-pan-y"
               role="img"
               aria-label={`${meta.label} candlestick chart, ${candles.length} ${resolution === 'D' ? 'days' : resolution === 'W' ? 'weeks' : 'months'}`}
-              onMouseMove={onMove}
-              onMouseLeave={clearHover}
-              onTouchStart={onTouch}
-              onTouchMove={onTouch}
-              onTouchEnd={clearHover}
-              onTouchCancel={clearHover}
+              onMouseMove={onMouseMove}
+              onMouseDown={onMouseDown}
+              onMouseUp={onMouseUp}
+              onMouseLeave={() => {
+                onMouseUp();
+                clearHover();
+              }}
+              onTouchStart={onTouchStart}
+              onTouchMove={onTouchMove}
+              onTouchEnd={onTouchEnd}
+              onTouchCancel={onTouchEnd}
             >
               {geometry && <ChartLayer g={geometry} decimals={meta.decimals} />}
               {active && geometry && (

@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
+import { AI_MODELS } from './src/services/aiModels';
 import fs from 'fs';
 import { createServer } from 'http';
 import path from 'path';
@@ -122,7 +123,7 @@ async function startServer() {
         .join('\n');
 
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: AI_MODELS.text,
         input: [
           {
             type: 'image',
@@ -205,7 +206,7 @@ async function startServer() {
       ].join('\n');
 
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: AI_MODELS.text,
         input: prompt,
         system_instruction:
           'You are Core Coach inside a live workout session. Speak naturally like a real gym/mobility trainer right next to the user.',
@@ -272,7 +273,7 @@ async function startServer() {
           : message;
 
       const interaction1 = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: AI_MODELS.text,
         input: transcriptInput,
         system_instruction: systemInstruction,
         tools: AGENT_TOOLS,
@@ -305,7 +306,7 @@ async function startServer() {
           : [{ type: 'user_input' as const, content: [{ type: 'text' as const, text: message }] }];
 
         const interaction2 = await ai.interactions.create({
-          model: 'gemini-helium',
+          model: AI_MODELS.text,
           input: [...baseInput, ...(interaction1.steps ?? []), ...resultSteps],
           system_instruction: systemInstruction,
           tools: AGENT_TOOLS,
@@ -349,7 +350,7 @@ async function startServer() {
       );
 
       const interaction = await audioAi.interactions.create({
-        model: 'gemini-3.8-flash-lite-tts',
+        model: AI_MODELS.tts,
         input: [
           {
             type: 'text',
@@ -407,7 +408,7 @@ async function startServer() {
       }
 
       const interaction = await audioAi.interactions.create({
-        model: 'gemini-3.5-transcribe',
+        model: AI_MODELS.transcribe,
         input: [
           {
             type: 'audio',
@@ -459,7 +460,7 @@ async function startServer() {
         .join('\n');
 
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: AI_MODELS.text,
         input: prompt,
         system_instruction:
           'You are Core, a calm Stoic personal discipline mentor speaking directly to your user. Sound like a respected human coach — concise, steady, sharp, and encouraging.',
@@ -532,7 +533,7 @@ async function startServer() {
         .join('\n');
 
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: AI_MODELS.text,
         input: [
           { type: 'image', data: imageBase64, mime_type: mimeType },
           { type: 'text', text: prompt },
@@ -602,7 +603,7 @@ async function startServer() {
         .join('\n');
 
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: AI_MODELS.text,
         input: prompt,
         system_instruction:
           'You are Core Coach — a real male discipline mentor speaking aloud to your athlete right on schedule. Keep every reminder fresh, observant, urgent, and encouraging.',
@@ -667,7 +668,7 @@ async function startServer() {
       ].join('\n\n');
 
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: AI_MODELS.text,
         input: prompt,
         response_format: {
           type: 'text',
@@ -756,7 +757,7 @@ async function startServer() {
 
     try {
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: AI_MODELS.text,
         input:
           'List ONLY the 3 most important global world, science, or economy headlines right now. Return strict JSON array of objects: [{"title":"...","category":"World|Tech|Economy"}]. No markdown fences, no commentary, keep each title under 14 words.',
         tools: [{ type: 'google_search' }],

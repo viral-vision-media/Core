@@ -116,6 +116,78 @@ const MEAL_PRESETS: Array<{
     carbsGrams: 22,
     fatGrams: 11,
   },
+  {
+    label: 'Beef & Rice Bowl (42g P)',
+    type: 'Lunch',
+    description: 'Lean beef strips, rice & mixed vegetables',
+    calories: 640,
+    proteinGrams: 42,
+    carbsGrams: 62,
+    fatGrams: 22,
+  },
+  {
+    label: 'Tuna Wrap (35g P)',
+    type: 'Lunch',
+    description: 'Tuna, wholegrain wrap, salad & yogurt sauce',
+    calories: 480,
+    proteinGrams: 35,
+    carbsGrams: 48,
+    fatGrams: 14,
+  },
+  {
+    label: 'Salmon & Potatoes (40g P)',
+    type: 'Dinner',
+    description: 'Baked salmon, potatoes & broccoli',
+    calories: 580,
+    proteinGrams: 40,
+    carbsGrams: 46,
+    fatGrams: 24,
+  },
+  {
+    label: 'Chicken Curry & Rice (45g P)',
+    type: 'Dinner',
+    description: 'Chicken curry with rice',
+    calories: 650,
+    proteinGrams: 45,
+    carbsGrams: 70,
+    fatGrams: 18,
+  },
+  {
+    label: 'Egg & Veggie Omelette (22g P)',
+    type: 'Dinner',
+    description: '3-egg omelette with vegetables & cheese',
+    calories: 380,
+    proteinGrams: 22,
+    carbsGrams: 8,
+    fatGrams: 28,
+  },
+  {
+    label: 'Whey Shake (24g P)',
+    type: 'Snack',
+    description: '1 scoop whey protein in water',
+    calories: 120,
+    proteinGrams: 24,
+    carbsGrams: 3,
+    fatGrams: 1,
+  },
+  {
+    label: 'Nuts & Fruit (8g P)',
+    type: 'Snack',
+    description: 'A handful of almonds and a banana',
+    calories: 260,
+    proteinGrams: 8,
+    carbsGrams: 26,
+    fatGrams: 15,
+  },
+  {
+    label: 'Protein Pancakes (32g P)',
+    type: 'Breakfast',
+    description: 'Oat & egg protein pancakes with berries',
+    calories: 430,
+    proteinGrams: 32,
+    carbsGrams: 50,
+    fatGrams: 10,
+  },
 ];
 
 async function resizeImageToJpegBase64(
@@ -266,7 +338,7 @@ export const MealsPage: React.FC<MealsPageProps> = ({
 
   const saveScannedMeal = () => {
     if (!scanResult) return;
-    const now = new Date();
+    const now = wall();
     const hh = String(now.getHours()).padStart(2, '0');
     const mm = String(now.getMinutes()).padStart(2, '0');
     onAddMeal({
@@ -290,7 +362,7 @@ export const MealsPage: React.FC<MealsPageProps> = ({
     e.preventDefault();
     const clean = description.trim();
     if (!clean) return;
-    const now = new Date();
+    const now = wall();
     const hh = String(now.getHours()).padStart(2, '0');
     const mm = String(now.getMinutes()).padStart(2, '0');
     const parseOpt = (val: string) => {
