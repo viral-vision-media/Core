@@ -169,7 +169,8 @@ const A = 'array';
 
 export const AGENT_TOOLS: AgentToolDef[] = [
   tool('log_water', 'Add water intake in millilitres for today (e.g. 250 for a glass). Hard safety cap 6000 ml/day.', { amountMl: N }, ['amountMl']),
-  tool('add_habit', 'Create a new daily self-improvement habit.', { title: S, category: S, type: S, target: N, unit: S }, ['title', 'category']),
+  enumTool('add_habit', 'Create a new habit. frequency: daily (default) = every day; weekly / monthly = target times per week / month.', { title: S, category: S, type: S, target: N, unit: S, frequency: S }, { category: ['Health', 'Mind', 'Work', 'Growth'], frequency: ['daily', 'weekly', 'monthly'] }, ['title', 'category']),
+  enumTool('set_habit_frequency', 'Change how often an existing habit is due (daily / weekly / monthly = times per period).', { titleMatch: S, frequency: S, target: N }, { frequency: ['daily', 'weekly', 'monthly'] }, ['titleMatch', 'frequency']),
   tool('toggle_habit', 'Mark an existing habit completed or incomplete for today by matching its title.', { titleMatch: S, completed: B }, ['titleMatch', 'completed']),
   tool('add_task', 'Create a new to-do task (due today unless a date is given).', { title: S, priority: S, category: S }, ['title']),
   tool('complete_task', 'Mark a task as completed by matching its title.', { titleMatch: S }, ['titleMatch']),
@@ -180,7 +181,9 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   tool('log_workout', 'Log workout/exercise minutes and activity type for today.', { minutes: N, workoutType: S }, ['minutes']),
   tool('log_screen_time', 'Set today phone screen time in hours.', { hours: N }, ['hours']),
   tool('log_steps', 'Log today step count (DailyMetrics.steps).', { steps: N }, ['steps']),
-  enumTool('add_reminder', 'Create a reminder. Give a short aiNote coaching line to say with it. Optional weekdays / one-off date.', { title: S, time: S, category: S, intervalMinutes: N, repeatDays: A, oneOffDate: S, aiNote: S }, { category: ['Water', 'Breathing', 'Gym', 'Focus', 'Sleep', 'Stoic', 'Meal', 'Care', 'Room', 'Wake', 'Posture', 'Medicine', 'Activity', 'General'] }, ['title', 'category']),
+  enumTool('add_reminder', 'Create a reminder. frequency: daily (default), weekly (use repeatDays), monthly (use dayOfMonth 1-28) or once (use oneOffDate). Give a short aiNote coaching line to say with it.', { title: S, time: S, category: S, intervalMinutes: N, repeatDays: A, oneOffDate: S, dayOfMonth: N, frequency: S, aiNote: S }, { category: ['Water', 'Breathing', 'Gym', 'Focus', 'Sleep', 'Stoic', 'Meal', 'Care', 'Room', 'Wake', 'Posture', 'Medicine', 'Activity', 'General'], frequency: ['daily', 'weekly', 'monthly', 'once'] }, ['title', 'category']),
+  tool('log_reminder_done', 'Mark a reminder as done (or skipped) for today by matching its title — use when the user says they already did it.', { titleMatch: S, status: S }, ['titleMatch']),
+  enumTool('review_missed', 'List what the user missed — reminders not done and habits not completed — for today, this week or this month. Always answer with the returned summary.', { range: S }, { range: ['today', 'week', 'month'] }, ['range']),
   tool('remove_habit', 'Delete an existing daily habit by matching its title.', { titleMatch: S }, ['titleMatch']),
   tool('remove_task', 'Delete an existing to-do task by matching its title.', { titleMatch: S }, ['titleMatch']),
   tool('remove_reminder', 'Delete an existing reminder by matching its title.', { titleMatch: S }, ['titleMatch']),
@@ -254,6 +257,8 @@ export type AgentToolName =
   | 'play_music' | 'stop_music' | 'save_script' | 'speak_text' | 'play_script' | 'start_workout'
   | 'start_breathing' | 'start_focus' | 'add_measurement' | 'set_place' | 'log_app_usage' | 'set_app_limit'
   | 'set_quit_plan' | 'set_nudge_cadence'
+  // v5
+  | 'set_habit_frequency' | 'log_reminder_done' | 'review_missed'
   // v3
   | 'remember_fact' | 'forget_fact' | 'add_stake' | 'remove_stake' | 'log_stake' | 'add_reward' | 'claim_reward'
   | 'log_fast' | 'set_fasting' | 'set_strictness' | 'plan_day' | 'break_down_goal' | 'build_workout_plan'

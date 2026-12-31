@@ -2,11 +2,11 @@
 
 <img src="public/pwa-512x512.png" alt="Core" width="96" height="96" />
 
-# Core v4
+# Core v5
 
 ### The 24/7 AI discipline coach that lives on your phone.
 
-**Rank & badges · routine Run mode · zero-token insight cards · urge-risk forecast that warns before the slip · encrypted backups · first-day wizard · strictness levels · stakes & rewards · surprise audits · a coach that decides, remembers and plans · multi-provider AI · medicines · scoped music · habits · hard alarms · quit clocks · workouts · sleep — offline-first, no account, no ads, your data never leaves your device.**
+**Fresh start on install · clock from your location · daily / weekly / monthly tracking that shows what you missed · Core Index candlestick chart · 83 reminder + 52 habit templates · voice in 12 languages · phone side drawer** — plus everything from v4: rank & badges · routine Run mode · zero-token insight cards · urge-risk forecast that warns before the slip · encrypted backups · first-day wizard · strictness levels · stakes & rewards · surprise audits · a coach that decides, remembers and plans · multi-provider AI · medicines · scoped music · habits · hard alarms · quit clocks · workouts · sleep — offline-first, no account, no ads, your data never leaves your device.**
 
 [![Download APK](https://img.shields.io/badge/Android-Download%20APK-14B8A6?style=for-the-badge&logo=android&logoColor=white)](https://github.com/viral-vision-media/Core/releases/latest)
 [![Latest release](https://img.shields.io/github/v/release/viral-vision-media/Core?style=flat-square&color=0F172A)](https://github.com/viral-vision-media/Core/releases/latest)
@@ -24,11 +24,13 @@
 1. Open the **[latest release](https://github.com/viral-vision-media/Core/releases/latest)**.
 2. Download **`Core-vX.Y.Z.apk`**.
 3. Open the file and tap **Install** (allow *Install from this source*).
-4. Open Core. The **first-day wizard** sets you up in about two minutes (name, sleep, goals, a starter pack, how hard it should push, an AI key), then asks for the permissions the 24/7 coach needs — notifications, exact alarms and "ignore battery optimisation". Android 7.0+.
+4. Open Core. The **first-day wizard** sets you up in about two minutes (name, sleep, goals, an optional starter pack, how hard it should push, an AI key), then asks for the permissions the 24/7 coach needs — notifications, exact alarms and "ignore battery optimisation". Android 7.0+.
+
+**v5 starts completely empty** — no demo habits, reminders or quit clocks. Add what you want from the template libraries (Reminders → Templates, Habits → Templates) or by talking to the coach.
 5. Optional: edit the Quick Settings shade and drag in **Core check-in** and **Core panic reset** — one tap opens the check-in card or the 90-second panic reset.
 6. Long-press the Core icon for **launcher shortcuts**: Today · Panic reset · AI coach.
 
-Every release is signed with the same release key, so a new version **installs as an update over the old one** — history, photos, music and settings stay intact. A `.sha256` file ships with each APK. Upgrading from v3 keeps everything; v4 only changes the dock and shows a one-time "badges unlocked" toast.
+Every release is signed with the same release key, so a new version **installs as an update over the old one** — history, photos, music and settings stay intact. A `.sha256` file ships with each APK. Upgrading from v3 / v4 keeps everything; if the old demo items are still in your list, Settings → Clock & location → **Remove prebuilt** clears just those.
 
 ### Install as a web app (PWA)
 Open **[viral-vision-media.github.io/Core](https://viral-vision-media.github.io/Core/)** in Chrome → **Add to Home screen**.
@@ -69,7 +71,22 @@ Underneath it all is a **Discipline Score (0–100)** computed daily from habits
 
 ---
 
-## 🆕 What v4 adds
+## 🆕 What v5 adds
+
+| Area | New in v5 |
+|---|---|
+| **Fresh start** | First install is empty (no prebuilt habits, reminders, quit clocks, boosters, training slots or alarms) · deleting sticks (earlier versions re-added them) · one-tap **Remove prebuilt** for upgraders |
+| **Clock** | Time zone from your **location** (GPS → IANA zone, offline) · **network time correction** for a wrong phone clock · zone + sync shown on Home, in the drawer and in Settings |
+| **Timeframes** | Reminders repeat **daily / weekly / monthly / once**; habits **daily / weekly / monthly** ("3× a week") — honoured by the in-app scheduler *and* Android notifications |
+| **Missed tracking** | Un-done reminders are logged as missed after a grace period · outcomes done / missed / skipped · **Missed** tab (today / week / month) with "I did it" · Home catch-up list · adherence stats per week and month |
+| **Core Index chart** | Trading-style **candlestick chart** (open / high / low / close + volume + moving average) of your score, focus, water, workout, habits or alert adherence — 1M to ALL, day / week / month, crosshair |
+| **Templates** | **83 reminders** in 10 groups (search, one tap, or a full starter day) · **52 habits** (daily, weekly, monthly) |
+| **Reminders** | Edit reminders (new), creation date, today's status per card, interval reminders pause during sleep |
+| **AI** | Reminders by frequency, weekly / monthly habits, mark done by voice, "what did I miss?" · **Voice Talk** with live transcript, **12 languages** and provider transcription fallback · TTS waits for the device voice list |
+| **Phone** | **Slide-in side drawer** (☰ open, swipe / backdrop / Back to hide) · collapsible desktop sidebar with foldable groups |
+| **Dates** | Goals, routines, alarms, boosters and training slots remember when they were created; routines count completions |
+
+## What v4 adds
 
 | Area | New in v4 |
 |---|---|
@@ -108,7 +125,8 @@ Full details in [CHANGELOG.md](CHANGELOG.md); what is queued next in [docs/ROADM
 - **55+ tools**: log water / meals / workouts / sleep / care / steps / pages / focus, habits, counters, tasks, routines, goals, **reminders with an AI-written line and weekday rules**, **bedtime & wake alarm**, **medicines**, **music**, **scripts**, **activity check-ins**, measurements, place mode, per-app limits, **quit plans**, nudge cadence — and `speak_text` to say something out loud right now.
 - One model call per turn: the model writes the spoken reply and a `<<ACTIONS>>` block together — **half the tokens** of a classic function-call round trip.
 - **Multi-provider routing**: each profile declares what it can do (chat / vision / TTS / STT). Rotation on 429, 401/403, 5xx, network and CORS errors with smart cooldowns (10 min / 60 min / 2 min). Per-profile daily caps and a **global daily token budget** with **Smart token use** (compact prompts, short history, output caps).
-- **Voice Talk** — continuous dictation → agent → spoken reply, works with **any** provider; **Live Gemini Voice** with barge-in when a Gemini key is set.
+- **Voice Talk** — continuous dictation → agent → spoken reply with a live transcript, works with **any** provider; in browsers without a speech engine it records and transcribes through your AI key; 12 spoken languages; **Live Gemini Voice** with barge-in when a Gemini key is set.
+- **v5 tools**: reminders by frequency (daily / weekly / monthly / once), weekly & monthly habits, change a habit's frequency, mark a reminder done, review what was missed today / this week / this month.
 - Knows the live snapshot: today vs yesterday, 7-day trends, medicines due, quit clocks, bed status, screen time, place mode, weather.
 
 ### 💊 Medicines
@@ -174,7 +192,7 @@ GEMINI_API_KEY=your_key npm run dev      # http://localhost:3000
 
 ```bash
 npm install
-npm run typecheck && npm test   # type check + 119 unit tests (router, medicines, coach rules, gateway, rank, insights…)
+npm run typecheck && npm test   # type check + 198 unit tests (router, medicines, coach rules, gateway, rank, insights, clock & DST, recurrence, candles, presets…)
 npm run build                   # static site in dist/
 npm run preview                 # then: node scripts/smoke.mjs http://127.0.0.1:4173/ (runtime smoke test)
                                 #       node scripts/flows-v3.mjs · scripts/flows-v4.mjs (feature flows) · scripts/audit-ui.mjs (UI audit)
@@ -202,6 +220,7 @@ Every push to `main` runs **Build Android APK**: typecheck → tests → web bui
 │  ├─ components/                  # AiProvidersPanel, HomeV2Widgets, MusicPlayerBar, CoachCheckInModal, PermissionsCenter…
 │  │   ├─ v3/                     # OnboardingWizard, DayPlannerModal, SurpriseAuditModal, CommandPalette, AppLockGate, StrictnessCard, BackupsCard…
 │  │   └─ v4/                     # RankCard, RunRoutineModal, InsightCards, StorageCard, DecryptModal, AccentPicker, TypedText
+│  │   └─ v4/                     # LiveStatsStrip (Home candles + today stats), ClockSettingsCard
 │  ├─ store/useCoreStore.ts        # single data store + persistence + backup normalisation
 │  ├─ services/
 │  │   ├─ aiCore.ts                # AiError + HTTP primitives (shared)
@@ -216,6 +235,11 @@ Every push to `main` runs **Build Android APK**: typecheck → tests → web bui
 │  │   ├─ coachEngine.ts           # time-aware zero-token rules + next-up timeline
 │  │   ├─ aiBackground.ts          # pre-generated lines for offline notifications
 │  │   ├─ aiSnapshot.ts            # shared AI context (agent, planner, initiative, weekly review)
+│  │   ├─ aiSnapshot.ts            # shared AI context (agent, planner, initiative, weekly review)
+│  │   ├─ aiSnapshot.ts            # shared AI context (agent, planner, initiative, weekly review)
+│  │   ├─ aiSnapshot.ts            # shared AI context (agent, planner, initiative, weekly review)
+│  │   ├─ aiSnapshot.ts            # shared AI context (agent, planner, initiative, weekly review)
+│  │   ├─ aiSnapshot.ts            # shared AI context (agent, planner, initiative, weekly review)
 │  │   ├─ strictness.ts · audits.ts · agentMemory.ts · starterPacks.ts · weekly.ts · timeline.ts
 │  │   ├─ sleepDebt.ts · fasting.ts · rewards.ts · workoutPlan.ts · smartTargets.ts · searchIndex.ts
 │  │   ├─ appLock.ts · snapshots.ts · reportData.ts · csv.ts · shareCard.ts · haptics.ts
@@ -225,7 +249,7 @@ Every push to `main` runs **Build Android APK**: typecheck → tests → web bui
 │     …/CheckInTileService.java, PanicTileService.java   # v3 Quick Settings tiles
 │     …/MainActivity.java   # v4 launcher shortcuts (Today · Panic reset · AI coach)
 ├─ server.ts                      # optional Express + Gemini relay (hosted deployments)
-├─ tests/logic.test.ts, v2.test.ts, v3.test.ts, v3.gateway.test.ts, v4.test.ts
+├─ tests/logic.test.ts, v2.test.ts, v3.test.ts, v3.gateway.test.ts, v4.test.ts, v5.test.ts, candles.test.ts, presets.test.ts
 ├─ scripts/smoke.mjs (all pages) · flows-v3.mjs (mock provider) · flows-v4.mjs (v4 flows) · audit-ui.mjs (UI audit)
 ├─ docs/ROADMAP.md                # what shipped in v3 / v4 and what is queued next
 └─ .github/workflows/build-android-apk.yml
@@ -246,6 +270,9 @@ Every push to `main` runs **Build Android APK**: typecheck → tests → web bui
 | Other-app usage shows nothing | Android → Settings → Special access → **Usage access** → allow Core (Permissions Center → Allow). |
 | Coach never asks "what are you doing?" | Settings → Coach & 24/7 automation → check-ins need the app open for 10+ minutes; quiet hours follow your bedtime. |
 | Bengali weekday labels look odd | The app loads Noto Sans Bengali; Android also has system Bengali fonts. |
+| Clock shows the wrong time zone | The zone comes from your location. Allow location for Core, then Settings → Clock & location → Re-detect (or turn "Use location for time zone" off to follow the phone). |
+| A reminder counts as missed too fast | Settings → Clock & location → "Mark as missed after" (5–60 minutes). |
+| Voice Talk says no speech engine | Add an AI key with speech-to-text (Groq Whisper or Gemini) in Settings → AI Providers — Core then transcribes your voice with it. |
 | Voice Talk can't hear me | Allow the microphone (Permissions Center → Microphone → Allow). |
 
 ---

@@ -21,6 +21,7 @@ import { DailyChecklist, FastLogs, FastingState, MealEntry, MealType, ShampooTra
 const FastingCard = React.lazy(() => import('../components/v3/FastingCard').then((m) => ({ default: m.FastingCard })));
 import { addDays, formatHHMM12h, toDateKey } from '../utils/date';
 import { aiRequest } from '../services/ai';
+import { wall } from '../utils/clock';
 
 export type CareField =
   | 'bath'
@@ -173,7 +174,7 @@ export const MealsPage: React.FC<MealsPageProps> = ({
 }) => {
   const today = toDateKey();
   const [type, setType] = useState<MealType>(() => {
-    const h = new Date().getHours();
+    const h = wall().getHours();
     if (h < 11) return 'Breakfast';
     if (h < 16) return 'Lunch';
     if (h < 22) return 'Dinner';

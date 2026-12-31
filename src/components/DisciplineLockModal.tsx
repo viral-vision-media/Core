@@ -27,6 +27,8 @@ export interface ActiveLockAlert {
   reminder?: Reminder;
   quote?: string;
   alarmEndsAt?: number; // timestamp (30 min hard ring window)
+  /** v5: id of the custom alarm that rang (empty for the primary wake alarm) — used for solved stats. */
+  alarmId?: string;
 }
 
 interface DisciplineLockModalProps {

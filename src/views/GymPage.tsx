@@ -55,6 +55,7 @@ import { WorkoutPlanCard } from '../components/v3/WorkoutPlanCard';
 import type { WorkoutPlan } from '../types/core';
 import { playByRequest, playProcedural, playTrack, stopMusic, tracksForScope, useMusicPlayer, getMusicState } from '../utils/music';
 import { assetUrl } from '../utils/assetUrl';
+import { wall } from '../utils/clock';
 
 interface GymPageProps {
   data: CoreData;
@@ -484,7 +485,7 @@ export const GymPage: React.FC<GymPageProps> = ({
           amount: loggedAmount,
           unit: selected.unit,
           cal: selected.caloriesPerSet,
-          at: formatTime12h(new Date()),
+          at: formatTime12h(wall()),
         },
         ...prev,
       ]);
@@ -716,7 +717,7 @@ export const GymPage: React.FC<GymPageProps> = ({
         amount: secs,
         unit: 'sec',
         cal: Math.max(4, Math.round(secs / 6)),
-        at: formatTime12h(new Date()),
+        at: formatTime12h(wall()),
       },
       ...prev,
     ]);
@@ -786,7 +787,7 @@ export const GymPage: React.FC<GymPageProps> = ({
           amount: qCmd.count,
           unit: qCmd.exercise.unit,
           cal: qCmd.exercise.caloriesPerSet,
-          at: formatTime12h(new Date()),
+          at: formatTime12h(wall()),
         },
         ...prev,
       ]);

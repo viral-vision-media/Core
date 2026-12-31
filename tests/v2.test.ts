@@ -184,7 +184,9 @@ describe('medicines', () => {
 describe('coach engine', () => {
   function data(overrides: Partial<CoreData> = {}): CoreData {
     const base = createEmptyData('Tester');
-    return { ...base, ...overrides, settings: { ...base.settings, ...overrides.settings } };
+    // v5 ships an empty training schedule, so the coach-rule fixtures add the evening slot they test.
+    const withSlot = { ...base, settings: { ...base.settings, trainingSchedule: [{ id: 'ts_morning', label: 'Morning' as const, time: '06:30', discipline: 'Calisthenics' as const, enabled: true }] } };
+    return { ...withSlot, ...overrides, settings: { ...withSlot.settings, ...overrides.settings } };
   }
   const night = data({ settings: { bedTime: '22:30', wakeTime: '06:00' } as CoreData['settings'] });
 
@@ -263,7 +265,8 @@ describe('misc v2', () => {
 
   it('finds quit milestones and risk hours', () => {
     const twoDaysAgo = new Date(Date.now() - 2 * 86400000).toISOString();
-    assert.deepEqual(dueMilestones({ ...(createEmptyData().quitHabits || [])[0]!, startedAt: twoDaysAgo }), [1]);
+    const quit = { id: 'q1', title: 'No scrolling', category: 'Other' as const, dailyCost: 0, dailyMinutesWasted: 30, cravingsDefeated: 0, resets: 0, why: 'Focus', replacement: 'Breathe', startedAt: twoDaysAgo };
+    assert.deepEqual(dueMilestones(quit), [1]);
     assert.deepEqual(riskHours([{ id: '1', timestamp: '', hour: 23, reason: 'Late Night', note: '', kind: 'urge' }, { id: '2', timestamp: '', hour: 23, reason: 'Bored', note: '', kind: 'urge' }, { id: '3', timestamp: '', hour: 9, reason: 'Stressed', note: '', kind: 'relapse' }]), [23, 9]);
   });
 

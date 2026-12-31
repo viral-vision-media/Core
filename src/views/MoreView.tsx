@@ -41,6 +41,7 @@ import { CommitNumberInput } from '../components/CommitNumberInput';
 import { AiProvidersPanel } from '../components/AiProvidersPanel';
 import { SettingSelect, SettingToggle } from '../components/SettingControls';
 import { PermissionsCenter } from '../components/PermissionsCenter';
+import { ClockSettingsCard } from '../components/v5/ClockSettingsCard';
 import type { AgentMemoryCategory, AgentMemoryEntry } from '../types/core';
 const StrictnessCard = React.lazy(() => import('../components/v3/StrictnessCard').then((m) => ({ default: m.StrictnessCard })));
 const AgentMemoryPanel = React.lazy(() => import('../components/v3/AgentMemoryPanel').then((m) => ({ default: m.AgentMemoryPanel })));
@@ -52,6 +53,8 @@ import { decryptText } from '../utils/secureBackup';
 import { promptsFor, type JournalField } from '../utils/journalPrompts';
 
 interface MoreViewProps {
+  /** v5: removes the fixed-id demo items older versions auto-loaded. */
+  onRemovePrebuilt?: () => Record<string, number>;
   data: CoreData;
   isInstallable: boolean;
   isInstalled: boolean;
@@ -84,6 +87,7 @@ interface MoreViewProps {
 }
 
 export const MoreView: React.FC<MoreViewProps> = ({
+  onRemovePrebuilt,
   data,
   isInstallable,
   isInstalled,
@@ -1067,6 +1071,9 @@ export const MoreView: React.FC<MoreViewProps> = ({
           </section>
 
           <PermissionsCenter />
+
+          {/* v5: location time zone + network time + missed tracking + prebuilt cleanup */}
+          <ClockSettingsCard data={data} onUpdateSettings={onUpdateSettings} onToast={onToast} onRemovePrebuilt={onRemovePrebuilt} />
 
           {/* v3: strictness, coach memory, backups & export */}
           <React.Suspense fallback={null}>

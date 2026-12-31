@@ -32,6 +32,7 @@ import {
   Utensils,
   Volume2,
   Wind,
+  MapPin,
 } from 'lucide-react';
 import { calculateDisciplineScore } from '../utils/discipline';
 import { BarChart, MiniRing } from '../components/Charts';
@@ -61,6 +62,8 @@ import { aiRequest } from '../services/ai';
 import { useNow } from '../hooks/useAgentExecutor';
 import { HomeV2Widgets } from '../components/HomeV2Widgets';
 import { ROOM_CARE_FIELDS } from '../utils/discipline';
+import { zoneLabel } from '../utils/clock';
+import { LiveStatsStrip } from '../components/v5/LiveStatsStrip';
 const TodayPlanCard = lazy(() => import('../components/v3/TodayPlanCard').then((m) => ({ default: m.TodayPlanCard })));
 
 interface NewsItem {
@@ -91,6 +94,8 @@ interface TodayViewProps {
   onQuickAddTask: (title: string) => void;
   onAddJournalNote: (note: string) => void;
   onNavigate: (tab: NavTab) => void;
+  /** v5: mark a missed reminder as done from the Home catch-up list. */
+  onLogReminderOutcome: (id: string, status: 'done' | 'missed' | 'skipped', via?: 'checkin' | 'toast' | 'auto' | 'manual', dateKey?: string) => void;
   onSpeakBriefing: (customText?: string) => void;
   onStopSpeaking: () => void;
   onRequestStoicAI: () => Promise<string | null>;
@@ -108,6 +113,7 @@ interface TodayViewProps {
 }
 
 export const TodayView: React.FC<TodayViewProps> = ({
+  onLogReminderOutcome,
   data,
   selectedDate,
   battery,
@@ -470,6 +476,11 @@ export const TodayView: React.FC<TodayViewProps> = ({
                       </button>
                     </>
                   )}
+                  <span aria-hidden="true" className="text-slate-600">·</span>
+                  <span className="inline-flex items-center gap-1.5 text-teal-300/90" title={zoneLabel()}>
+                    <MapPin className="w-3.5 h-3.5" />
+                    {zoneLabel()}
+                  </span>
                 </div>
               </div>
 
@@ -635,6 +646,9 @@ export const TodayView: React.FC<TodayViewProps> = ({
           </dl>
         </section>
       </div>
+
+      {/* v5: Core Index candles + live today stats + catch-up for missed items */}
+      <LiveStatsStrip data={data} todayKey={selectedDate} onLogOutcome={onLogReminderOutcome} onNavigate={onNavigate} />
 
       {/* Autonomous Smart AI Decision Bar (Time + Weather + 10-Day Progression) */}
       <section className="rounded-3xl bg-white dark:bg-[#101722] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">

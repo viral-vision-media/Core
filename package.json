@@ -1,8 +1,8 @@
 {
   "name": "core",
   "private": true,
-  "version": "4.0.0",
-  "description": "Core \u2014 the 24/7 AI discipline coach: multi-provider agent, medicines, scoped music, AI scripts, habits, workouts and sleep (PWA + Android)",
+  "version": "5.0.0",
+  "description": "Core \u2014 the 24/7 AI discipline coach: location-aware clock, daily/weekly/monthly tracking with missed detection, Core Index candlestick chart, 83 reminder + 52 habit templates, multi-provider AI with voice (PWA + Android)",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -20,11 +20,14 @@
     "@capacitor/android": "^7.6.11",
     "@capacitor/app": "^7.1.2",
     "@capacitor/core": "^7.6.11",
+    "@capacitor/geolocation": "^7.1.8",
     "@capacitor/local-notifications": "^7.0.7",
     "@google/genai": "^2.4.0",
+    "@types/tz-lookup": "^6.1.2",
     "lucide-react": "^0.546.0",
     "react": "^19.0.1",
-    "react-dom": "^19.0.1"
+    "react-dom": "^19.0.1",
+    "tz-lookup": "^6.1.25"
   },
   "devDependencies": {
     "@capacitor/cli": "^7.6.11",

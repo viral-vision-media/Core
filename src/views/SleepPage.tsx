@@ -38,6 +38,7 @@ import {
   toDateKey,
 } from '../utils/date';
 import { MAX_ALARM_SONG_BYTES, deleteAlarmAudio, getAlarmAudio, saveAlarmAudio } from '../utils/mediaDb';
+import { wall } from '../utils/clock';
 
 interface SleepPageProps {
   data: CoreData;
@@ -70,7 +71,7 @@ export const SleepPage: React.FC<SleepPageProps> = ({
   onDeleteAlarm,
   onNavigate,
 }) => {
-  const [now, setNow] = useState(() => new Date());
+  const [now, setNow] = useState(() => wall());
   const [sound, setSound] = useState<AmbientSoundId>('none');
   const [volume, setVolume] = useState(0.55);
   const [sleepTimerMin, setSleepTimerMin] = useState<number>(0);
@@ -109,7 +110,7 @@ export const SleepPage: React.FC<SleepPageProps> = ({
   }, [data.dailyLogs, todayKey]);
 
   useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 1000);
+    const id = window.setInterval(() => setNow(wall()), 1000);
     return () => window.clearInterval(id);
   }, []);
 

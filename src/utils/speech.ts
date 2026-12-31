@@ -1,0 +1,275 @@
+/**
+ * v5 speech input — one place for "turn what the user says into text".
+ *
+ * Two engines:
+ *  - `web`: the browser's SpeechRecognition (Android Chrome / WebView). Free, on-device-ish,
+ *    supports live interim results. Not available in Firefox or iOS Safari.
+ *  - `provider`: record with MediaRecorder and transcribe through the user's AI provider
+ *    (Gemini audio model or a Whisper model on any OpenAI-compatible provider). Works wherever a
+ *    key with the `stt` capability exists — this is the fallback that makes Voice Talk usable in
+ *    browsers without SpeechRecognition.
+ *
+ * Everything here is defensive: no microphone, no MediaRecorder, no provider → a clear reason.
+ */
+import { aiRequest } from '../services/ai';
+
+export type SttEngine = 'web' | 'provider' | 'none';
+
+export const STT_LANGUAGES: Array<{ code: string; label: string }> = [
+  { code: 'en-US', label: 'English (US)' },
+  { code: 'en-GB', label: 'English (UK)' },
+  { code: 'bn-BD', label: 'বাংলা (Bangla)' },
+  { code: 'hi-IN', label: 'हिन्दी (Hindi)' },
+  { code: 'ar-SA', label: 'العربية (Arabic)' },
+  { code: 'es-ES', label: 'Español (Spanish)' },
+  { code: 'fr-FR', label: 'Français (French)' },
+  { code: 'de-DE', label: 'Deutsch (German)' },
+  { code: 'pt-BR', label: 'Português (Brazil)' },
+  { code: 'tr-TR', label: 'Türkçe (Turkish)' },
+  { code: 'id-ID', label: 'Bahasa Indonesia' },
+  { code: 'ja-JP', label: '日本語 (Japanese)' },
+];
+
+interface SpeechReco {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  maxAlternatives: number;
+  start(): void;
+  stop(): void;
+  abort(): void;
+  onresult: ((e: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: ((e: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  onstart: (() => void) | null;
+}
+
+type RecoCtor = new () => SpeechReco;
+
+export function getSpeechRecognitionCtor(): RecoCtor | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as { SpeechRecognition?: RecoCtor; webkitSpeechRecognition?: RecoCtor };
+  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
+}
+
+/** True when at least one enabled AI profile can transcribe audio. */
+export function hasSttProvider(profiles: Array<{ enabled: boolean; caps: string[]; apiKey?: string }> | undefined): boolean {
+  return Boolean(profiles?.some((p) => p.enabled && (p.caps || []).includes('stt') && p.apiKey));
+}
+
+export function detectSttEngine(profiles: Array<{ enabled: boolean; caps: string[]; apiKey?: string }> | undefined): SttEngine {
+  if (getSpeechRecognitionCtor()) return 'web';
+  if (hasSttProvider(profiles)) return 'provider';
+  return 'none';
+}
+
+export interface ListenHandlers {
+  onInterim?: (text: string) => void;
+  onFinal: (text: string) => void;
+  onError: (message: string) => void;
+  /** Fires whenever the recognizer stops (silence, error, stop()). */
+  onEnd: () => void;
+  onStart?: () => void;
+}
+
+export interface ListenSession {
+  stop(): void;
+  abort(): void;
+}
+
+/** Human explanation for a SpeechRecognition error code. */
+export function describeRecoError(code: string): string | null {
+  switch (code) {
+    case 'no-speech':
+    case 'aborted':
+    case 'audio-capture':
+      return null; // benign — the caller re-arms
+    case 'not-allowed':
+    case 'service-not-allowed':
+      return 'Microphone blocked — allow the microphone for Core and try again.';
+    case 'network':
+      return 'The speech service could not be reached. Check your connection, or add an AI key with speech-to-text (Groq / Gemini) and Core will use it instead.';
+    case 'language-not-supported':
+      return 'The selected speech language is not supported by this browser — pick another in the voice settings.';
+    default:
+      return 'Microphone unavailable — check the mic permission.';
+  }
+}
+
+/**
+ * Browser speech recognition with LIVE interim results. Resolves `null` when the engine is not
+ * available (callers then fall back to the provider engine).
+ */
+export function listen(lang: string, handlers: ListenHandlers): ListenSession | null {
+  const Ctor = getSpeechRecognitionCtor();
+  if (!Ctor) return null;
+  let reco: SpeechReco;
+  try {
+    reco = new Ctor();
+  } catch {
+    return null;
+  }
+  reco.lang = lang || 'en-US';
+  reco.interimResults = true;
+  reco.continuous = false;
+  reco.maxAlternatives = 1;
+  let finalSeen = false;
+  reco.onstart = () => handlers.onStart?.();
+  reco.onresult = (e) => {
+    let interim = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const res = e.results[i];
+      const transcript = String(res[0]?.transcript || '');
+      if (res.length && (res as unknown as { isFinal: boolean }).isFinal) {
+        finalSeen = true;
+        const clean = transcript.trim();
+        if (clean) handlers.onFinal(clean);
+      } else {
+        interim += transcript;
+      }
+    }
+    if (interim.trim()) handlers.onInterim?.(interim.trim());
+  };
+  reco.onerror = (e) => {
+    const message = describeRecoError(String(e?.error || ''));
+    if (message) handlers.onError(message);
+  };
+  reco.onend = () => handlers.onEnd();
+  try {
+    reco.start();
+  } catch {
+    return null;
+  }
+  return {
+    stop: () => {
+      try {
+        reco.stop();
+      } catch {
+        // Already stopped
+      }
+    },
+    abort: () => {
+      try {
+        reco.abort();
+      } catch {
+        // Already stopped
+      }
+      handlers.onEnd();
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Provider engine (MediaRecorder → AI transcription)
+// ---------------------------------------------------------------------------
+
+export function canRecord(): boolean {
+  return typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getUserMedia === 'function' && typeof MediaRecorder !== 'undefined';
+}
+
+/** Picks a MIME type the browser can record that the transcription models accept. */
+export function pickRecordingMime(): string {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+  return candidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+}
+
+export interface Recording {
+  blob: Blob;
+  mime: string;
+  durationMs: number;
+}
+
+/**
+ * Records from the microphone until `shouldStop()` returns true or `maxMs` passes.
+ * Resolves `null` when the microphone is unavailable or nothing was captured.
+ */
+export async function recordUntil(shouldStop: () => boolean, maxMs = 30_000, onLevel?: (level: number) => void): Promise<Recording | null> {
+  if (!canRecord()) return null;
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch {
+    return null;
+  }
+  const mime = pickRecordingMime();
+  const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+  const chunks: BlobPart[] = [];
+  recorder.ondataavailable = (e) => {
+    if (e.data && e.data.size > 0) chunks.push(e.data);
+  };
+  const started = Date.now();
+  // Rough loudness meter so the UI can show the mic is alive.
+  let raf = 0;
+  let ctx: AudioContext | null = null;
+  try {
+    const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (AC && onLevel) {
+      ctx = new AC();
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      src.connect(analyser);
+      const buf = new Uint8Array(analyser.frequencyBinCount);
+      const tick = () => {
+        analyser.getByteTimeDomainData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i++) {
+          const v = (buf[i] - 128) / 128;
+          sum += v * v;
+        }
+        onLevel(Math.min(1, Math.sqrt(sum / buf.length) * 4));
+        raf = requestAnimationFrame(tick);
+      };
+      raf = requestAnimationFrame(tick);
+    }
+  } catch {
+    // Meter is cosmetic
+  }
+  const stopped = new Promise<void>((resolve) => {
+    recorder.onstop = () => resolve();
+  });
+  recorder.start(250);
+  await new Promise<void>((resolve) => {
+    const poll = () => {
+      if (shouldStop() || Date.now() - started > maxMs) {
+        resolve();
+        return;
+      }
+      window.setTimeout(poll, 120);
+    };
+    poll();
+  });
+  try {
+    if (recorder.state !== 'inactive') recorder.stop();
+  } catch {
+    // Already stopped
+  }
+  await stopped;
+  cancelAnimationFrame(raf);
+  stream.getTracks().forEach((t) => t.stop());
+  if (ctx) void ctx.close().catch(() => undefined);
+  if (!chunks.length) return null;
+  return { blob: new Blob(chunks, { type: mime || 'audio/webm' }), mime: mime || 'audio/webm', durationMs: Date.now() - started };
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(String(reader.result || '').split(',')[1] || '');
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+/** Sends a recording to the AI provider for transcription. Resolves '' when nothing came back. */
+export async function transcribeWithProvider(rec: Recording, hint = ''): Promise<string> {
+  const audioBase64 = await blobToBase64(rec.blob);
+  if (!audioBase64) return '';
+  try {
+    const json = await aiRequest<{ text?: string }>('/api/voice/transcribe', { audioBase64, mimeType: rec.mime, hint }, 45_000);
+    return String(json?.text || '').trim();
+  } catch {
+    return '';
+  }
+}

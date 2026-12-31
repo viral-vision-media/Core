@@ -42,6 +42,9 @@ import { aiRequest, hasGeminiLive } from '../services/ai';
 import { configuredProfileCount, hasAnyProvider, useAiProfiles } from '../services/aiProfiles';
 import { medicinesToText } from '../utils/medicines';
 import { activityToText } from '../utils/activity';
+import { currentZone, wall } from '../utils/clock';
+import { STT_LANGUAGES, canRecord, detectSttEngine, hasSttProvider, listen, recordUntil, transcribeWithProvider } from '../utils/speech';
+import { getAiProfiles } from '../services/aiProfiles';
 
 export interface AgentAction {
   name: string;
@@ -129,6 +132,9 @@ export const AgentView: React.FC<AgentViewProps> = ({
   const [voiceTalk, setVoiceTalk] = useState(false);
   const [voiceTalkError, setVoiceTalkError] = useState('');
   const speechRecoRef = useRef<{ stop: () => void } | null>(null);
+  const providerStopRef = useRef(false);
+  const [heardText, setHeardText] = useState('');
+  const [micLevel, setMicLevel] = useState(0);
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 'welcome',
@@ -284,7 +290,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
       : 'Scripts saved: none yet (use save_script to write one)';
 
     return [
-      `Time now: ${formatTime12h(new Date())} | Date: ${today} | User: ${data.settings.name}${data.settings.placeMode ? ` | Place: ${data.settings.placeMode}` : ''}`,
+      `Time now: ${formatTime12h(wall())} | Date: ${today} | User: ${data.settings.name}${data.settings.placeMode ? ` | Place: ${data.settings.placeMode}` : ''}`,
       `Live weather: ${weatherLine}`,
       `Alarms: Primary ${data.settings.alarmEnabled ? `ON at ${formatHHMM12h(data.settings.wakeTime)}` : 'OFF'} | Extra alarms: ${(data.customAlarms || []).filter((a) => a.enabled).length} active | Bedtime: ${formatHHMM12h(data.settings.bedTime)}`,
       `Today habits: ${doneHabits}/${data.habits.length} [${habitTitles.join(', ')}]`,
@@ -459,7 +465,8 @@ export const AgentView: React.FC<AgentViewProps> = ({
           memory: memoryToText(data.agentMemory, 12),
           talkative,
           name: data.settings.name,
-          timeText: formatTime12h(new Date()),
+          timeText: formatTime12h(wall()),
+          zone: currentZone(),
           weather: weather.tempC !== null ? `${weather.tempC}°C ${weather.condition}` : '',
           place: data.settings.placeMode,
           contextSummary: buildSnapshot(),
@@ -539,60 +546,94 @@ export const AgentView: React.FC<AgentViewProps> = ({
     unlockAudio();
     setErrorMsg('');
     setVoiceTalkError('');
+    setHeardText('');
     if (voiceTalk) {
       voiceTalkOnRef.current = false;
+      providerStopRef.current = true;
       speechRecoRef.current?.stop();
       setVoiceTalk(false);
       return;
     }
-    const SR = (window as unknown as { SpeechRecognition?: new () => SpeechReco; webkitSpeechRecognition?: new () => SpeechReco }).SpeechRecognition || (window as unknown as { webkitSpeechRecognition?: new () => SpeechReco }).webkitSpeechRecognition;
-    if (!SR) {
-      setVoiceTalkError('Voice Talk needs the browser speech engine (Android Chrome / WebView). Type instead or use Live AI Voice with a Gemini key.');
-      return;
-    }
-    try {
-      const reco = new SR();
-      reco.lang = 'en-US';
-      reco.interimResults = false;
-      reco.maxAlternatives = 1;
-      reco.onresult = (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => {
-        const said = String(e.results[0][0].transcript || '').trim();
+    const lang = data.settings.sttLanguage || 'en-US';
+    const engine = detectSttEngine(getAiProfiles());
+    // v5 engine 1: browser speech recognition with a live transcript.
+    const session = listen(lang, {
+      onStart: () => setVoiceTalk(true),
+      onInterim: (t) => setHeardText(t),
+      onFinal: (said) => {
+        setHeardText('');
         if (said && !busyRef.current) void sendMessage(said);
-      };
-      reco.onerror = (e) => {
-        const code = String((e as { error?: string } | null)?.error || '');
-        // Silence and interrupts end the capture; the mic re-opens below (continuous mode).
-        if (code === 'no-speech' || code === 'aborted' || code === 'audio-capture') return;
-        setVoiceTalkError('Microphone unavailable — check the mic permission.');
-      };
-      reco.onend = () => {
+      },
+      onError: (msg) => setVoiceTalkError(msg),
+      onEnd: () => {
         if (!voiceTalkOnRef.current) {
           setVoiceTalk(false);
           return;
         }
-        // v3 Continuous Voice Talk: re-open the mic once the coach has finished answering and speaking,
-        // so the conversation never needs a button press (and the mic never hears its own reply).
+        // v3 Continuous Voice Talk: re-open the mic once the coach finished speaking so the
+        // conversation never needs a button press (and the mic never hears its own reply).
         window.setTimeout(function rearm() {
           if (!voiceTalkOnRef.current) return;
           if (busyRef.current || speakingIdRef.current) {
             window.setTimeout(rearm, 400);
             return;
           }
-          try {
-            reco.start();
-          } catch {
-            voiceTalkOnRef.current = false;
-            setVoiceTalk(false);
-          }
+          voiceTalkOnRef.current = false;
+          toggleVoiceTalk();
         }, 350);
-      };
-      speechRecoRef.current = reco;
+      },
+    });
+    if (session) {
+      speechRecoRef.current = session;
       voiceTalkOnRef.current = true;
-      setVoiceTalk(true);
-      reco.start();
-    } catch {
-      setVoiceTalkError('Could not start the microphone.');
+      return;
     }
+    // v5 engine 2: no browser speech engine (Firefox / Safari / desktop) → record and transcribe
+    // through the user's AI provider (Gemini audio or Whisper). Works with any configured key.
+    if (!canRecord()) {
+      setVoiceTalkError('Voice Talk needs a microphone. Check the permission and try again.');
+      return;
+    }
+    if (!hasSttProvider(getAiProfiles())) {
+      setVoiceTalkError('This browser has no built-in speech engine. Add an AI key with speech-to-text (Groq Whisper or Gemini) in Settings → AI Providers, and Core will transcribe your voice with it. You can still type.');
+      return;
+    }
+    voiceTalkOnRef.current = true;
+    providerStopRef.current = false;
+    setVoiceTalk(true);
+    setHeardText('Listening… tap the mic again when you finish speaking.');
+    void (async () => {
+      const rec = await recordUntil(() => providerStopRef.current, 30_000, (lvl) => setMicLevel(lvl));
+      setMicLevel(0);
+      if (!rec) {
+        setVoiceTalkError('Could not access the microphone — allow the microphone for Core and try again.');
+        voiceTalkOnRef.current = false;
+        setVoiceTalk(false);
+        setHeardText('');
+        return;
+      }
+      setHeardText('Transcribing…');
+      const text = await transcribeWithProvider(rec);
+      setHeardText('');
+      if (!voiceTalkOnRef.current) return;
+      if (text) {
+        if (!busyRef.current) void sendMessage(text);
+        // Re-arm for the next turn once the coach is done.
+        window.setTimeout(function rearm() {
+          if (!voiceTalkOnRef.current) return;
+          if (busyRef.current || speakingIdRef.current) {
+            window.setTimeout(rearm, 400);
+            return;
+          }
+          voiceTalkOnRef.current = false;
+          toggleVoiceTalk();
+        }, 350);
+      } else {
+        setVoiceTalkError('Nothing was heard. Tap the mic and speak a little louder.');
+        voiceTalkOnRef.current = false;
+        setVoiceTalk(false);
+      }
+    })();
   };
 
   useEffect(
@@ -834,6 +875,15 @@ export const AgentView: React.FC<AgentViewProps> = ({
               <Mic className="w-3.5 h-3.5" />
               {voiceTalk ? 'Stop Voice Talk' : 'Voice Talk'}
             </button>
+            {/* v5: speech language — Bangla, Hindi, English and more */}
+            <select
+              value={data.settings.sttLanguage || 'en-US'}
+              onChange={(e) => onUpdateSettings?.({ sttLanguage: e.target.value })}
+              aria-label="Spoken language"
+              className="h-11 px-2.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D131B] text-xs max-w-[150px]"
+            >
+              {STT_LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.label}</option>)}
+            </select>
             {onOpenCheckIn && (
               <button type="button" onClick={() => onOpenCheckIn(undefined)} className="h-11 px-4 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1.5">
                 <CheckSquare className="w-3.5 h-3.5" /> Check in
@@ -855,6 +905,16 @@ export const AgentView: React.FC<AgentViewProps> = ({
             <p className="text-xs text-rose-600 dark:text-rose-400">
               {liveCoach.error || errorMsg || voiceTalkError}
             </p>
+          )}
+          {/* v5 live transcript — what Core hears while you speak */}
+          {voiceTalk && (
+            <div className="rounded-2xl border border-teal-200 dark:border-teal-500/30 bg-teal-50/70 dark:bg-teal-500/10 px-4 py-3 flex items-center gap-3" aria-live="polite">
+              <span className="relative h-3 w-3 shrink-0">
+                <span className="absolute inset-0 rounded-full bg-teal-500" />
+                <span className="absolute -inset-1 rounded-full bg-teal-500/40 transition-transform" style={{ transform: `scale(${1 + micLevel * 1.6})` }} />
+              </span>
+              <p className="text-sm text-teal-900 dark:text-teal-100 min-w-0 flex-1 truncate">{heardText || 'Listening…'}</p>
+            </div>
           )}
         </section>
 

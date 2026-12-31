@@ -29,6 +29,13 @@ import {
   Wind,
   X,
   ShieldAlert,
+  Menu,
+  ChevronDown,
+  ChevronRight,
+  ChevronLeft,
+  ChevronUp,
+  MapPin,
+  Clock,
 } from 'lucide-react';
 import { BottomDock } from './components/BottomDock';
 import { newBadgeIds, rankState } from './utils/xp';
@@ -111,6 +118,8 @@ import { alarmGainFor, auditsPerDay, effectiveCheckinMinutes, effectiveFrictionS
 import { proteinGoalFor } from './utils/smartTargets';
 import type { WeeklyReview } from './types/core';
 import { on as busOn, emitWhenReady } from './utils/appBus';
+import { isReminderDueOn } from './utils/recurrence';
+import { ZONE_REFRESH_MS, NET_REFRESH_MS, currentZone, currentZoneSource, detectZone, isNetworkSynced, networkOffsetMs, syncNetworkTime, wall, wallMinutes, zoneLabel, zoneShortLabel } from './utils/clock';
 
 // Heavy pages and overlays are split into their own chunks and loaded on first visit,
 // so the Home screen paints with a small initial download.
@@ -167,54 +176,132 @@ function PageReady({ onReady }: { onReady: () => void }) {
   return null;
 }
 
-const SIDEBAR_GROUPS: Array<{
-  title: string;
-  items: Array<{ id: NavTab; label: string; icon: typeof Home }>;
-}> = [
+type SidebarItem = { id: NavTab; label: string; icon: typeof Home };
+const SIDEBAR_GROUPS: Array<{ title: string; items: SidebarItem[]; /** Start folded — the user opens it when they need it. */ folded?: boolean }> = [
   {
-    title: 'Overview',
+    title: 'Every day',
     items: [
       { id: 'today', label: 'Home', icon: Home },
-      { id: 'discipline', label: 'Discipline HQ', icon: Shield },
-      { id: 'quit', label: 'Quit & Bed Escape', icon: Ban },
       { id: 'ai', label: 'AI Voice Coach', icon: Mic },
+      { id: 'habits', label: 'Habits', icon: Flame },
+      { id: 'reminders', label: 'Reminders', icon: Bell },
+      { id: 'tasks', label: 'To-Do Tasks', icon: CheckSquare },
+      { id: 'charts', label: 'Charts & Growth', icon: BarChart3 },
     ],
   },
   {
-    title: 'Daily Growth',
+    title: 'Plan & grow',
+    folded: true,
     items: [
-      { id: 'habits', label: 'Habits', icon: Flame },
-      { id: 'counters', label: 'Counters', icon: Hash },
-      { id: 'tasks', label: 'To-Do Tasks', icon: CheckSquare },
       { id: 'routines', label: 'Routines', icon: Repeat },
       { id: 'goals', label: 'Life Goals', icon: Flag },
+      { id: 'counters', label: 'Counters', icon: Hash },
+      { id: 'focus', label: 'Focus Timer', icon: Timer },
+      { id: 'journal', label: 'Journal', icon: BookOpen },
     ],
   },
   {
-    title: 'Body & Discipline',
+    title: 'Body',
+    folded: true,
     items: [
       { id: 'water', label: 'Water Intake', icon: Droplets },
+      { id: 'gym', label: 'Workout & Yoga', icon: Dumbbell },
       { id: 'meals', label: 'Meals & Care', icon: Utensils },
+      { id: 'sleep', label: 'Sleep & Alarm', icon: Moon },
       { id: 'medicines', label: 'Medicines', icon: Pill },
       { id: 'breathing', label: 'Breathing', icon: Wind },
-      { id: 'gym', label: 'Workout & Yoga', icon: Dumbbell },
-      { id: 'sleep', label: 'Sleep & Alarm', icon: Moon },
       { id: 'timers', label: 'Timers & HIIT', icon: Timer },
-      { id: 'reminders', label: 'Reminders', icon: Bell },
     ],
   },
   {
-    title: 'Insights & Tools',
+    title: 'Discipline',
+    folded: true,
+    items: [
+      { id: 'discipline', label: 'Discipline HQ', icon: Shield },
+      { id: 'quit', label: 'Quit & Bed Escape', icon: Ban },
+    ],
+  },
+  {
+    title: 'Tools',
+    folded: true,
     items: [
       { id: 'music', label: 'Music', icon: Music },
       { id: 'scripts', label: 'AI Scripts', icon: ScrollText },
-      { id: 'charts', label: 'Charts & Growth', icon: BarChart3 },
-      { id: 'focus', label: 'Focus Timer', icon: Timer },
-      { id: 'journal', label: 'Journal', icon: BookOpen },
       { id: 'settings', label: 'Settings & Install', icon: Settings },
     ],
   },
 ];
+const FOLDED_KEY = 'core_sidebar_folded_v1';
+function loadFolded(): Record<string, boolean> {
+  const initial: Record<string, boolean> = {};
+  for (const g of SIDEBAR_GROUPS) initial[g.title] = !g.folded;
+  try {
+    const saved = JSON.parse(localStorage.getItem(FOLDED_KEY) || '{}');
+    if (saved && typeof saved === 'object') for (const g of SIDEBAR_GROUPS) if (typeof saved[g.title] === 'boolean') initial[g.title] = saved[g.title];
+  } catch {
+    // Ignore
+  }
+  return initial;
+}
+
+/** The grouped navigation — shared by the desktop sidebar and the phone drawer. */
+const SidebarNav = memo(function SidebarNav({
+  activeTab,
+  collapsed,
+  onNavigate,
+  openGroups,
+  toggleGroup,
+}: {
+  activeTab: NavTab;
+  collapsed: boolean;
+  onNavigate: (tab: NavTab) => void;
+  openGroups: Record<string, boolean>;
+  toggleGroup: (title: string) => void;
+}) {
+  return (
+    <nav className="flex-1 overflow-y-auto space-y-3 pr-1 no-scrollbar" aria-label="Main navigation">
+      {SIDEBAR_GROUPS.map((group) => {
+        const open = openGroups[group.title] !== false;
+        return (
+          <div key={group.title} className="space-y-0.5">
+            <button
+              type="button"
+              onClick={() => toggleGroup(group.title)}
+              aria-expanded={open}
+              title={collapsed ? group.title : undefined}
+              className={`w-full flex items-center gap-1.5 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 ${collapsed ? 'justify-center' : ''}`}
+            >
+              {!collapsed && <span>{group.title}</span>}
+              <ChevronDown className={`w-3 h-3 transition-transform ${open ? '' : '-rotate-90'} ${collapsed ? 'rotate-0' : ''}`} />
+            </button>
+            {open && group.items.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onNavigate(item.id)}
+                  title={collapsed ? item.label : undefined}
+                  aria-label={item.label}
+                  aria-current={active ? 'page' : undefined}
+                  className={`w-full flex items-center rounded-xl text-[13px] font-medium transition-colors whitespace-nowrap ${collapsed ? 'justify-center h-11 w-11 mx-auto' : 'gap-3 px-3 py-2.5'} ${
+                    active
+                      ? 'bg-teal-50 text-teal-800 dark:bg-teal-500/15 dark:text-teal-300'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-[18px] h-[18px] shrink-0" />
+                  {!collapsed && <span>{item.label}</span>}
+                </button>
+              );
+            })}
+          </div>
+        );
+      })}
+    </nav>
+  );
+});
 
 const VALID_TABS = new Set<NavTab>([
   'today', 'discipline', 'quit', 'habits', 'counters', 'tasks', 'routines', 'goals', 'water', 'meals', 'medicines', 'breathing', 'gym',
@@ -238,14 +325,16 @@ function buildNotificationPlan(d: CoreData, now: Date = new Date()): ScheduledNo
     title: string,
     bodyFor: (dateKey: string) => string,
     extra: Record<string, string>,
-    repeatDays?: number[]
+    repeatDays?: number[],
+    /** v5: per-day recurrence check (weekly weekdays / monthly day / once). */
+    dueOn?: (dateKey: string) => boolean
   ) => {
     const [h, m] = time.split(':').map(Number);
-    for (let i = 0; i < 7; i++) {
+    for (let i = 0; i < 14; i++) {
       const at = new Date(now);
       at.setDate(at.getDate() + i);
       if (repeatDays && repeatDays.length && repeatDays.length < 7 && !repeatDays.includes(at.getDay())) continue;
-      at.setHours(h || 0, m || 0, 0, 0);
+      if (dueOn && !dueOn(toDateKey(at))) continue;
       if (at.getTime() <= Date.now() + 60000) continue;
       items.push({ id: hashId(`${idKey}_${i}_${at.toDateString()}_${time}`), title, body: bodyFor(toDateKey(at)), at, extra });
     }
@@ -261,7 +350,8 @@ function buildNotificationPlan(d: CoreData, now: Date = new Date()): ScheduledNo
   for (const rem of d.reminders) {
     if (rem.enabled && rem.intervalMinutes <= 0 && rem.time) {
       if (rem.oneOffDate && rem.oneOffDate < toDateKey(now)) continue;
-      addForDays(`rem_${rem.id}`, rem.time, `Core — ${rem.category}`, (dk) => lineFor(dk, `rem:${rem.id}`) || rem.aiNote || rem.title, { reminderId: rem.id }, rem.repeatDays);
+      // v5: daily / weekly / monthly / once rules are honoured by the system notifications too.
+      addForDays(`rem_${rem.id}`, rem.time, `Core — ${rem.category}`, (dk) => lineFor(dk, `rem:${rem.id}`) || rem.aiNote || rem.title, { reminderId: rem.id }, rem.repeatDays, (dk) => isReminderDueOn(rem, dk));
     }
   }
   for (const slot of d.settings.trainingSchedule || []) {
@@ -321,6 +411,12 @@ function parseHm(hhmm: string, fallback: number): number {
   return Number.isFinite(h) ? h * 60 + (m || 0) : fallback;
 }
 
+/** v5: "DHAKA · GMT+6" (or "Device zone") for the header / drawer. */
+function clockShortLabel(status: { zone: string; source: string; synced: boolean }): string {
+  if (!status.zone) return 'Device zone';
+  return zoneLabel(status.zone).replace(status.zone, zoneShortLabel(status.zone));
+}
+
 type HeaderClockProps = { className?: string };
 
 /** Small clock that ticks on its own so the whole app no longer re-renders every second. */
@@ -372,6 +468,57 @@ export default function App() {
   const [toast, setToast] = useState<ToastState | null>(null);
   const [activeAlert, setActiveAlert] = useState<Reminder | null>(null);
   const [activeAlertAt, setActiveAlertAt] = useState<Date>(new Date());
+  // ---- v5 navigation: slide-in drawer on phones, collapsible sidebar on desktop ----
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem('core_sidebar_collapsed_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  // v5 clock status shown in the drawer / header (zone + network sync).
+  const [clockStatus, setClockStatus] = useState(() => ({ zone: currentZone(), source: currentZoneSource(), synced: isNetworkSynced(), skew: networkOffsetMs() }));
+  // Which sidebar groups are open (remembered between sessions).
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(loadFolded);
+  const toggleGroup = useCallback((title: string) => {
+    setOpenGroups((prev) => {
+      const next = { ...prev, [title]: prev[title] === false };
+      try {
+        localStorage.setItem(FOLDED_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+  }, []);
+  // Drawer: Esc closes, body scroll locks while open, swipe right→left on the panel closes it.
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDrawerOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [drawerOpen]);
+  const drawerTouchX = useRef<number | null>(null);
+  const drawerSwipe = {
+    onTouchStart: (e: React.TouchEvent) => {
+      drawerTouchX.current = e.touches[0]?.clientX ?? null;
+    },
+    onTouchEnd: (e: React.TouchEvent) => {
+      const start = drawerTouchX.current;
+      drawerTouchX.current = null;
+      if (start === null) return;
+      const end = e.changedTouches[0]?.clientX ?? start;
+      if (start - end > 60) setDrawerOpen(false);
+    },
+  };
   const [lockAlert, setLockAlert] = useState<ActiveLockAlert | null>(null);
   const [speakingStoic, setSpeakingStoic] = useState(false);
   // ---- v3 ----
@@ -490,7 +637,7 @@ export default function App() {
         const summary = `${doneHabits}/${latest.habits.length} habits, ${metrics.waterMl}ml water, ${metrics.workoutMinutes}m workout`;
         const json = await aiRequestBackground<{ text?: string }>('/api/voice/stoic', {
           occasion,
-          timeText: formatTime12h(new Date()),
+          timeText: formatTime12h(wall()),
           name: latest.settings.name,
           battery: battery.level,
           summary,
@@ -529,7 +676,7 @@ export default function App() {
       setSpeakingStoic(true);
       const d = dataRef.current;
       const today = toDateKey();
-      const timeStr = formatTime12h(new Date());
+      const timeStr = formatTime12h(wall());
       const cached = cachedLine(d, today, 'brief:midday') || cachedLine(d, addDays(today, -1), 'brief:midday');
       const aiLine = cached || (await requestStoicAI('time check and Stoic discipline nudge'));
       const fallback = getRandomStoicQuote();
@@ -577,7 +724,7 @@ export default function App() {
         name: latest.settings.name,
         title: rem.title,
         category: rem.category,
-        timeText: formatTime12h(new Date()),
+        timeText: formatTime12h(wall()),
         weatherSummary: weather.tempC !== null ? `${weather.tempC}°C ${weather.condition}` : '',
         snapshot: compactProgress(latest, today),
       }, 20000)
@@ -597,7 +744,7 @@ export default function App() {
 
   const topLocalLine = useCallback((): string | null => {
     const latest = dataRef.current;
-    const rules = evaluateMoment(buildInput(latest, new Date(), 0, 0, lastCoachLineRef.current));
+    const rules = evaluateMoment(buildInput(latest, wall(), 0, 0, lastCoachLineRef.current));
     return rules.find((r) => r.severity !== 'info')?.line || null;
   }, []);
 
@@ -608,7 +755,7 @@ export default function App() {
       if (latest.settings.soundAlerts) playReminderChime();
       if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
         try {
-          new Notification(`Core — ${rem.category}`, { body: `${rem.title} (${formatTime12h(new Date())})`, icon: assetUrl('/pwa-192x192.png') });
+          new Notification(`Core — ${rem.category}`, { body: `${rem.title} (${formatTime12h(wall())})`, icon: assetUrl('/pwa-192x192.png') });
         } catch {
           // Ignore notification restrictions inside iframes
         }
@@ -617,7 +764,7 @@ export default function App() {
         pushLockAlert({
           kind: 'reminder',
           title: rem.title,
-          message: `It’s ${formatTime12h(new Date())}. Complete this ${rem.category.toLowerCase()} check-in before moving on.`,
+          message: `It’s ${formatTime12h(wall())}. Complete this ${rem.category.toLowerCase()} check-in before moving on.`,
           reminder: rem,
           quote: `${q.text} — ${q.author}`,
         });
@@ -646,6 +793,7 @@ export default function App() {
         message: 'This boosted alarm rings with overdrive loudness and no snooze. Solve 3 math checks or type I AM AWAKE to silence it.',
         quote: `${q.text} — ${q.author}`,
         alarmEndsAt: Date.now() + 30 * 60 * 1000,
+        alarmId: customAlarm?.id,
       });
       if (latest.settings.stoicAutoVoice) {
         const cached = cachedLine(latest, toDateKey(), 'brief:morning');
@@ -687,7 +835,7 @@ export default function App() {
   // Late-night phone guard (warns once per session if opened inside sleep window)
   useEffect(() => {
     if (!data.settings.nightGuard || nightWarnedRef.current) return;
-    if (isWithinSleepWindow(new Date(), data.settings.bedTime, data.settings.wakeTime)) {
+    if (isWithinSleepWindow(wall(), data.settings.bedTime, data.settings.wakeTime)) {
       nightWarnedRef.current = true;
       const timer = window.setTimeout(() => {
         const q = getRandomStoicQuote();
@@ -924,7 +1072,8 @@ export default function App() {
   const schedulerTick = useCallback(
     (resume: boolean) => {
       const latest = dataRef.current;
-      const now = new Date();
+      // v5: the location wall clock drives every "what time is it" decision.
+      const now = wall();
       runSchedulerTick(now, latest, schedStateRef.current, {
         markTriggered: store.markReminderTriggered,
         fireReminder: (rem) => fireReminderRef.current(rem),
@@ -947,7 +1096,15 @@ export default function App() {
             message: 'Close the day honestly: Did you keep your word, what broke your focus, and what is your #1 win tomorrow?',
             quote: 'We suffer more in imagination than in reality — review the day clearly and sleep in peace.',
           }),
-      }, { resume });
+        // v5: reminders whose time passed un-done become "missed" (shown on Home + Reminders + stats).
+        markMissed: () => {
+          const missedIds = store.markMissedReminders();
+          if (missedIds.length && latest.settings.talkativeCoach !== false) {
+            const titles = missedIds.map((id) => latest.reminders.find((r) => r.id === id)?.title).filter(Boolean);
+            showToast(`Missed: ${titles.slice(0, 2).join(', ')}${titles.length > 2 ? ` +${titles.length - 2}` : ''}`, 'warn');
+          }
+        },
+      }, { resume, realNowMs: Date.now() + networkOffsetMs() });
 
       // v2 safety net: a dose whose time arrived but has no reminder of its own.
       const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
@@ -971,6 +1128,59 @@ export default function App() {
     },
     [pushLockAlert, showToast, store.markReminderTriggered]
   );
+
+  // ---- v5 clock: time zone from the device location + network time correction ----
+  // Runs once on start, again when the app comes back (at most every 6 h), and whenever the user
+  // flips the clock mode in Settings. Every failure degrades to the device clock silently.
+  const lastZoneProbeRef = useRef(0);
+  const refreshClock = useCallback(async (force = false) => {
+    const settings = dataRef.current.settings;
+    const due = force || Date.now() - lastZoneProbeRef.current > ZONE_REFRESH_MS;
+    if (!due) {
+      setClockStatus({ zone: currentZone(), source: currentZoneSource(), synced: isNetworkSynced(), skew: networkOffsetMs() });
+      return;
+    }
+    lastZoneProbeRef.current = Date.now();
+    const [zone, synced] = await Promise.all([detectZone(settings.clockMode !== 'device'), syncNetworkTime(settings.networkTimeSync !== false)]);
+    setClockStatus({ zone: zone.zone, source: zone.source, synced, skew: networkOffsetMs() });
+    const patch: Partial<CoreData['settings']> = { timeZone: zone.zone };
+    if (zone.lat !== null && zone.lon !== null) {
+      patch.locationLat = zone.lat;
+      patch.locationLon = zone.lon;
+      patch.locationDetectedAt = new Date().toISOString();
+    }
+    store.updateSettings(patch);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store.updateSettings]);
+  useEffect(() => {
+    void refreshClock(true);
+    const off = onAppResume(() => void refreshClock(false));
+    return off;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data.settings.clockMode, data.settings.networkTimeSync]);
+  // ---- v5: intraday snapshots for the candlestick chart (every 15 min while open) ----
+  useEffect(() => {
+    store.recordScoreSample(false);
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') store.recordScoreSample(false);
+    }, 15 * 60 * 1000);
+    const onHide = () => store.recordScoreSample(true);
+    document.addEventListener('visibilitychange', onHide);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onHide);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ---- v5: remember the desktop sidebar state ----
+  useEffect(() => {
+    try {
+      localStorage.setItem('core_sidebar_collapsed_v1', sidebarCollapsed ? '1' : '0');
+    } catch {
+      // Ignore
+    }
+  }, [sidebarCollapsed]);
 
   useEffect(() => {
     const id = window.setInterval(() => schedulerTick(false), 1000);
@@ -1055,7 +1265,7 @@ export default function App() {
     try {
       const res = await aiRequestBackground<{ action?: string; text?: string; question?: string; reminder?: { title?: string; time?: string; category?: string } }>('/api/coach/initiative', {
         name: latest.settings.name,
-        timeText: formatTime12h(new Date()),
+        timeText: formatTime12h(wall()),
         tone: latest.settings.strictness || 'normal',
         intervalMinutes: effectiveCheckinMinutes(latest.settings),
         snapshot: buildContextSnapshot(latest, weatherText),
@@ -1337,6 +1547,7 @@ export default function App() {
       if (paletteOpen) { setPaletteOpen(false); return true; }
       if (showPlanner) { setShowPlanner(false); return true; }
       if (auditOpenRef.current) return true; // surprise audit: photo or admit
+      if (drawerOpen) { setDrawerOpen(false); return true; }
       if (checkInOpen) { setCheckInOpen(null); return true; }
       if (showBedEscapeModal) { setShowBedEscapeModal(false); return true; }
       if (showPanicModal) { setShowPanicModal(false); return true; }
@@ -1408,6 +1619,7 @@ export default function App() {
       onRemember: store.rememberFact,
       onForget: store.forgetFact,
       onRestoreSnapshot: (raw: unknown) => store.importData(JSON.stringify(raw)),
+      onRemovePrebuilt: store.removePrebuiltItems,
       onToast: showToast,
       onExportEncrypted: store.exportEncrypted,
       onRemoveTrack: store.deleteMusicTrack,
@@ -1424,73 +1636,77 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F5F7FA] dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 flex flex-col md:flex-row">
-      {/* Spacious Grouped Desktop Sidebar (dedicated pages) */}
-      <aside className="hidden md:flex md:flex-col md:w-[258px] md:shrink-0 md:sticky md:top-0 md:h-screen bg-white dark:bg-[#0F151D] border-r border-slate-200 dark:border-slate-800/90 px-4 py-5 justify-between">
-        <div className="flex flex-col min-h-0 flex-1 gap-5">
-          <div className="flex items-center justify-between px-2 shrink-0">
-            <button type="button" onClick={() => navigate('today')} className="flex items-center gap-2.5 text-left">
-              <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true" className="shrink-0">
+      {/* v5 desktop sidebar — collapsible (icons only ↔ full), groups fold individually */}
+      <aside className={`${sidebarCollapsed ? 'md:w-[76px]' : 'md:w-[262px]'} hidden md:flex md:flex-col md:shrink-0 md:sticky md:top-0 md:h-screen bg-white dark:bg-[#0F151D] border-r border-slate-200 dark:border-slate-800/90 px-3 py-5 justify-between transition-[width] duration-200`}>
+        <div className="flex flex-col min-h-0 flex-1 gap-4">
+          <div className={`flex items-center shrink-0 ${sidebarCollapsed ? 'flex-col gap-2' : 'justify-between px-2'}`}>
+            <button type="button" onClick={() => navigate('today')} className={`flex items-center text-left ${sidebarCollapsed ? 'flex-col gap-1' : 'gap-2.5'}`} aria-label="Core — Home">
+              <svg width={sidebarCollapsed ? 30 : 28} height={sidebarCollapsed ? 30 : 28} viewBox="0 0 32 32" aria-hidden="true" className="shrink-0">
                 <rect width="32" height="32" rx="8" className="fill-slate-900 dark:fill-slate-800" />
                 <circle cx="16" cy="16" r="9" fill="none" stroke="#14B8A6" strokeWidth="2.8" strokeDasharray="42 57" strokeLinecap="round" transform="rotate(-90 16 16)" />
                 <circle cx="16" cy="16" r="3.4" fill="#14B8A6" />
               </svg>
-              <div className="leading-tight">
-                <span className="text-lg font-bold tracking-tight font-[var(--font-display)] text-slate-900 dark:text-white whitespace-nowrap">Core</span>
-                <HeaderClock />
-              </div>
+              {!sidebarCollapsed && (
+                <div className="leading-tight">
+                  <span className="block text-lg font-bold tracking-tight font-[var(--font-display)] text-slate-900 dark:text-white whitespace-nowrap">Core</span>
+                  <HeaderClock />
+                </div>
+              )}
             </button>
-            {battery.supported && battery.level !== null && (
+            {!sidebarCollapsed && battery.supported && battery.level !== null && (
               <span className={`text-[11px] font-mono tabular-nums inline-flex items-center gap-1 ${battery.low ? 'text-rose-500 font-semibold' : 'text-slate-400'}`}>
                 {battery.charging ? <BatteryCharging className="w-3.5 h-3.5 text-emerald-500" /> : battery.low ? <BatteryLow className="w-3.5 h-3.5" /> : null}
                 {battery.level}%
               </span>
             )}
           </div>
-          <nav className="flex-1 overflow-y-auto space-y-5 pr-1 no-scrollbar" aria-label="Main navigation">
-            {SIDEBAR_GROUPS.map((group) => (
-              <div key={group.title} className="space-y-1">
-                <p className="px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">{group.title}</p>
-                {group.items.map((item) => {
-                  const Icon = item.icon;
-                  const active = activeTab === item.id;
-                  return (
-                    <button key={item.id} type="button" onClick={() => navigate(item.id)} className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors whitespace-nowrap ${active ? 'bg-teal-50 text-teal-800 dark:bg-teal-500/15 dark:text-teal-300' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white'}`}>
-                      <Icon className="w-[17px] h-[17px] shrink-0" />
-                      <span>{item.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            ))}
-          </nav>
+          {!sidebarCollapsed && (
+            <button type="button" onClick={() => navigate('settings')} className="shrink-0 -mt-2 px-2 text-left text-[10px] text-slate-400 dark:text-slate-500 flex items-center gap-1 whitespace-nowrap overflow-hidden" title={`${zoneLabel(clockStatus.zone)} — open Settings`}>
+              <MapPin className="w-3 h-3 shrink-0" />
+              <span className="truncate">{clockShortLabel(clockStatus)}</span>
+            </button>
+          )}
+          <SidebarNav activeTab={activeTab} collapsed={sidebarCollapsed} onNavigate={navigate} openGroups={openGroups} toggleGroup={toggleGroup} />
         </div>
-        <div className="space-y-2 pt-4 border-t border-slate-100 dark:border-slate-800/80 shrink-0">
-          <button type="button" onClick={handleInstallButton} className="w-full h-10 rounded-xl bg-teal-600 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 hover:bg-teal-700 active:scale-95 transition whitespace-nowrap">
+        <div className={`space-y-2 pt-4 border-t border-slate-100 dark:border-slate-800/80 shrink-0 ${sidebarCollapsed ? 'flex flex-col items-center' : ''}`}>
+          <button type="button" onClick={handleInstallButton} title={isInstalled ? 'App Info' : 'Download / Install'} className={`${sidebarCollapsed ? 'w-11 h-11' : 'w-full h-10'} rounded-xl bg-teal-600 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 hover:bg-teal-700 active:scale-95 transition whitespace-nowrap`}>
             <Download className="w-3.5 h-3.5" />
-            {isInstalled ? 'App Info' : 'Download / Install'}
+            {!sidebarCollapsed && (isInstalled ? 'App Info' : 'Install App')}
           </button>
-          <button type="button" onClick={store.toggleTheme} className="w-full h-10 px-3 rounded-xl flex items-center gap-2.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors whitespace-nowrap">
-            {data.settings.theme === 'dark' ? (<><Sun className="w-4 h-4" />Light Mode</>) : (<><Moon className="w-4 h-4" />Dark Mode</>)}
-          </button>
-          <button type="button" onClick={() => setPaletteOpen(true)} aria-label="Search Core (Ctrl K)" className="w-full h-10 px-3 rounded-xl flex items-center gap-2.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors whitespace-nowrap">
-            <Search className="w-4 h-4" /> Search
-            <kbd className="ml-auto text-[9px] font-mono text-slate-400 border border-slate-200 dark:border-slate-700 rounded px-1">Ctrl K</kbd>
+          {!sidebarCollapsed && (
+            <>
+              <button type="button" onClick={store.toggleTheme} className="w-full h-10 px-3 rounded-xl flex items-center gap-2.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors whitespace-nowrap">
+                {data.settings.theme === 'dark' ? (<><Sun className="w-4 h-4" />Light Mode</>) : (<><Moon className="w-4 h-4" />Dark Mode</>)}
+              </button>
+              <button type="button" onClick={() => setPaletteOpen(true)} aria-label="Search Core (Ctrl K)" className="w-full h-10 px-3 rounded-xl flex items-center gap-2.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors whitespace-nowrap">
+                <Search className="w-4 h-4" /> Search
+                <kbd className="ml-auto text-[9px] font-mono text-slate-400 border border-slate-200 dark:border-slate-700 rounded px-1">Ctrl K</kbd>
+              </button>
+            </>
+          )}
+          <button type="button" onClick={() => setSidebarCollapsed((v) => !v)} aria-label={sidebarCollapsed ? 'Show sidebar labels' : 'Hide sidebar labels'} aria-expanded={!sidebarCollapsed} title={sidebarCollapsed ? 'Show labels' : 'Hide labels'} className={`${sidebarCollapsed ? 'w-11 h-11' : 'w-full h-9 px-3'} rounded-xl flex items-center justify-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors`}>
+            {sidebarCollapsed ? <ChevronRight className="w-4 h-4" /> : <><ChevronLeft className="w-4 h-4" /><span>Hide labels</span></>}
           </button>
         </div>
       </aside>
 
-      {/* Mobile Top Bar (54px) with 12-hour Clock & ALWAYS-VISIBLE Install Button */}
-      <header className="md:hidden sticky top-0 z-30 h-[54px] px-4 bg-white/95 dark:bg-[#0F151D]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 pt-safe">
-        <button type="button" onClick={() => navigate('today')} className="flex items-center gap-2 whitespace-nowrap shrink-0">
-          <svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true">
-            <rect width="32" height="32" rx="8" className="fill-slate-900 dark:fill-slate-800" />
-            <circle cx="16" cy="16" r="9" fill="none" stroke="#14B8A6" strokeWidth="2.8" strokeDasharray="42 57" strokeLinecap="round" transform="rotate(-90 16 16)" />
-            <circle cx="16" cy="16" r="3.4" fill="#14B8A6" />
-          </svg>
-          <span className="text-base font-bold tracking-tight font-[var(--font-display)] text-slate-900 dark:text-white">Core</span>
-          <HeaderClock className="text-[11px] font-mono text-slate-400 tabular-nums ml-1" />
-        </button>
-        <div className="flex items-center gap-1.5 shrink-0">
+      {/* v5 mobile top bar: ☰ opens the side drawer (hide / reopen any time) */}
+      <header className="md:hidden sticky top-0 z-30 h-[54px] pl-2 pr-3 bg-white/95 dark:bg-[#0F151D]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 pt-safe">
+        <div className="flex items-center gap-1 min-w-0">
+          <button type="button" onClick={() => setDrawerOpen(true)} aria-label="Open menu" aria-expanded={drawerOpen} className="h-10 w-10 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-95 transition shrink-0">
+            <Menu className="w-5 h-5" />
+          </button>
+          <button type="button" onClick={() => navigate('today')} className="flex items-center gap-2 whitespace-nowrap shrink-0" aria-label="Core — Home">
+            <svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true">
+              <rect width="32" height="32" rx="8" className="fill-slate-900 dark:fill-slate-800" />
+              <circle cx="16" cy="16" r="9" fill="none" stroke="#14B8A6" strokeWidth="2.8" strokeDasharray="42 57" strokeLinecap="round" transform="rotate(-90 16 16)" />
+              <circle cx="16" cy="16" r="3.4" fill="#14B8A6" />
+            </svg>
+            <span className="text-base font-bold tracking-tight font-[var(--font-display)] text-slate-900 dark:text-white">Core</span>
+          </button>
+          <HeaderClock className="text-[11px] font-mono text-slate-400 tabular-nums" />
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
           {focusTimer.running && (
             <button type="button" onClick={() => navigate('focus')} aria-label="Focus session in progress — open Focus timer" className="h-9 px-2.5 rounded-lg bg-teal-50 dark:bg-teal-500/15 text-teal-700 dark:text-teal-300 text-xs font-mono tabular-nums inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition">
               <span className="w-1.5 h-1.5 rounded-full bg-teal-500 animate-pulse" />
@@ -1511,6 +1727,59 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {/* v5 phone side drawer — swipe or tap the backdrop to hide, ☰ to reopen */}
+      <div
+        className={`md:hidden fixed inset-0 z-[70] ${drawerOpen ? '' : 'pointer-events-none'}`}
+        aria-hidden={!drawerOpen}
+      >
+        <div
+          className={`absolute inset-0 bg-slate-950/55 backdrop-blur-[2px] transition-opacity duration-200 ${drawerOpen ? 'opacity-100' : 'opacity-0'}`}
+          onClick={() => setDrawerOpen(false)}
+        />
+        <aside
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu"
+          className={`absolute top-0 left-0 bottom-0 w-[86vw] max-w-[330px] bg-white dark:bg-[#0F151D] border-r border-slate-200 dark:border-slate-800/90 shadow-2xl flex flex-col px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] transition-transform duration-200 ease-out ${drawerOpen ? 'translate-x-0' : '-translate-x-full'}`}
+          {...drawerSwipe}
+        >
+          <div className="flex items-center justify-between px-2 pb-3 shrink-0">
+            <div className="flex items-center gap-2.5">
+              <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true" className="shrink-0">
+                <rect width="32" height="32" rx="8" className="fill-slate-900 dark:fill-slate-800" />
+                <circle cx="16" cy="16" r="9" fill="none" stroke="#14B8A6" strokeWidth="2.8" strokeDasharray="42 57" strokeLinecap="round" transform="rotate(-90 16 16)" />
+                <circle cx="16" cy="16" r="3.4" fill="#14B8A6" />
+              </svg>
+              <div className="leading-tight">
+                <span className="text-lg font-bold tracking-tight font-[var(--font-display)] text-slate-900 dark:text-white">Core</span>
+                <HeaderClock />
+              </div>
+            </div>
+            <button type="button" onClick={() => setDrawerOpen(false)} aria-label="Close menu" className="h-10 w-10 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-95">
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          <button type="button" onClick={() => { setDrawerOpen(false); navigate('settings'); }} className="mb-3 shrink-0 w-full text-left px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 flex items-center gap-2" title={zoneLabel(clockStatus.zone)}>
+            <MapPin className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
+            <span className="min-w-0">
+              <span className="block text-[11px] font-semibold text-slate-800 dark:text-slate-100 truncate">{clockShortLabel(clockStatus)}</span>
+              <span className="block text-[10px] text-slate-500 dark:text-slate-400 truncate">{clockStatus.synced ? 'Network time synced' : clockStatus.source === 'gps' ? 'Location zone · device clock' : 'Device time zone'}</span>
+            </span>
+          </button>
+          <SidebarNav activeTab={activeTab} collapsed={false} onNavigate={(tab) => { setDrawerOpen(false); navigate(tab); }} openGroups={openGroups} toggleGroup={toggleGroup} />
+          <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-800/80 shrink-0">
+            {!isInstalled && !isNativeApp() && (
+              <button type="button" onClick={() => { setDrawerOpen(false); handleInstallButton(); }} className="w-full h-11 rounded-xl bg-teal-600 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 active:scale-95 transition">
+                <Download className="w-4 h-4" /> Install App
+              </button>
+            )}
+            <button type="button" onClick={() => setPaletteOpen(true)} className="w-full h-11 px-3 rounded-xl flex items-center gap-2.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70">
+              <Search className="w-4 h-4" /> Search Core
+            </button>
+          </div>
+        </aside>
+      </div>
 
       {/* Main Content Area */}
       <main className="flex-1 min-w-0 px-4 sm:px-8 lg:px-12 py-6 sm:py-9 pb-24 md:pb-14">
@@ -1538,7 +1807,7 @@ export default function App() {
                 onRequestStoicAI={() => requestStoicAI('daily Stoic discipline drop')}
                 onTestCheckIn={() => {
                   const waterRem = data.reminders.find((r) => r.category === 'Water') || data.reminders[0];
-                  if (waterRem) pushLockAlert({ kind: 'reminder', title: waterRem.title, message: `It’s ${formatTime12h(new Date())}. Check in to build relentless daily discipline.`, reminder: waterRem, quote: getRandomStoicQuote().text });
+                  if (waterRem) pushLockAlert({ kind: 'reminder', title: waterRem.title, message: `It’s ${formatTime12h(wall())}. Check in to build relentless daily discipline.`, reminder: waterRem, quote: getRandomStoicQuote().text });
                 }}
                 onOpenPanic={() => setShowPanicModal(true)}
                 onToggleBooster={store.toggleBooster}
@@ -1549,6 +1818,7 @@ export default function App() {
                 onLogDose={store.logDose}
                 onPlanDay={() => setShowPlanner(true)}
                 onClearDayPlan={() => store.setDayPlan(toDateKey(), [])}
+                onLogReminderOutcome={store.logReminderOutcome}
               />
             )}
             {activeTab === 'habits' && (
@@ -1594,7 +1864,7 @@ export default function App() {
             )}
             {activeTab === 'timers' && <TimersPage data={data} onAddWorkoutMinutes={store.addWorkoutMinutes} onToast={showToast} />}
             {activeTab === 'reminders' && (
-              <RemindersPage data={data} onAddReminder={store.addReminder} onToggleReminder={store.toggleReminder} onDeleteReminder={store.deleteReminder} onUpdateSettings={store.updateSettings} onRestorePresets={store.restoreDefaultReminders} onTestReminder={fireReminder} />
+              <RemindersPage data={data} onAddReminder={store.addReminder} onUpdateReminder={store.updateReminder} onLogOutcome={store.logReminderOutcome} onToggleReminder={store.toggleReminder} onDeleteReminder={store.deleteReminder} onUpdateSettings={store.updateSettings} onRestorePresets={store.restoreDefaultReminders} onTestReminder={fireReminder} />
             )}
             {activeTab === 'meals' && (
               <MealsPage meals={data.meals || []} checklist={data.dailyLogs[selectedDate]?.dailyChecklist || {}} calorieGoal={data.settings.calorieGoal ?? 2200} proteinGoalGrams={proteinGoalFor(data, data.settings)} fasting={data.fasting} fastLogs={data.fastLogs} onFasting={store.setFasting} onLogFast={store.logFast} onClearFast={store.clearFast} shampoo={data.shampoo} onAddMeal={store.addMeal} onDeleteMeal={store.deleteMeal} onToggleCare={(field) => store.toggleCareCheck(selectedDate, field)} onLogShampoo={store.logShampooWash} onRemoveShampoo={store.removeShampooWash} onSetShampooCadence={store.setShampooCadence} onOpenProof={() => navigate('discipline')} />
@@ -1646,12 +1916,13 @@ export default function App() {
                 <p className="text-sm font-semibold text-slate-900 dark:text-white">{activeAlert.title}</p>
               </div>
             </div>
-            <button type="button" onClick={() => setActiveAlert(null)} aria-label="Dismiss reminder" className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white"><X className="w-4 h-4" /></button>
+            <button type="button" onClick={() => { if (!activeAlert.id.startsWith('slot_')) store.logReminderOutcome(activeAlert.id, 'skipped', 'toast'); setActiveAlert(null); }} aria-label="Skip reminder" className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white"><X className="w-4 h-4" /></button>
           </div>
           <div className="flex items-center gap-2">
             {activeAlert.category === 'Water' && (
-              <button type="button" onClick={() => { store.addWater(toDateKey(), 250); setActiveAlert(null); }} className="flex-1 h-9 rounded-xl bg-sky-600 text-white text-xs font-medium">Log +250ml</button>
+              <button type="button" onClick={() => { store.addWater(toDateKey(), 250); if (!activeAlert.id.startsWith('slot_')) store.logReminderOutcome(activeAlert.id, 'done', 'toast'); setActiveAlert(null); }} className="flex-1 h-9 rounded-xl bg-sky-600 text-white text-xs font-medium">Log +250ml</button>
             )}
+            <button type="button" onClick={() => { if (!activeAlert.id.startsWith('slot_')) store.logReminderOutcome(activeAlert.id, 'done', 'toast'); setActiveAlert(null); }} className="flex-1 h-9 rounded-xl bg-teal-600 text-white text-xs font-semibold">Done</button>
             <button type="button" onClick={() => { store.snoozeReminder(activeAlert.id, 10); setActiveAlert(null); }} className="px-3 h-9 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium">Snooze 10m</button>
           </div>
         </div>
@@ -1690,6 +1961,12 @@ export default function App() {
           haptic('success', data.settings);
           stopAlarmSound();
           if (lockAlert?.kind === 'battery') batterySilencedRef.current = true;
+          // v5: a solved check-in is logged as "done" (and a solved alarm counted).
+          if (lockAlert?.kind === 'reminder' && lockAlert.reminder && !lockAlert.reminder.id.startsWith('dose_') && !lockAlert.reminder.id.startsWith('slot_')) {
+            store.logReminderOutcome(lockAlert.reminder.id, 'done', 'checkin');
+          }
+          if (lockAlert?.kind === 'alarm' && lockAlert.alarmId) store.recordAlarmSolved(lockAlert.alarmId);
+          if (lockAlert?.kind === 'alarm') store.recordScoreSample(true);
           // Dose alerts hand over to the Medicines page where the dose is logged.
           if (lockAlert?.reminder?.id.startsWith('dose_')) navigate('medicines');
           setLockAlert(null);

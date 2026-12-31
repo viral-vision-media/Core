@@ -4,6 +4,7 @@ import type { ActivityVerdict, UserSettings } from '../types/core';
 import { aiRequest } from '../services/ai';
 import { CHECKIN_QUESTIONS } from '../services/agentPrompt';
 import { speakCoachSpeech } from '../utils/audio';
+import { wall } from '../utils/clock';
 
 const QUICK_ANSWERS = ['Working / studying', 'Training', 'Scrolling', 'Watching videos', 'Eating', 'Resting', 'Chores', 'In bed'];
 
@@ -74,7 +75,7 @@ export const CoachCheckInModal: React.FC<CoachCheckInModalProps> = ({ open, prom
       const res = await aiRequest<CheckInReply>('/api/coach/checkin', {
         activity: clean,
         name: settings.name,
-        timeText: new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }),
+        timeText: wall().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }),
         place: settings.placeMode,
       });
       setReply(res);

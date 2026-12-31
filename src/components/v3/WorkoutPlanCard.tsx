@@ -56,7 +56,7 @@ export const WorkoutPlanCard: React.FC<WorkoutPlanCardProps> = ({ data, onStart,
 
   const exercises = useMemo(() => EXERCISES_BY_ID, []);
   const nameOf = (id: string) => exercises.get(id)?.name || id.replace(/_/g, ' ');
-  const todayIdx = new Date().getDay();
+  const todayIdx = wall().getDay();
   const session = todaySession(plan, new Date());
   const startToday = () => {
     if (!session || !session.exerciseIds.length) return;
@@ -162,4 +162,5 @@ export const WorkoutPlanCard: React.FC<WorkoutPlanCardProps> = ({ data, onStart,
 
 // Static import: this component is only rendered from the lazy Training page.
 import { EXERCISES, type ExerciseSpec } from '../../data/exercises';
+import { wall } from '../../utils/clock';
 const EXERCISES_BY_ID = new Map<string, ExerciseSpec>(EXERCISES.map((e) => [e.id, e]));

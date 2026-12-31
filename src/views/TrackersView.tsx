@@ -1,7 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Droplets, Minus, Moon, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { MiniRing } from '../components/Charts';
-import { CoreData, Counter, DailyMetrics, Habit, HabitCategory } from '../types/core';
+import { CoreData, Counter, DailyMetrics, Habit, HabitCategory, HabitFrequency } from '../types/core';
+import { habitMissedPeriods, habitProgress, habitStreak, habitFrequency } from '../utils/recurrence';
+import { formatAge } from '../utils/date';
+import { HABIT_PRESETS, presetToHabit } from '../utils/reminderPresets';
+import { LayoutGrid } from 'lucide-react';
 import {
   daysBetween,
   emptyDailyMetrics,
@@ -57,6 +61,9 @@ export const TrackersView: React.FC<TrackersViewProps> = ({
   const [hType, setHType] = useState<'boolean' | 'target'>('boolean');
   const [hTarget, setHTarget] = useState(20);
   const [hUnit, setHUnit] = useState('min');
+  // v5: daily (default) / weekly / monthly — "target times per period".
+  const [hFreq, setHFreq] = useState<HabitFrequency>('daily');
+  const [showTemplates, setShowTemplates] = useState(false);
 
   // New counter form state
   const [cTitle, setCTitle] = useState('');
@@ -93,9 +100,11 @@ export const TrackersView: React.FC<TrackersViewProps> = ({
       type: hType,
       target: hType === 'boolean' ? 1 : Math.max(1, Number(hTarget) || 1),
       unit: hType === 'boolean' ? 'done' : hUnit.trim() || 'units',
+      frequency: hFreq,
     });
     setHTitle('');
     setShowNewHabit(false);
+    setHFreq('daily');
   };
 
   const handleCreateCounter = (e: React.FormEvent) => {
@@ -193,15 +202,56 @@ export const TrackersView: React.FC<TrackersViewProps> = ({
               ))}
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowNewHabit((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-xl bg-teal-600 text-white hover:bg-teal-700 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              New Habit
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowTemplates((v) => !v)}
+                aria-pressed={showTemplates}
+                className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-xl transition-colors whitespace-nowrap shrink-0 border ${showTemplates ? 'bg-slate-900 text-white dark:bg-teal-500 dark:text-slate-950 border-transparent' : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'}`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                Templates
+              </button>
+              <button
+                type="button"
+                onClick={() => { setShowNewHabit((v) => !v); setShowTemplates(false); }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-xl bg-teal-600 text-white hover:bg-teal-700 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                New Habit
+              </button>
+            </div>
           </div>
+
+          {/* v5: one-tap habit templates (never auto-loaded) */}
+          {showTemplates && (
+            <div className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs text-slate-500 dark:text-slate-400">{HABIT_PRESETS.length} common habits — tap to add. Daily, weekly and monthly ones included.</p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {HABIT_PRESETS.map((p) => {
+                  const added = data.habits.some((h) => h.title.toLowerCase() === p.title.toLowerCase());
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      disabled={added}
+                      onClick={() => onAddHabit(presetToHabit(p))}
+                      className={`flex items-center gap-2.5 text-left p-2.5 rounded-xl border transition ${added ? 'border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/60 dark:bg-emerald-500/10' : 'border-slate-200 dark:border-slate-700 hover:border-teal-500/60 active:scale-[0.99]'}`}
+                    >
+                      <span className="text-lg shrink-0">{p.emoji}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-xs font-semibold text-slate-900 dark:text-white truncate">{p.title}</span>
+                        <span className="block text-[10px] text-slate-500 dark:text-slate-400 truncate">{p.category} · {p.frequency}{p.type === 'target' ? ` · ${p.target} ${p.unit}` : ''}</span>
+                      </span>
+                      <span className={`shrink-0 h-6 w-6 rounded-full flex items-center justify-center ${added ? 'bg-emerald-500 text-white' : 'bg-teal-600 text-white'}`}>{added ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {showNewHabit && (
             <form
@@ -255,6 +305,19 @@ export const TrackersView: React.FC<TrackersViewProps> = ({
                     />
                   </>
                 )}
+                <select
+                  value={hFreq}
+                  onChange={(e) => setHFreq(e.target.value as HabitFrequency)}
+                  aria-label="How often"
+                  className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 text-sm"
+                >
+                  <option value="daily">Every day</option>
+                  <option value="weekly">Every week</option>
+                  <option value="monthly">Every month</option>
+                </select>
+                {hFreq !== 'daily' && hType === 'boolean' && (
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">Counts as done each time you tick it — tick it on any day of the {hFreq === 'weekly' ? 'week' : 'month'}.</span>
+                )}
                 <div className="flex items-center gap-2 ml-auto">
                   <button
                     type="button"
@@ -275,18 +338,25 @@ export const TrackersView: React.FC<TrackersViewProps> = ({
           )}
 
           {filteredHabits.length === 0 ? (
-            <div className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center">
-              <p className="text-sm text-slate-500 dark:text-slate-400">
-                No habits in this category yet.
-              </p>
+            <div className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center">
+              <p className="text-sm font-semibold text-slate-900 dark:text-white">{data.habits.length === 0 ? 'Start your first habit' : 'No habits in this category yet.'}</p>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Build it with “New Habit”, or add a ready one from {HABIT_PRESETS.length} templates — daily, weekly or monthly.</p>
+              <div className="mt-4 flex justify-center gap-2 flex-wrap">
+                <button type="button" onClick={() => setShowTemplates(true)} className="h-10 px-4 rounded-xl bg-teal-600 text-white text-xs font-semibold inline-flex items-center gap-1.5"><LayoutGrid className="w-3.5 h-3.5" />Browse templates</button>
+                <button type="button" onClick={() => setShowNewHabit(true)} className="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1.5"><Plus className="w-3.5 h-3.5" />New Habit</button>
+              </div>
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               {filteredHabits.map((habit) => {
                 const value = dayLog[habit.id] || 0;
-                const done = isHabitComplete(habit, value);
-                const streak = getHabitStreak(habit, data.habitLogs, todayKey);
+                const freq = habitFrequency(habit);
+                const progress = habitProgress(habit, data.habitLogs, selectedDate);
+                const done = freq === 'daily' ? isHabitComplete(habit, value) : progress.done;
+                const streak = habitStreak(habit, data.habitLogs, todayKey);
+                const missed = habitMissedPeriods(habit, data.habitLogs, todayKey, 30).length;
                 const last14Done = last14.filter((d) => isHabitComplete(habit, data.habitLogs[d]?.[habit.id])).length;
+                const periodLabel = freq === 'weekly' ? 'this week' : freq === 'monthly' ? 'this month' : '';
 
                 return (
                   <div
@@ -313,8 +383,18 @@ export const TrackersView: React.FC<TrackersViewProps> = ({
                             {habit.title}
                           </h3>
                           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                            {habit.category} · {streak.current}d streak · Best {streak.best}d · {last14Done}/14d
+                            {habit.category} · {freq === 'daily' ? 'daily' : freq} · {streak.current}{freq === 'daily' ? 'd' : freq === 'weekly' ? 'wk' : 'mo'} streak · Best {streak.best}
+                            {missed > 0 ? <span className="text-rose-500"> · {missed} missed</span> : null}
                           </p>
+                          {freq !== 'daily' && (
+                            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                              {progress.current}/{progress.target} {periodLabel} · {progress.daysLeft} day{progress.daysLeft === 1 ? '' : 's'} left
+                              {habit.createdAt ? ` · since ${formatAge(habit.createdAt, todayKey)} ago` : ''}
+                            </p>
+                          )}
+                          {freq === 'daily' && habit.createdAt && (
+                            <p className="mt-0.5 text-[11px] text-slate-400 dark:text-slate-500 font-mono tabular-nums">since {formatAge(habit.createdAt, todayKey)} ago · {last14Done}/14d</p>
+                          )}
                         </div>
                       </button>
 
@@ -346,6 +426,15 @@ export const TrackersView: React.FC<TrackersViewProps> = ({
                         >
                           +{Math.max(1, Math.round(habit.target / 4))}
                         </button>
+                      </div>
+                    )}
+
+                    {freq !== 'daily' && (
+                      <div className="flex items-center gap-3">
+                        <div className="flex-1 h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                          <div className={`h-full rounded-full transition-all ${done ? 'bg-emerald-500' : 'bg-indigo-500 dark:bg-indigo-400'}`} style={{ width: `${Math.round(progress.ratio * 100)}%` }} />
+                        </div>
+                        <span className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">{Math.round(progress.ratio * 100)}%</span>
                       </div>
                     )}
 

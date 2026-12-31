@@ -50,6 +50,7 @@ import {
   getMissedYesterdayHabits,
   getWeeklyBossReview,
 } from '../utils/discipline';
+import { wall } from '../utils/clock';
 
 interface DisciplinePageProps {
   data: CoreData;
@@ -344,7 +345,7 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => speakBriefing(new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 18 ? 'midday' : 'night')}
+            onClick={() => speakBriefing(wall().getHours() < 12 ? 'morning' : wall().getHours() < 18 ? 'midday' : 'night')}
             disabled={speakingSlot !== null}
             className="h-11 px-4 rounded-xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60"
           >

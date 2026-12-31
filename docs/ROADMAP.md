@@ -1,8 +1,21 @@
 # Core — Roadmap
 
-The upgrade list for v3 and beyond. Items under **✅ v4.0** and **✅ v3.0** have shipped; the rest are queued in priority order.
+The upgrade list for v3 and beyond. Items under **✅ v5.0**, **✅ v4.0** and **✅ v3.0** have shipped; the rest are queued in priority order.
 
 ---
+
+## ✅ Shipping in v5.0
+
+1. **Fresh start** — empty first install; no re-injection of prebuilt reminders / quit clocks / boosters / alarms; "Remove prebuilt" for upgraders.
+2. **Location clock** — GPS → IANA zone (offline `tz-lookup`), network time correction, zone + sync status everywhere, Capacitor Geolocation on Android.
+3. **Timeframes** — reminders daily / weekly / monthly / once; habits daily / weekly / monthly; honoured in-app and in Android notifications.
+4. **Missed tracking** — grace period, done / missed / skipped outcomes, Missed tab (today / week / month), Home catch-up, adherence per week and month.
+5. **Core Index candlestick chart** — OHLC + volume + moving average, ranges and resolutions, six series, crosshair; intraday snapshots.
+6. **Templates** — 83 reminders in 10 groups, 52 habits, "Add a full starter day".
+7. **Reminders** — editing, creation dates, per-card status, interval reminders pause during sleep, weekday rules on custom alarms with solved / missed counters.
+8. **AI** — frequency-aware reminder and habit tools, mark-done by voice, review-missed; Voice Talk live transcript, 12 languages, provider transcription fallback; TTS voice-list wait.
+9. **Navigation** — phone side drawer (swipe / backdrop / Back / Esc), collapsible desktop sidebar with foldable groups, regrouped "Every day" section.
+10. **Dates everywhere** — `createdAt` on goals, routines, alarms, boosters, training slots; routine completion counters.
 
 ## ✅ Shipping in v4.0
 

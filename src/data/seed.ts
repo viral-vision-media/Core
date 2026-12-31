@@ -906,29 +906,8 @@ export function createEmptyData(existingName = 'Friend'): CoreData {
       readingGoalPages: 20,
       skillGoalMinutes: 45,
       frictionDelaySeconds: 30,
-      trainingSchedule: [
-        {
-          id: 'ts_morning',
-          label: 'Morning',
-          time: '06:30',
-          discipline: 'Calisthenics',
-          enabled: true,
-        },
-        {
-          id: 'ts_evening',
-          label: 'Evening',
-          time: '18:00',
-          discipline: 'Yoga',
-          enabled: true,
-        },
-        {
-          id: 'ts_night',
-          label: 'Night',
-          time: '21:30',
-          discipline: 'Stretching',
-          enabled: true,
-        },
-      ],
+      // v5: nothing is pre-scheduled — the user adds their own training slots.
+      trainingSchedule: [],
       modules: {
         water: true,
         sleep: true,
@@ -939,8 +918,8 @@ export function createEmptyData(existingName = 'Friend'): CoreData {
         focus: true,
         journal: true,
       },
-      // ---- v3 ----
-      schemaVersion: 3,
+      // ---- v3 / v5 ----
+      schemaVersion: 5,
       onboarded: false,
       strictness: 'normal',
       coachInitiative: true,
@@ -970,66 +949,10 @@ export function createEmptyData(existingName = 'Friend'): CoreData {
     measurements: [],
     challenge: null,
     exerciseOverload: {},
-    quitHabits: [
-      {
-        id: 'quit_smoking',
-        title: 'No Smoking / Vaping',
-        category: 'Smoking',
-        startedAt: new Date().toISOString(),
-        dailyCost: 8,
-        dailyMinutesWasted: 40,
-        cravingsDefeated: 0,
-        resets: 0,
-        why: 'Clean lungs, deeper breath, and total self-control.',
-        replacement: 'Cold water + 5 slow breaths + fresh ginger.',
-      },
-      {
-        id: 'quit_nails',
-        title: 'No Nail Biting',
-        category: 'Nail Biting',
-        startedAt: new Date().toISOString(),
-        dailyCost: 0,
-        dailyMinutesWasted: 15,
-        cravingsDefeated: 0,
-        resets: 0,
-        why: 'Calm mind and disciplined hands.',
-        replacement: 'Clench fists 5x or keep hands busy.',
-      },
-      {
-        id: 'quit_tv',
-        title: 'No Mindless TV',
-        category: 'TV',
-        startedAt: new Date().toISOString(),
-        dailyCost: 0,
-        dailyMinutesWasted: 60,
-        cravingsDefeated: 0,
-        resets: 0,
-        why: 'Build my real life instead of watching screens.',
-        replacement: 'Stand up, read 5 pages, or 10 push-ups.',
-      },
-      {
-        id: 'quit_scroll',
-        title: 'No Bad Scroll / Reels',
-        category: 'Bad Scroll',
-        startedAt: new Date().toISOString(),
-        dailyCost: 0,
-        dailyMinutesWasted: 90,
-        cravingsDefeated: 0,
-        resets: 0,
-        why: 'Protect my focus, sleep, and peace.',
-        replacement: 'Phone out of reach + 3-min walk.',
-      },
-    ],
-    healthBoosters: [
-      { id: 'bst_garlic', title: 'Raw Garlic Cloves', dose: '1–2 crushed cloves', timing: 'Morning', benefit: 'Immunity & morning reset' },
-      { id: 'bst_ginger', title: 'Fresh Ginger', dose: '1 slice / tea', timing: 'Morning', benefit: 'Digestion & lung clarity' },
-      { id: 'bst_lemon', title: 'Warm Lemon Water', dose: '1 warm glass', timing: 'Morning', benefit: 'Hydration & metabolism' },
-      { id: 'bst_turmeric', title: 'Turmeric + Black Pepper', dose: '1/2 tsp warm cup', timing: 'Evening', benefit: 'Recovery & calm' },
-      { id: 'bst_almonds', title: 'Soaked Almonds / Walnuts', dose: '6–8 nuts', timing: 'Morning', benefit: 'Brain focus' },
-      { id: 'bst_greentea', title: 'Green / Herbal Tea', dose: '1 warm cup', timing: 'Afternoon', benefit: 'Calm swap for urges' },
-      { id: 'bst_honey', title: 'Warm Honey Water', dose: '1 tsp warm water', timing: 'Evening', benefit: 'Throat & night calm' },
-      { id: 'bst_sunwalk', title: 'Sunlight + Fresh Air', dose: '10 min outside', timing: 'Morning', benefit: 'Breaks bed inertia' },
-    ],
+    // v5 fresh start: no quit clocks until the user adds one.
+    quitHabits: [],
+    // v5 fresh start: boosters are added from a template library, never pre-loaded.
+    healthBoosters: [],
     boosterLogs: {},
     bedEscape: {
       inBedNow: false,
@@ -1047,16 +970,8 @@ export function createEmptyData(existingName = 'Friend'): CoreData {
       targetEveryDays: 3,
     },
     books: [],
-    customAlarms: [
-      {
-        id: 'alm_wake',
-        label: 'Rise & Win the Morning',
-        time: '06:00',
-        enabled: true,
-        boostGain: 2.4,
-        hardUnlock: true,
-      },
-    ],
+    // v5: the morning alarm is the wake time in settings; extra alarms are the user's own.
+    customAlarms: [],
     workoutLogs: [],
     // ---- v2 ----
     medicines: [],
@@ -1081,5 +996,8 @@ export function createEmptyData(existingName = 'Friend'): CoreData {
     refill: { notifiedAtStock: {} },
     shopping: [],
     rankLog: [],
+    // ---- v5 ----
+    reminderLogs: {},
+    scoreSamples: {},
   };
 }

@@ -55,6 +55,44 @@ export type ReminderCategory =
 export type VoiceName = 'Charon' | 'Fenrir' | 'Puck';
 export type TTSEngine = 'local' | 'hybrid' | 'gemini';
 
+// ---- v5 recurrence ----
+/** How often a reminder repeats. Legacy reminders without this field are read as `daily`. */
+export type ReminderFrequency = 'daily' | 'weekly' | 'monthly' | 'once';
+/** How often a habit is due. Legacy habits without this field are read as `daily`. */
+export type HabitFrequency = 'daily' | 'weekly' | 'monthly';
+
+/** v5: what happened with one occurrence of a reminder on one day. */
+export interface ReminderOutcome {
+  status: 'done' | 'missed' | 'skipped';
+  /** Real ISO timestamp of the decision (or of the moment it was marked missed). */
+  at: string;
+  /** How the outcome was recorded, so the stats can explain themselves. */
+  via?: 'checkin' | 'toast' | 'auto' | 'manual';
+}
+
+/** v5: `reminderLogs[dateKey][reminderId]` → outcome. One entry per reminder per day. */
+export type ReminderLogs = Record<string, Record<string, ReminderOutcome>>;
+
+/**
+ * v5 intraday snapshot of the day, written while the app is open. `m` is minutes since midnight in
+ * the user's location zone; the rest are the live values at that moment. These feed the candlestick
+ * chart (open / high / low / close) and the real-time statistics.
+ */
+export interface ScoreSample {
+  m: number;
+  /** Discipline score 0-100 at that moment. */
+  s: number;
+  water: number;
+  focus: number;
+  workout: number;
+  /** Share of due habits completed, 0..1. */
+  habits: number;
+  /** Share of reminders due so far that were done, 0..1 (1 when none were due yet). */
+  reminders: number;
+}
+
+export type ScoreSamples = Record<string, ScoreSample[]>;
+
 export interface Reminder {
   id: string;
   title: string;
@@ -76,6 +114,12 @@ export interface Reminder {
   oneOffDate?: string;
   /** v2: when the reminder was created by a medicine schedule, the medicine it belongs to. */
   medicineId?: string;
+  /** v5: how often it repeats. `weekly` uses `repeatDays` as the weekdays; `monthly` uses `dayOfMonth`. */
+  frequency?: ReminderFrequency;
+  /** v5: day of month (1-28) for monthly reminders. */
+  dayOfMonth?: number;
+  /** v5: when the user created this reminder (ISO). Auto-created ones carry the moment of creation too. */
+  createdAt?: string;
 }
 
 export interface Habit {
@@ -86,6 +130,12 @@ export interface Habit {
   target: number;
   unit: string;
   createdAt: string;
+  /**
+   * v5: `daily` (default) is due every day. `weekly` means "target times per week" and
+   * `monthly` means "target times per month" — the period is complete once the logged total
+   * reaches `target`, and missed when the period ends below it.
+   */
+  frequency?: HabitFrequency;
 }
 
 export interface Counter {
@@ -125,6 +175,8 @@ export interface Goal {
   target: number;
   unit: string;
   milestones: GoalMilestone[];
+  /** v5: when the goal was created (ISO). Older goals fall back to their target date. */
+  createdAt?: string;
 }
 
 export interface RoutineStep {
@@ -140,6 +192,10 @@ export interface Routine {
   period: 'Morning' | 'Evening';
   steps: RoutineStep[];
   lastResetDate: string;
+  /** v5: when the routine was created (ISO). */
+  createdAt?: string;
+  /** v5: how many times every step was completed — the "I actually use this" counter. */
+  completions?: number;
 }
 
 export type MealType = 'Breakfast' | 'Lunch' | 'Dinner' | 'Snack';
@@ -276,6 +332,14 @@ export interface CustomAlarm {
   soundName?: string;
   boostGain?: number; // 1.0 - 2.8 Web Audio overdrive multiplier
   hardUnlock?: boolean;
+  /** v5: weekdays the alarm rings on (0 = Sunday … 6 = Saturday). Empty = every day. */
+  repeatDays?: number[];
+  /** v5: when the alarm was created (ISO). */
+  createdAt?: string;
+  /** v5: how many times the alarm rang and was solved. */
+  solvedCount?: number;
+  /** v5: days the alarm rang but was not solved by the time it was due (missed). */
+  missedCount?: number;
 }
 
 export interface WorkoutLogEntry {
@@ -458,6 +522,8 @@ export interface HealthBooster {
   dose: string;
   timing: 'Morning' | 'Afternoon' | 'Evening' | 'Anytime';
   benefit: string;
+  /** v5: when the booster was added (ISO). */
+  createdAt?: string;
 }
 
 export interface BedEscapeState {
@@ -722,6 +788,8 @@ export interface TrainingSlot {
   time: string; // HH:MM 24h storage
   discipline: TrainingDiscipline;
   enabled: boolean;
+  /** v5: when the slot was added (ISO). */
+  createdAt?: string;
 }
 
 export type AccentId = 'teal' | 'ocean' | 'violet' | 'emerald';
@@ -823,6 +891,23 @@ export interface UserSettings {
   /** Lock the app on launch with a PIN (hash lives outside backups). */
   pinLockEnabled?: boolean;
   modules: ModuleToggles;
+  // ---- v5 clock & tracking ----
+  /** `auto` (default) reads the time zone from your location; `device` uses the phone's own zone. */
+  clockMode?: 'auto' | 'device';
+  /** Last detected IANA time zone from location (cached so the clock is right before GPS answers). */
+  timeZone?: string;
+  /** Last detected coordinates, kept only to avoid re-asking GPS for the same spot. */
+  locationLat?: number;
+  locationLon?: number;
+  locationDetectedAt?: string; // ISO
+  /** Correct the clock with network time when the device clock looks wrong (default true). */
+  networkTimeSync?: boolean;
+  /** Minutes a reminder may stay un-done after its time before it counts as missed (default 15). */
+  missedGraceMinutes?: number;
+  /** Track missed reminders and habits (default true). */
+  missedTracking?: boolean;
+  /** v5: language for speech-to-text (BCP-47, default en-US). */
+  sttLanguage?: string;
 }
 
 export interface CoreData {
@@ -882,7 +967,15 @@ export interface CoreData {
   // ---- v4 ----
   /** Badge unlocks the user has already been told about ({ id, at }). */
   rankLog?: RankLogEntry[];
+  // ---- v5 ----
+  /** v5: per-day outcome of every reminder occurrence (done / missed / skipped). */
+  reminderLogs?: ReminderLogs;
+  /** v5: intraday snapshots that power the candlestick chart (pruned to ~120 days). */
+  scoreSamples?: ScoreSamples;
 }
+
+/** v5: data shape version written by this release. */
+export const SCHEMA_VERSION = 5;
 
 export interface RankLogEntry {
   id: string;

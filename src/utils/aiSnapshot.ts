@@ -15,6 +15,8 @@ import { todaySession } from './workoutPlan';
 import { assessmentToText, weeklyAssessment } from './weekly';
 import { rankLine, rankState } from './xp';
 import { formatMinutesAway, topRiskWindow } from './urgeRisk';
+import { habitMissedPeriods, habitProgress, outcomeStats } from './recurrence';
+import { weekStartKey } from './date';
 
 /** Lines describing everything v3 added (used by the chat agent and the background features). */
 export function v3ContextLines(data: CoreData, now: Date = new Date()): string[] {
@@ -55,6 +57,43 @@ export function v3ContextLines(data: CoreData, now: Date = new Date()): string[]
     if (risk) lines.push(`Urge-risk forecast: next risky window ${risk.label} (${formatMinutesAway(risk.minutesUntil ?? 0)}, ${risk.count} logged slips).`);
   } catch {
     // rank is an extra — never block the snapshot
+  }
+  // v5: missed tracking + recurrence-aware habits (zero tokens)
+  try {
+    lines.push(...v5ContextLines(data, today));
+  } catch {
+    // never block the snapshot
+  }
+  return lines;
+}
+
+/** v5: what was missed, reminder adherence and weekly / monthly habit progress. */
+export function v5ContextLines(data: CoreData, today: string): string[] {
+  const lines: string[] = [];
+  const logs = data.reminderLogs || {};
+  const todayOutcomes = logs[today] || {};
+  const missedToday = Object.entries(todayOutcomes)
+    .filter(([, o]) => o.status === 'missed')
+    .map(([id]) => data.reminders.find((r) => r.id === id)?.title)
+    .filter(Boolean);
+  const doneToday = Object.values(todayOutcomes).filter((o) => o.status === 'done').length;
+  if (missedToday.length || doneToday) {
+    lines.push(`Reminders today: ${doneToday} done${missedToday.length ? `, MISSED: ${missedToday.join(', ')}` : ', nothing missed'}.`);
+  }
+  const week = outcomeStats(logs, weekStartKey(today), today);
+  const month = outcomeStats(logs, `${today.slice(0, 7)}-01`, today);
+  if (week.adherence !== null) lines.push(`Reminder adherence: this week ${Math.round(week.adherence * 100)}% (${week.done} done, ${week.missed} missed), this month ${month.adherence === null ? '—' : `${Math.round(month.adherence * 100)}%`}.`);
+  const periodic = (data.habits || []).filter((h) => h.frequency && h.frequency !== 'daily');
+  if (periodic.length) {
+    lines.push(
+      `Weekly / monthly habits: ${periodic
+        .map((h) => {
+          const p = habitProgress(h, data.habitLogs, today);
+          const missed = habitMissedPeriods(h, data.habitLogs, today, 60).length;
+          return `${h.title} ${p.current}/${p.target} ${h.frequency}${missed ? ` (${missed} ${h.frequency}${missed === 1 ? '' : 's'} missed)` : ''}`;
+        })
+        .join('; ')}.`
+    );
   }
   return lines;
 }

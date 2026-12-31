@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createEmptyData, createSeedData } from '../data/seed';
-import {
+import { createEmptyData, createSeedData } from '../data/seed';import {
   ActivitySample,
   BedEscapeState,
   BodyMeasurement,
@@ -42,6 +41,7 @@ import {
   QuitHabit,
   Reminder,
   ReminderCategory,
+  ReminderOutcome,
   RankLogEntry,
   Routine,
   Script,
@@ -52,8 +52,14 @@ import {
   UserSettings,
   VoiceName,
   WorkoutLogEntry,
+  ScoreSample,
+  TrainingSlot,
 } from '../types/core';
-import { createId, emptyDailyMetrics, toDateKey } from '../utils/date';
+import { addDays, createId, emptyDailyMetrics, toDateKey } from '../utils/date';
+import { now as clockNow, todayKey as clockTodayKey, wall } from '../utils/clock';
+import { DEFAULT_MISSED_GRACE_MIN, habitProgress, isHabitCompleteOn, isReminderDueOn, missedReminders, reminderFrequency } from '../utils/recurrence';
+import { calculateDisciplineScore } from '../utils/discipline';
+import { STARTER_DAY_PRESETS, presetToReminder, reminderMatchesPreset } from '../utils/reminderPresets';
 import { accentMetaColor, applyAccent } from '../utils/accents';
 import { encryptText, isEncryptedBackup } from '../utils/secureBackup';
 import { deleteProofImage, saveProofImage } from '../utils/mediaDb';
@@ -148,6 +154,12 @@ export function normalizeCoreData(input: unknown, fallbackName = 'Friend'): Core
         // app up, so the first-day wizard must not pop up; fresh v3 installs start at version 3.
         schemaVersion: Math.max(3, Number(parsed.settings.schemaVersion) || 0),
         onboarded: parsed.settings.onboarded ?? parsed.settings.schemaVersion === undefined,
+        // ---- v5 clock & tracking defaults ----
+        clockMode: parsed.settings.clockMode === 'device' ? 'device' : 'auto',
+        timeZone: typeof parsed.settings.timeZone === 'string' ? parsed.settings.timeZone : '',
+        networkTimeSync: parsed.settings.networkTimeSync ?? true,
+        missedGraceMinutes: Math.max(1, Math.min(240, Number(parsed.settings.missedGraceMinutes) || DEFAULT_MISSED_GRACE_MIN)),
+        missedTracking: parsed.settings.missedTracking ?? true,
         strictness: isStrictness(parsed.settings.strictness) ? parsed.settings.strictness : 'normal',
         coachInitiative: parsed.settings.coachInitiative ?? true,
         aiPersonalNudges: parsed.settings.aiPersonalNudges ?? true,
@@ -171,10 +183,9 @@ export function normalizeCoreData(input: unknown, fallbackName = 'Friend'): Core
       tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
       goals: Array.isArray(parsed.goals) ? parsed.goals : [],
       routines: Array.isArray(parsed.routines) ? parsed.routines : [],
-      reminders:
-        Array.isArray(parsed.reminders) && parsed.reminders.length > 0
-          ? parsed.reminders
-          : createSeedData().reminders,
+      // v5: an empty list stays empty. Earlier versions re-injected the prebuilt reminders,
+      // quit clocks, boosters and wake alarm here, so deleting them never "stuck".
+      reminders: Array.isArray(parsed.reminders) ? parsed.reminders.filter((r) => r && typeof r.title === 'string') : [],
       focusSessions: Array.isArray(parsed.focusSessions) ? parsed.focusSessions : [],
       journal: Array.isArray(parsed.journal) ? parsed.journal : [],
       meals: Array.isArray(parsed.meals) ? parsed.meals : [],
@@ -189,14 +200,8 @@ export function normalizeCoreData(input: unknown, fallbackName = 'Friend'): Core
         parsed.exerciseOverload && typeof parsed.exerciseOverload === 'object'
           ? parsed.exerciseOverload
           : {},
-      quitHabits:
-        Array.isArray(parsed.quitHabits) && parsed.quitHabits.length > 0
-          ? parsed.quitHabits
-          : createEmptyData().quitHabits,
-      healthBoosters:
-        Array.isArray(parsed.healthBoosters) && parsed.healthBoosters.length > 0
-          ? parsed.healthBoosters
-          : createEmptyData().healthBoosters,
+      quitHabits: Array.isArray(parsed.quitHabits) ? parsed.quitHabits.filter((q) => q && typeof q.title === 'string') : [],
+      healthBoosters: Array.isArray(parsed.healthBoosters) ? parsed.healthBoosters.filter((b) => b && typeof b.title === 'string') : [],
       boosterLogs:
         parsed.boosterLogs && typeof parsed.boosterLogs === 'object' ? parsed.boosterLogs : {},
       bedEscape:
@@ -221,21 +226,7 @@ export function normalizeCoreData(input: unknown, fallbackName = 'Friend'): Core
             }
           : { washDates: [], targetEveryDays: 3 },
       books: Array.isArray(parsed.books) ? parsed.books : [],
-      customAlarms:
-        Array.isArray(parsed.customAlarms) && parsed.customAlarms.length > 0
-          ? parsed.customAlarms
-          : [
-              {
-                id: 'alm_wake',
-                label: parsed.settings?.alarmLabel || 'Rise & Win the Morning',
-                time: (parsed.settings as Partial<UserSettings>)?.wakeTime || '06:00',
-                enabled: parsed.settings?.alarmEnabled ?? true,
-                soundId: parsed.settings?.alarmSoundId,
-                soundName: parsed.settings?.alarmSoundName,
-                boostGain: parsed.settings?.alarmBoostGain ?? 2.4,
-                hardUnlock: true,
-              },
-            ],
+      customAlarms: Array.isArray(parsed.customAlarms) ? parsed.customAlarms.filter((a) => a && typeof a.label === 'string' && typeof a.time === 'string') : [],
       workoutLogs: Array.isArray(parsed.workoutLogs) ? parsed.workoutLogs : [],
       // ---- v2 ----
       medicines: Array.isArray(parsed.medicines) ? parsed.medicines.filter((m) => m && typeof m.name === 'string' && Array.isArray(m.times)) : [],
@@ -262,6 +253,9 @@ export function normalizeCoreData(input: unknown, fallbackName = 'Friend'): Core
       rankLog: Array.isArray((parsed as { rankLog?: unknown }).rankLog)
         ? ((parsed as { rankLog: unknown[] }).rankLog as unknown[]).filter((e) => e && typeof e === 'object' && typeof (e as { id?: unknown }).id === 'string').slice(-100) as RankLogEntry[]
         : [],
+      // ---- v5 ----
+      reminderLogs: parsed.reminderLogs && typeof parsed.reminderLogs === 'object' ? parsed.reminderLogs : {},
+      scoreSamples: parsed.scoreSamples && typeof parsed.scoreSamples === 'object' ? parsed.scoreSamples : {},
     };
   }
 }
@@ -284,14 +278,19 @@ export function looksLikeCoreBackup(input: unknown): input is Partial<CoreData> 
   );
 }
 
+/**
+ * First install (v5): a completely EMPTY workspace — no habits, reminders, quit clocks, boosters,
+ * training slots or alarms the user never asked for. Templates live in the Reminders / Habits pages
+ * as one-tap additions. Demo data is only ever loaded when the user explicitly asks for it.
+ */
 function loadInitialData(): CoreData {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return normalizeCoreData(createSeedData()) || createSeedData();
+    if (!raw) return normalizeCoreData(createEmptyData()) || createEmptyData();
     const normalized = normalizeCoreData(JSON.parse(raw));
-    return normalized || normalizeCoreData(createSeedData()) || createSeedData();
+    return normalized || normalizeCoreData(createEmptyData()) || createEmptyData();
   } catch {
-    return createSeedData();
+    return createEmptyData();
   }
 }
 
@@ -563,8 +562,10 @@ export function useCoreStore() {
   }, []);
 
   // Goals
+  /** v5: every goal remembers when it was created, so the card can show its age and pace. */
   const addGoal = useCallback((goal: Omit<Goal, 'id'>) => {
-    setData((prev) => ({ ...prev, goals: [{ ...goal, id: createId('goal') }, ...prev.goals] }));
+    const next: Goal = { ...goal, id: createId('goal'), createdAt: clockNow().toISOString() };
+    setData((prev) => ({ ...prev, goals: [next, ...prev.goals] }));
   }, []);
 
   const updateGoalProgress = useCallback((id: string, current: number) => {
@@ -613,14 +614,14 @@ export function useCoreStore() {
   const toggleRoutineStep = useCallback((routineId: string, stepId: string) => {
     setData((prev) => ({
       ...prev,
-      routines: prev.routines.map((r) =>
-        r.id === routineId
-          ? {
-              ...r,
-              steps: r.steps.map((s) => (s.id === stepId ? { ...s, done: !s.done } : s)),
-            }
-          : r
-      ),
+      routines: prev.routines.map((r) => {
+        if (r.id !== routineId) return r;
+        const steps = r.steps.map((s) => (s.id === stepId ? { ...s, done: !s.done } : s));
+        // v5: count a completion the moment the last open step is ticked (not when unticking).
+        const wasComplete = r.steps.length > 0 && r.steps.every((s) => s.done);
+        const isComplete = steps.length > 0 && steps.every((s) => s.done);
+        return { ...r, steps, completions: (r.completions || 0) + (!wasComplete && isComplete ? 1 : 0) };
+      }),
     }));
   }, []);
 
@@ -659,10 +660,8 @@ export function useCoreStore() {
   }, []);
 
   const addRoutine = useCallback((routine: Omit<Routine, 'id' | 'lastResetDate'>) => {
-    setData((prev) => ({
-      ...prev,
-      routines: [...prev.routines, { ...routine, id: createId('rtn'), lastResetDate: toDateKey() }],
-    }));
+    const next: Routine = { ...routine, id: createId('rtn'), lastResetDate: clockTodayKey(), createdAt: clockNow().toISOString(), completions: 0 };
+    setData((prev) => ({ ...prev, routines: [...prev.routines, next] }));
   }, []);
 
   // Focus Sessions
@@ -840,11 +839,156 @@ export function useCoreStore() {
     }));
   }, []);
 
+  // ---- v5: intraday snapshots (candlestick chart + live stats) ----
+  /** Minimum gap between two automatic samples of the same day. */
+  const SCORE_SAMPLE_GAP_MIN = 15;
+  const SCORE_SAMPLE_KEEP_DAYS = 120;
+
+  /**
+   * Writes one snapshot of the day (score, water, focus, workout, habits, reminder adherence).
+   * Called on a timer while the app is open and right after meaningful actions. Pass `force` to
+   * ignore the minimum gap (e.g. just before the day is closed).
+   */
+  const recordScoreSample = useCallback((force = false, dateKey: string = clockTodayKey()) => {
+    const d = dataRef.current;
+    const w = wall();
+    const m = w.getHours() * 60 + w.getMinutes();
+    const existing = d.scoreSamples?.[dateKey] || [];
+    if (!force && existing.length && m - existing[existing.length - 1].m < SCORE_SAMPLE_GAP_MIN) return;
+    const day = d.dailyLogs[dateKey];
+    const habits = d.habits || [];
+    const doneShare = habits.length ? habits.filter((h) => isHabitCompleteOn(h, d.habitLogs, dateKey)).length / habits.length : 1;
+    const dueToday = d.reminders.filter((r) => r.enabled && r.intervalMinutes <= 0 && isReminderDueOn(r, dateKey) && r.time <= `${String(w.getHours()).padStart(2, '0')}:${String(w.getMinutes()).padStart(2, '0')}`);
+    const outcomes = d.reminderLogs?.[dateKey] || {};
+    const judged = dueToday.filter((r) => outcomes[r.id]);
+    const remShare = judged.length ? judged.filter((r) => outcomes[r.id].status === 'done').length / judged.length : 1;
+    const sample: ScoreSample = {
+      m,
+      s: calculateDisciplineScore(d, dateKey).score,
+      water: day?.waterMl || 0,
+      focus: day?.focusMinutes || 0,
+      workout: day?.workoutMinutes || 0,
+      habits: doneShare,
+      reminders: remShare,
+    };
+    setData((prev) => {
+      const list = [...(prev.scoreSamples?.[dateKey] || []), sample];
+      const pruned: typeof prev.scoreSamples = {};
+      const cutoff = addDays(dateKey, -SCORE_SAMPLE_KEEP_DAYS);
+      for (const [key, samples] of Object.entries(prev.scoreSamples || {})) if (key >= cutoff) pruned[key] = samples;
+      pruned[dateKey] = list.slice(-96);
+      return { ...prev, scoreSamples: pruned };
+    });
+  }, []);
+
+  /** v5: the user solved an alarm (the lock modal was completed). `id` is empty for the primary wake alarm. */
+  const recordAlarmSolved = useCallback((id?: string) => {
+    if (!id) return;
+    setData((prev) => ({
+      ...prev,
+      customAlarms: (prev.customAlarms || []).map((a) => (a.id === id ? { ...a, solvedCount: (a.solvedCount || 0) + 1 } : a)),
+    }));
+  }, []);
+
+  /** v5: a custom alarm rang but was not solved within the catch-up window. */
+  const recordAlarmMissed = useCallback((id: string) => {
+    setData((prev) => ({
+      ...prev,
+      customAlarms: (prev.customAlarms || []).map((a) => (a.id === id ? { ...a, missedCount: (a.missedCount || 0) + 1 } : a)),
+    }));
+  }, []);
+
+  /** v5: add a training slot with its creation date. */
+  const addTrainingSlot = useCallback((slot: Omit<TrainingSlot, 'id' | 'createdAt'>) => {
+    const next: TrainingSlot = { ...slot, id: createId('ts'), createdAt: clockNow().toISOString() };
+    setData((prev) => ({ ...prev, settings: { ...prev.settings, trainingSchedule: [...(prev.settings.trainingSchedule || []), next] } }));
+  }, []);
+
+  /**
+   * v5 upgrade helper: removes the prebuilt items earlier versions auto-loaded (identified by the
+   * fixed ids the seed data uses — user-created items have random ids and are never touched).
+   * Returns how many items were removed, per collection.
+   */
+  const removePrebuiltItems = useCallback(() => {
+    const seed = createSeedData();
+    const ids = new Set<string>();
+    const collect = (value: unknown) => {
+      if (Array.isArray(value)) value.forEach(collect);
+      else if (value && typeof value === 'object') {
+        const v = value as { id?: unknown };
+        if (typeof v.id === 'string') ids.add(v.id);
+        Object.values(v).forEach(collect);
+      }
+    };
+    collect(seed.habits); collect(seed.reminders); collect(seed.quitHabits); collect(seed.healthBoosters); collect(seed.customAlarms); collect(seed.tasks); collect(seed.routines); collect(seed.goals);
+    const count = { habits: 0, reminders: 0, quitHabits: 0, healthBoosters: 0, customAlarms: 0, tasks: 0, routines: 0, goals: 0, trainingSlots: 0 };
+    setData((prev) => {
+      const keep = <T extends { id: string }>(list: T[] | undefined, key: keyof typeof count): T[] => {
+        const before = (list || []).length;
+        const after = (list || []).filter((x) => !ids.has(x.id));
+        count[key] = before - after.length;
+        return after;
+      };
+      const slots = prev.settings.trainingSchedule || [];
+      const keptSlots = slots.filter((x) => !ids.has(x.id));
+      count.trainingSlots = slots.length - keptSlots.length;
+      return {
+        ...prev,
+        habits: keep(prev.habits, 'habits'),
+        reminders: keep(prev.reminders, 'reminders'),
+        quitHabits: keep(prev.quitHabits, 'quitHabits'),
+        healthBoosters: keep(prev.healthBoosters, 'healthBoosters'),
+        customAlarms: keep(prev.customAlarms, 'customAlarms'),
+        tasks: keep(prev.tasks, 'tasks'),
+        routines: keep(prev.routines, 'routines'),
+        goals: keep(prev.goals, 'goals'),
+        settings: { ...prev.settings, trainingSchedule: keptSlots },
+      };
+    });
+    return count;
+  }, []);
+
+  /** v5: add a habit from a template in one tap. */
+  /** v5: edit a habit (title, target, frequency…). */
+  const updateHabit = useCallback((id: string, patch: Partial<Habit>) => {
+    setData((prev) => ({ ...prev, habits: prev.habits.map((h) => (h.id === id ? { ...h, ...patch, id } : h)) }));
+  }, []);
+
+  const addHabitFromPreset = useCallback((habit: Omit<Habit, 'id' | 'createdAt'>) => {
+    const next: Habit = { ...habit, id: createId('hab'), createdAt: clockNow().toISOString() };
+    setData((prev) => ({ ...prev, habits: [...prev.habits, next] }));
+    return next.id;
+  }, []);
+
   // Reminders
-  /** `id` is optional so planners can link back to the reminder they created. */
+  /**
+   * `id` is optional so planners can link back to the reminder they created.
+   * v5: every reminder is stamped with its creation time and a normalised frequency
+   * (daily / weekly / monthly / once) so the scheduler, the missed tracker and the stats agree.
+   */
   const addReminder = useCallback((rem: Omit<Reminder, 'id'> & { id?: string }) => {
-    const next: Reminder = { ...rem, id: rem.id || createId('rem') };
+    const frequency = reminderFrequency(rem);
+    const next: Reminder = {
+      ...rem,
+      id: rem.id || createId('rem'),
+      frequency,
+      createdAt: rem.createdAt || clockNow().toISOString(),
+      ...(frequency === 'monthly' ? { dayOfMonth: rem.dayOfMonth || clockNow().getDate() } : {}),
+    };
     setData((prev) => ({ ...prev, reminders: [next, ...prev.reminders] }));
+  }, []);
+
+  /** v5: edit an existing reminder (title, time, frequency, days…). */
+  const updateReminder = useCallback((id: string, patch: Partial<Reminder>) => {
+    setData((prev) => ({
+      ...prev,
+      reminders: prev.reminders.map((r) => {
+        if (r.id !== id) return r;
+        const merged: Reminder = { ...r, ...patch, id };
+        const frequency = reminderFrequency(merged);
+        return { ...merged, frequency, ...(frequency === 'monthly' && !merged.dayOfMonth ? { dayOfMonth: clockNow().getDate() } : {}) };
+      }),
+    }));
   }, []);
 
   const toggleReminder = useCallback((id: string) => {
@@ -859,6 +1003,38 @@ export function useCoreStore() {
       ...prev,
       reminders: prev.reminders.filter((r) => r.id !== id),
     }));
+  }, []);
+
+  /** v5: record what happened with one reminder occurrence on one day (defaults to today). */
+  const logReminderOutcome = useCallback((id: string, status: ReminderOutcome['status'], via: ReminderOutcome['via'] = 'manual', dateKey: string = clockTodayKey()) => {
+    const at = clockNow().toISOString();
+    setData((prev) => ({
+      ...prev,
+      reminderLogs: { ...(prev.reminderLogs || {}), [dateKey]: { ...(prev.reminderLogs?.[dateKey] || {}), [id]: { status, at, via } } },
+    }));
+  }, []);
+
+  /**
+   * v5 missed tracker — called once a minute by the scheduler tick. Any reminder that was due
+   * today, whose time is at least `graceMin` behind and that has no outcome yet becomes "missed".
+   * Returns the ids that were just marked so the caller can announce them.
+   */
+  const markMissedReminders = useCallback((dateKey: string = clockTodayKey(), wallMinutes?: number): string[] => {
+    const latest = dataRef.current;
+    if (latest.settings.missedTracking === false) return [];
+    const grace = latest.settings.missedGraceMinutes || DEFAULT_MISSED_GRACE_MIN;
+    const w = wall();
+    const mins = typeof wallMinutes === 'number' ? wallMinutes : w.getHours() * 60 + w.getMinutes();
+    const due = missedReminders(latest, dateKey, mins, grace);
+    if (!due.length) return [];
+    const at = clockNow().toISOString();
+    const ids = due.map((r) => r.id);
+    setData((prev) => {
+      const day = { ...(prev.reminderLogs?.[dateKey] || {}) };
+      for (const id of ids) if (!day[id]) day[id] = { status: 'missed', at, via: 'auto' };
+      return { ...prev, reminderLogs: { ...(prev.reminderLogs || {}), [dateKey]: day } };
+    });
+    return ids;
   }, []);
 
   const markReminderTriggered = useCallback((id: string) => {
@@ -881,16 +1057,16 @@ export function useCoreStore() {
     }));
   }, []);
 
+  /**
+   * v5 "Add a full starter day": the core daily templates (morning → sleep) that are not already in
+   * the list, in one tap. Unlike v1–v4 this is never automatic — the user asks for it.
+   */
   const restoreDefaultReminders = useCallback(() => {
-    const presets = createSeedData().reminders;
-    setData((prev) => {
-      const existingTitles = new Set(prev.reminders.map((r) => r.title.toLowerCase()));
-      const additions = presets.filter((p) => !existingTitles.has(p.title.toLowerCase()));
-      return {
-        ...prev,
-        reminders: [...prev.reminders, ...additions],
-      };
-    });
+    const starter = STARTER_DAY_PRESETS.filter((p) => !dataRef.current.reminders.some((r) => reminderMatchesPreset(r, p))).map((p) => presetToReminder(p));
+    if (!starter.length) return 0;
+    const at = clockNow().toISOString();
+    setData((prev) => ({ ...prev, reminders: [...starter.map((r) => ({ ...r, id: createId('rem'), createdAt: at })), ...prev.reminders] }));
+    return starter.length;
   }, []);
 
   const addWorkoutMinutes = useCallback((dateKey: string, minutes: number, workoutType?: string) => {
@@ -1286,7 +1462,7 @@ export function useCoreStore() {
   }, []);
 
   const addHealthBooster = useCallback((entry: Omit<HealthBooster, 'id'>) => {
-    const next: HealthBooster = { ...entry, id: createId('bst') };
+    const next: HealthBooster = { ...entry, id: createId('bst'), createdAt: clockNow().toISOString() };
     setData((prev) => ({
       ...prev,
       healthBoosters: [...(prev.healthBoosters || []), next],
@@ -1506,6 +1682,10 @@ export function useCoreStore() {
         ...alarm,
         id: createId('alm'),
         boostGain: Math.max(1, Math.min(2.8, alarm.boostGain ?? 2.4)),
+        // v5: birth date + the "how often did this actually get me up" counters.
+        createdAt: clockNow().toISOString(),
+        solvedCount: 0,
+        missedCount: 0,
       };
       setData((prev) => ({
         ...prev,
@@ -2042,6 +2222,17 @@ export function useCoreStore() {
     removeShoppingItem,
     clearShopping,
     replaceData,
+    // v5
+    updateReminder,
+    logReminderOutcome,
+    markMissedReminders,
+    recordScoreSample,
+    recordAlarmSolved,
+    recordAlarmMissed,
+    addTrainingSlot,
+    addHabitFromPreset,
+    updateHabit,
+    removePrebuiltItems,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [data]

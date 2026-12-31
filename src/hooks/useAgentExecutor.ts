@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CoreData } from '../types/core';
 import type { StoreApi } from '../services/agentExecutor';
 import type { AgentAction } from '../services/agentTools';
+import { onZoneChange, wall } from '../utils/clock';
 
 type Executor = typeof import('../services/agentExecutor').executeAgentActions;
 
@@ -45,13 +46,23 @@ export function useAgentExecutor(data: CoreData, store: StoreApi, enabled = true
   );
 }
 
-/** A clock that ticks on its own — only the consuming component re-renders (not the whole app). */
+/**
+ * A clock that ticks on its own — only the consuming component re-renders (not the whole app).
+ * v5: returns the LOCATION wall clock (see utils/clock.ts) so every visible clock follows the
+ * user's position, not the phone's time-zone setting.
+ */
 export function useNow(intervalMs: number, active = true): Date {
-  const [now, setNow] = useState(() => new Date());
+  const [now, setNow] = useState(() => wall());
   useEffect(() => {
     if (!active) return;
-    const id = window.setInterval(() => setNow(new Date()), intervalMs);
-    return () => window.clearInterval(id);
+    const update = () => setNow(wall());
+    update();
+    const id = window.setInterval(update, intervalMs);
+    const off = onZoneChange(update);
+    return () => {
+      window.clearInterval(id);
+      off();
+    };
   }, [intervalMs, active]);
   return now;
 }

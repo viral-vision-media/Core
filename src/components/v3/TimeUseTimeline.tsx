@@ -8,6 +8,7 @@ import type { CoreData } from '../../types/core';
 import { toDateKey } from '../../utils/date';
 import { buildDayTimeline, focusHoursToText, focusHourStats, TIMELINE_KIND_LABEL, type TimelineKind } from '../../utils/timeline';
 import { KIND_COLORS, V3Card } from './v3ui';
+import { wall } from '../../utils/clock';
 
 export interface TimeUseTimelineProps {
   data: CoreData;
@@ -25,7 +26,7 @@ export const TimeUseTimeline: React.FC<TimeUseTimelineProps> = ({ data }) => {
   const totals: Partial<Record<TimelineKind, number>> = {};
   for (const b of buckets) for (const k of ORDER) totals[k] = (totals[k] || 0) + (b.minutes[k] || 0);
   const logged = ORDER.reduce((s, k) => s + (totals[k] || 0), 0);
-  const nowHour = new Date().getHours();
+  const nowHour = wall().getHours();
 
   return (
     <V3Card title="24-hour time use" icon={<Activity className="w-4 h-4 text-sky-500" />} action={<span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">{Math.round(logged / 6) / 10}h recorded</span>}>

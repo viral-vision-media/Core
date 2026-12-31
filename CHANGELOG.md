@@ -1,5 +1,49 @@
 # Changelog
 
+## v5.0.0 — a fresh start, a clock that knows where you are, and nothing missed quietly
+
+### Fresh start (the big one)
+- **A first install is completely empty.** No demo habits, reminders, quit clocks, health boosters, training slots or alarms you never asked for. The first-day wizard and the new template libraries are how you add things — one tap each, never automatic.
+- **Deleting finally sticks.** Earlier versions silently re-added the prebuilt reminders, quit clocks, boosters and wake alarm every time the app started if those lists were empty. They no longer do.
+- **Upgrading from v1–v4?** Your data is untouched. If the old demo items are still there, Settings → Clock & location shows a one-tap **Remove prebuilt** that removes only the fixed demo items (anything you created yourself stays).
+- Navigation is regrouped into **Every day** (Home, AI Voice Coach, Habits, Reminders, To-Do, Charts) plus foldable sections (Plan & grow, Body, Discipline, Tools).
+
+### Clock from your location, not your phone
+- **Time zone from GPS** — coordinates are resolved to an IANA zone on the device with `tz-lookup` (offline, no key, nothing sent). Every date key, every "is it bedtime?", every reminder time and every visible clock now follows your location. Falls back to the device zone when GPS is unavailable, and you can turn it off.
+- **Network time correction** — one small request measures how far off the phone clock is and corrects it, so a phone set to the wrong time no longer fires reminders at the wrong moment. Cached; refreshed at most every 6 hours; optional.
+- The zone and sync status are visible on Home, in the phone drawer and in Settings → **Clock & location** (with "Re-detect").
+- Android: `@capacitor/geolocation` added so the WebView can read the device location.
+
+### Daily · Weekly · Monthly — and what you missed
+- Reminders have a **timeframe**: every day, every week (pick the weekdays), every month (pick the day) or once (pick a date). The in-app scheduler and the Android notifications both honour these rules (the in-app scheduler previously ignored weekday rules entirely).
+- **Missed tracking**: a reminder that is not done a few minutes after its time is logged as missed (grace is configurable: 5–60 min). Outcomes are `done / missed / skipped`, with a "Missed" tab (today / this week / this month) where you can mark things done after the fact. Home shows a catch-up list.
+- **Reminders can be edited** (there was no edit before), show when they were added, and show today's status (Done · Missed · In 20 min · Not today · Paused).
+- **Habits can be daily, weekly or monthly** ("gym 3× a week", "read 10 pages a month"). Progress, streaks and missed periods respect the period. Habit cards show "2/3 this week · 3 days left" and how many periods were missed.
+- Interval reminders ("water every hour") pause inside the sleep window.
+- Custom alarms support weekday rules and count solved / missed mornings.
+- Goals, routines, alarms, boosters and training slots now remember **when they created**; routines count how many times you completed every step.
+
+### Core Index — a trading-style candlestick chart
+- Home and Charts show your day as **candles**: open (where the day started), high / low (best and worst points), close (where it ended), with volume bars (how much you logged) and a 7-period moving average. Ranges 1M · 3M · 6M · 1Y · ALL, resolution Day · Week · Month, series Score · Focus · Water · Workout · Habits · Alerts. Crosshair with OHLC on hover / touch.
+- Candles come from snapshots Core takes every 15 minutes while open (and when you leave); older days show their start-to-end move.
+
+### Templates instead of prebuilt data
+- **83 reminder templates** in 10 groups (Morning, Health, Focus & Work, Meals, Evening, Sleep, Weekly, Monthly, Money, Mind) with search, or "Add a full starter day" (12 daily anchors).
+- **52 habit templates** (31 daily, 12 weekly, 9 monthly).
+
+### AI coach
+- New tools: reminders by frequency ("every Monday", "on the 1st of each month", "next Tuesday at 9"), weekly / monthly habits, change a habit's frequency, mark a reminder done by voice, and **review what was missed** today / this week / this month. The coach's live snapshot now includes missed items, adherence and periodic-habit progress, and it is told the clock is location-based.
+- **Voice Talk works in more browsers**: live transcript while you speak, 12 spoken languages (English, বাংলা, हिन्दी, العربية, Español, Français, Deutsch, Português, Türkçe, Bahasa Indonesia, 日本語), and a fallback that records and transcribes through your AI key (Gemini audio or Whisper) where the browser has no speech engine.
+- **TTS**: waits for the device voice list before the first sentence, so the coach voice is right from the first word on Android.
+
+### Phone
+- **Side drawer**: ☰ opens a slide-in menu with every page, the clock status, Install and Search. Swipe it left, tap the backdrop, press Back or Esc to hide; ☰ reopens it. The bottom dock is unchanged.
+- **Desktop sidebar is collapsible** (icons only ↔ full labels) and each group folds; both are remembered.
+
+### Fixes & internals
+- Data schema v5 (`reminderLogs`, `scoreSamples`, `frequency`, `createdAt`, clock settings); all optional and defaulted on load, so older backups keep working.
+- 198 unit tests (was 119): clock & DST, date helpers, recurrence, missed detection, habits by period, scheduler rules, candle aggregation, presets.
+
 ## v4.0.0 — rank, run mode, and a coach that warns before the slip
 
 ### Progress you can see

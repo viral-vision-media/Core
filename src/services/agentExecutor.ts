@@ -3,14 +3,15 @@
  * Plain TypeScript (no React): App.tsx wraps it in a hook and feeds it the latest data.
  * Every argument is validated and clamped; unknown tools are ignored.
  */
-import type { AgentMemoryCategory, CoreData, DailyChecklist, HabitCategory, MealType, NavTab, ReminderCategory, RewardRequirement, ScriptKind, Stake, Strictness, TaskPriority, ActivityVerdict, FoodTiming } from '../types/core';
+import type { AgentMemoryCategory, CoreData, DailyChecklist, HabitCategory, HabitFrequency, MealType, NavTab, ReminderCategory, ReminderFrequency, RewardRequirement, ScriptKind, Stake, Strictness, TaskPriority, ActivityVerdict, FoodTiming } from '../types/core';
 import type { useCoreStore } from '../store/useCoreStore';
 import { AGENT_TOOL_NAMES, type AgentAction } from '../services/agentTools';
 import { focusActions } from '../utils/focusTimer';
 import { playByRequest, stopMusic, type ProceduralKind } from '../utils/music';
 import { emit } from '../utils/appBus';
 import { normalizeHhmmList } from '../utils/medicines';
-import { toDateKey } from '../utils/date';
+import { addDays, toDateKey, weekStartKey } from '../utils/date';
+import { habitMissedPeriods, isReminderDueOn, outcomeStats } from '../utils/recurrence';
 
 export type StoreApi = ReturnType<typeof useCoreStore>;
 
@@ -107,14 +108,16 @@ export function executeAgentActions(actions: AgentAction[], data: CoreData, stor
           const title = String(a.title || '').trim().slice(0, 80);
           if (title) {
             const type = a.type === 'target' ? 'target' : 'boolean';
+            const freq = ['weekly', 'monthly'].includes(String(a.frequency)) ? (String(a.frequency) as 'weekly' | 'monthly') : 'daily';
             store.addHabit({
               title,
               category: (['Health', 'Mind', 'Work', 'Growth'].includes(String(a.category)) ? String(a.category) : 'Health') as HabitCategory,
               type,
-              target: type === 'target' ? Math.max(1, clamp(a.target, 1, 10000, 10)) : 1,
+              target: type === 'target' ? Math.max(1, clamp(a.target, 1, 10000, 10)) : freq === 'daily' ? 1 : Math.max(1, clamp(a.target, 1, 30, 3)),
               unit: type === 'target' ? String(a.unit || 'min').slice(0, 20) : 'done',
+              frequency: freq,
             });
-            labels.push(`Added habit: ${title}`);
+            labels.push(`Added ${freq} habit: ${title}`);
           }
           break;
         }
@@ -216,6 +219,8 @@ export function executeAgentActions(actions: AgentAction[], data: CoreData, stor
               speakAI: true,
               repeatDays: repeat && repeat.length && repeat.length < 7 ? [...new Set(repeat)] : undefined,
               oneOffDate: /^\d{4}-\d{2}-\d{2}$/.test(String(a.oneOffDate || '')) ? String(a.oneOffDate) : undefined,
+              dayOfMonth: Math.round(clamp(a.dayOfMonth, 1, 28, 1)),
+              frequency: (['weekly', 'monthly', 'once'].includes(String(a.frequency)) ? String(a.frequency) : repeat && repeat.length && repeat.length < 7 ? 'weekly' : 'daily') as ReminderFrequency,
               aiNote: String(a.aiNote || '').trim().slice(0, 160) || undefined,
               createdByAi: true,
             });
@@ -244,6 +249,52 @@ export function executeAgentActions(actions: AgentAction[], data: CoreData, stor
           if (match) {
             store.deleteReminder(match.id);
             labels.push(`Removed reminder: ${match.title}`);
+          }
+          break;
+        }
+        // ---- v5 ----
+        case 'set_habit_frequency': {
+          const match = matchTitle(data.habits, a.titleMatch);
+          const freq = ['weekly', 'monthly'].includes(String(a.frequency)) ? (String(a.frequency) as HabitFrequency) : 'daily';
+          if (match) {
+            const target = freq === 'daily' ? (match.type === 'boolean' ? 1 : match.target) : Math.max(1, clamp(a.target, 1, 30, match.type === 'boolean' ? 3 : match.target));
+            store.updateHabit(match.id, { frequency: freq, target });
+            labels.push(`${match.title} is now ${freq}${freq === 'daily' ? '' : ` · ${target} per ${freq === 'weekly' ? 'week' : 'month'}`}`);
+          }
+          break;
+        }
+        case 'log_reminder_done': {
+          const match = matchTitle(data.reminders, a.titleMatch);
+          if (match) {
+            const status = a.status === 'skipped' ? 'skipped' : 'done';
+            store.logReminderOutcome(match.id, status, 'manual');
+            labels.push(`${status === 'done' ? 'Done' : 'Skipped'}: ${match.title}`);
+          }
+          break;
+        }
+        case 'review_missed': {
+          const today = toDateKey();
+          const range = ['week', 'month'].includes(String(a.range)) ? (String(a.range) as 'week' | 'month') : 'today';
+          const from = range === 'today' ? today : range === 'week' ? weekStartKey(today) : `${today.slice(0, 7)}-01`;
+          const stats = outcomeStats(data.reminderLogs, from, today);
+          const missedReminders: string[] = [];
+          for (let k = from; k <= today; k = addDays(k, 1)) {
+            const day = data.reminderLogs?.[k] || {};
+            for (const [id, o] of Object.entries(day)) {
+              if (o.status !== 'missed') continue;
+              const rem = data.reminders.find((r) => r.id === id);
+              if (rem) missedReminders.push(`${rem.title} (${k})`);
+            }
+          }
+          const missedHabits = (data.habits || [])
+            .map((h) => ({ h, n: range === 'today' ? (habitMissedPeriods(h, data.habitLogs, today, 1)[0]?.key === addDays(today, -1) && !data.habitLogs[today]?.[h.id] ? 1 : 0) : habitMissedPeriods(h, data.habitLogs, today, 60).filter((p) => p.endKey >= from).length }))
+            .filter((x) => x.n > 0)
+            .map((x) => `${x.h.title} (${x.n} ${x.h.frequency === 'weekly' ? 'week' : x.h.frequency === 'monthly' ? 'month' : 'day'}${x.n === 1 ? '' : 's'})`);
+          const scope = range === 'today' ? 'today' : range === 'week' ? 'this week' : 'this month';
+          if (!missedReminders.length && !missedHabits.length) {
+            labels.push(`Nothing missed ${scope}: ${stats.done} reminder${stats.done === 1 ? '' : 's'} done, 0 missed.`);
+          } else {
+            labels.push(`Missed ${scope}: ${missedReminders.length ? `${missedReminders.length} reminder${missedReminders.length === 1 ? '' : 's'} (${missedReminders.slice(0, 4).join('; ')}${missedReminders.length > 4 ? ', …' : ''})` : 'no reminders'}; ${missedHabits.length ? `${missedHabits.length} habit${missedHabits.length === 1 ? '' : 's'} (${missedHabits.slice(0, 4).join('; ')})` : 'no habits'}.`);
           }
           break;
         }

@@ -191,10 +191,34 @@ describe('backup normalisation', () => {
     const result = normalizeCoreData({ settings: { name: 'Sam' }, habits: [], dailyLogs: {} });
     assert.ok(result);
     assert.equal(result.settings.name, 'Sam');
-    assert.ok(result.reminders.length > 0);
     assert.equal(Array.isArray(result.focusSessions), true);
     assert.ok(result.settings.modules);
     assert.ok(result.settings.waterGoalMl >= 500);
+  });
+
+  it('v5: keeps lists empty instead of re-injecting prebuilt reminders, quit clocks, boosters and alarms', () => {
+    const result = normalizeCoreData({ settings: { name: 'Sam' }, habits: [], dailyLogs: {}, reminders: [], quitHabits: [], healthBoosters: [], customAlarms: [] });
+    assert.ok(result);
+    assert.deepEqual(result.reminders, []);
+    assert.deepEqual(result.quitHabits, []);
+    assert.deepEqual(result.healthBoosters, []);
+    assert.deepEqual(result.customAlarms, []);
+    assert.deepEqual(result.reminderLogs, {});
+    assert.deepEqual(result.scoreSamples, {});
+    assert.equal(result.settings.clockMode, 'auto');
+    assert.equal(result.settings.missedTracking, true);
+  });
+
+  it('v5: a fresh install starts completely empty', () => {
+    const fresh = createEmptyData('New');
+    assert.deepEqual(fresh.habits, []);
+    assert.deepEqual(fresh.reminders, []);
+    assert.deepEqual(fresh.quitHabits, []);
+    assert.deepEqual(fresh.healthBoosters, []);
+    assert.deepEqual(fresh.customAlarms, []);
+    assert.deepEqual(fresh.settings.trainingSchedule, []);
+    assert.equal(fresh.settings.schemaVersion, 5);
+    assert.equal(fresh.settings.onboarded, false);
   });
 
   it('clamps an out-of-range water goal', () => {

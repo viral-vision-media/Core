@@ -4,23 +4,31 @@
  * App.tsx calls `runSchedulerTick()` once per second while open and once more whenever the
  * app returns to the foreground (`resume: true`), which lets it catch alarms/reminders whose
  * time passed while the phone was asleep or the app was closed.
+ *
+ * v5: reminders respect their recurrence (daily / weekly / monthly / once) when firing in-app,
+ * and anything whose time passed un-done is reported through `markMissed` so the user can see
+ * what they missed today, this week and this month.
  */
 import type { CoreData, CustomAlarm, Reminder } from '../types/core';
-import { toDateKey } from './date';
+import { isWithinSleepWindow, toDateKey } from './date';
+import { isReminderDueOn, missedReminders } from './recurrence';
 
 export interface SchedulerState {
   lastAlarmDate: string;
   firedCustomAlarms: Set<string>;
   lastHourChime: string;
   lastTrainingSlot: string;
+  /** v5: `${dateKey}_${hhmm}` of the last missed-reminder sweep (runs once a minute). */
+  lastMissedSweep: string;
 }
 
 export function createSchedulerState(): SchedulerState {
   return {
     lastAlarmDate: '',
-    firedCustomAlarms: new Set<string>(),
+    firedCustomAlarms: new Set(),
     lastHourChime: '',
     lastTrainingSlot: '',
+    lastMissedSweep: '',
   };
 }
 
@@ -33,6 +41,11 @@ export interface SchedulerCallbacks {
   /** Proactive time-of-day briefing (morning / midday / night). */
   openBriefing: (slot: 'morning' | 'midday' | 'night') => void;
   openNightAuditPrompt: () => void;
+  /**
+   * v5: reminders whose time passed without being done. Receives the ids; called at most once a
+   * minute and only when there is something new.
+   */
+  markMissed?: (reminderIds: string[]) => void;
 }
 
 export interface SchedulerStorage {
@@ -67,6 +80,16 @@ export interface SchedulerOptions {
   alarmCatchUpMinutes?: number;
   /** How long after a scheduled reminder we still fire it on resume. */
   reminderCatchUpMinutes?: number;
+  /**
+   * Real epoch milliseconds used to compare ISO timestamps (`lastTriggeredAt`, `snoozedUntil`).
+   * Pass this when `now` is a location-shifted wall-clock Date (whose `getTime()` is not a real
+   * instant). Defaults to `now.getTime()` so existing callers and tests are unaffected.
+   */
+  realNowMs?: number;
+  /** Minutes a reminder may stay un-done past its time before it counts as missed. Default 15. */
+  missedGraceMinutes?: number;
+  /** Set false to skip the missed sweep (user turned missed tracking off). */
+  missedTracking?: boolean;
 }
 
 function hhmm(d: Date): string {
@@ -75,7 +98,7 @@ function hhmm(d: Date): string {
 
 /** Whole minutes from `time` (HH:MM, today) until `now`. Negative if `time` is still ahead. */
 export function minutesSince(time: string, now: Date): number {
-  const [h, m] = time.split(':').map((n) => Number(n) || 0);
+  const [h, m] = time.split(':').map(Number);
   const then = new Date(now);
   then.setHours(h, m, 0, 0);
   return Math.round((now.getTime() - then.getTime()) / 60000);
@@ -105,6 +128,7 @@ export function runSchedulerTick(
   const storage = options.storage || safeStorage;
   const alarmCatchUp = options.alarmCatchUpMinutes ?? 45;
   const reminderCatchUp = options.reminderCatchUpMinutes ?? 30;
+  const realMs = options.realNowMs ?? now.getTime();
   const time = hhmm(now);
   const todayKey = toDateKey(now);
   const settings = data.settings;
@@ -122,8 +146,10 @@ export function runSchedulerTick(
   // ---- Custom alarms --------------------------------------------------------------------
   for (const alm of data.customAlarms || []) {
     if (!alm.enabled || !alm.time) continue;
-    // The seeded "alm_wake" mirrors the primary wake alarm — never ring the same minute twice.
+    // A custom alarm that mirrors the primary wake alarm must never ring the same minute twice.
     if (settings.alarmEnabled && alm.time === settings.wakeTime) continue;
+    // v5: weekday rules (empty = every day).
+    if (alm.repeatDays && alm.repeatDays.length && !alm.repeatDays.includes(now.getDay())) continue;
     const stamp = `${todayKey}_${alm.id}_${alm.time}`;
     const since = minutesSince(alm.time, now);
     const due = alm.time === time;
@@ -144,11 +170,13 @@ export function runSchedulerTick(
   }
 
   // ---- Reminders ------------------------------------------------------------------------
-  for (const rem of data.reminders) {
-    if (!rem.enabled) continue;
-
+  // v5: a reminder only fires on a day it is due (daily / weekly weekdays / monthly day / once).
+  // v5: interval reminders ("drink water every hour") pause inside the sleep window.
+  const inSleepWindow = isWithinSleepWindow(now, settings.bedTime, settings.wakeTime);
+  const dueReminders = data.reminders.filter((rem) => rem.enabled && isReminderDueOn(rem, todayKey) && !(rem.intervalMinutes > 0 && inSleepWindow));
+  for (const rem of dueReminders) {
     if (rem.snoozedUntil) {
-      if (now.getTime() >= new Date(rem.snoozedUntil).getTime()) {
+      if (realMs >= new Date(rem.snoozedUntil).getTime()) {
         cb.markTriggered(rem.id);
         cb.fireReminder(rem);
         break;
@@ -165,13 +193,13 @@ export function runSchedulerTick(
           cb.fireReminder(rem);
           break;
         }
-      } else if (now.getTime() - lastMs >= intervalMs) {
+      } else if (realMs - lastMs >= intervalMs) {
         cb.markTriggered(rem.id);
         cb.fireReminder(rem);
         break;
       }
     } else {
-      const due = rem.time === time && now.getTime() - lastMs > 90000;
+      const due = rem.time === time && realMs - lastMs > 90000;
       const since = minutesSince(rem.time, now);
       const missed =
         resume && since >= 0 && since <= reminderCatchUp && !triggeredToday(rem, todayKey);
@@ -224,5 +252,13 @@ export function runSchedulerTick(
       storage.set(promptKey, '1');
       cb.openNightAuditPrompt();
     }
+  }
+
+  // ---- v5: missed-reminder sweep (once a minute) ------------------------------------------
+  const sweepStamp = `${todayKey}_${time}`;
+  if (cb.markMissed && state.lastMissedSweep !== sweepStamp && settings.missedTracking !== false) {
+    state.lastMissedSweep = sweepStamp;
+    const missedIds = missedReminders(data, todayKey, h * 60 + now.getMinutes(), options.missedGraceMinutes ?? settings.missedGraceMinutes ?? 15).map((r) => r.id);
+    if (missedIds.length) cb.markMissed(missedIds);
   }
 }

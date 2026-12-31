@@ -9,6 +9,7 @@ import {
   RadarChart,
 } from '../components/Charts';
 import { CoreData, HabitCategory } from '../types/core';
+const CandleChart = React.lazy(() => import('../components/CandleChart').then((m) => ({ default: m.CandleChart })));
 const InsightCards = React.lazy(() => import('../components/v4/InsightCards').then((m) => ({ default: m.InsightCards })));
 const StreakStrip12w = React.lazy(() => import('../components/v4/InsightCards').then((m) => ({ default: m.StreakStrip12w })));
 const TimeUseTimeline = React.lazy(() => import('../components/v3/TimeUseTimeline').then((m) => ({ default: m.TimeUseTimeline })));
@@ -286,6 +287,19 @@ export const ChartsView: React.FC<ChartsViewProps> = ({ data, showTimeline }) =>
           </div>
         </div>
       </div>
+
+      {/* v5: Core Index — trading-style candlestick chart of your day / week / month */}
+      <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-4 sm:p-5" aria-label="Core Index candlestick chart">
+        <React.Suspense fallback={<div className="sk h-[380px] rounded-2xl" />}>
+          <CandleChart data={data} todayKey={toDateKey()} />
+        </React.Suspense>
+        <p className="mt-3 text-[11px] text-slate-500 dark:text-slate-400">
+          Each candle is one day (or week / month): <span className="text-emerald-600 dark:text-emerald-400 font-semibold">open</span> = where the day started,
+          <span className="text-emerald-600 dark:text-emerald-400 font-semibold"> high</span> / <span className="text-rose-600 dark:text-rose-400 font-semibold">low</span> = the best and worst points,
+          <span className="font-semibold text-slate-700 dark:text-slate-200"> close</span> = where it ended. Bars below are the number of things you logged.
+          Candles come from the snapshots Core takes while the app is open; older days show their start-to-end move.
+        </p>
+      </section>
 
       {/* v3: 24-hour time-use timeline + focus hours insight */}
       {showTimeline && (

@@ -16,6 +16,8 @@ export interface AgentPromptInput {
   tone?: string;
   /** v3: remembered facts about the user (utils/agentMemory.memoryToText). */
   memory?: string;
+  /** v5: IANA zone the clock is using (location-based). */
+  zone?: string;
 }
 
 const PERSONA_FULL = [
@@ -49,6 +51,8 @@ export function buildAgentSystemPrompt(input: AgentPromptInput): string {
     input.place && input.place !== 'Other' ? `User's current place mode: ${input.place}.` : '',
     `Live Core Snapshot:\n${input.snapshot}`,
     'v3 tools to remember: remember_fact (durable personal facts the user shares: goals, struggles, health notes, preferences — keep it to what matters), plan_day (AI plans the day), break_down_goal, build_workout_plan, add_stake (commitment with a consequence), log_stake (kept/broke), add_reward, log_fast, set_fasting, set_strictness, start_nap, add_shopping.',
+    'v5 tools: add_reminder with frequency (daily / weekly with repeatDays / monthly with dayOfMonth / once with oneOffDate) — "remind me every Monday", "on the 1st of each month" and "next Tuesday at 9" are all one call; add_habit with frequency (daily, or weekly / monthly meaning "target times per period", e.g. gym 3x per week); set_habit_frequency; log_reminder_done when the user says they already did something; review_missed (today / week / month) when the user asks what they missed — then coach them on the biggest miss, not the whole list.',
+    `The clock above follows the user's LOCATION time zone (${input.zone || 'device zone'}), not necessarily the phone's setting — trust it when reasoning about "now".`,
     input.tone || '',
     input.memory || '',
   ].filter(Boolean);

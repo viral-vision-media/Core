@@ -1,6 +1,11 @@
 import { DailyMetrics, Habit } from '../types/core';
+import { wall } from './clock';
 
-export function toDateKey(date: Date = new Date()): string {
+/**
+ * Date key (YYYY-MM-DD) of a wall-clock Date. With no argument it uses the user's LOCATION clock
+ * (v5) — so every `toDateKey()` call in the app is right even when the phone's zone is wrong.
+ */
+export function toDateKey(date: Date = wall()): string {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, '0');
   const d = String(date.getDate()).padStart(2, '0');
@@ -16,6 +21,79 @@ export function addDays(key: string, offset: number): string {
   const date = fromDateKey(key);
   date.setDate(date.getDate() + offset);
   return toDateKey(date);
+}
+
+/** v5: Monday of the ISO week containing `key`. */
+export function weekStartKey(key: string): string {
+  const d = fromDateKey(key);
+  const dow = (d.getDay() + 6) % 7; // Monday = 0
+  d.setDate(d.getDate() - dow);
+  return toDateKey(d);
+}
+
+/** v5: "YYYY-MM" of the month containing `key`. */
+export function monthKey(key: string): string {
+  return key.slice(0, 7);
+}
+
+/** v5: first day (date key) of the month containing `key`. */
+export function monthStartKey(key: string): string {
+  return `${key.slice(0, 7)}-01`;
+}
+
+/** v5: days in the month containing `key` (28..31). */
+export function daysInMonth(key: string): number {
+  const [y, m] = key.split('-').map(Number);
+  return new Date(y, m, 0).getDate();
+}
+
+/** v5: last day (date key) of the month containing `key`. */
+export function monthEndKey(key: string): string {
+  return `${key.slice(0, 7)}-${String(daysInMonth(key)).padStart(2, '0')}`;
+}
+
+/** v5: all date keys of the ISO week containing `key` (Monday → Sunday). */
+export function weekDays(key: string): string[] {
+  const start = weekStartKey(key);
+  return Array.from({ length: 7 }, (_, i) => addDays(start, i));
+}
+
+/** v5: all date keys of the month containing `key`. */
+export function monthDays(key: string): string[] {
+  const start = monthStartKey(key);
+  return Array.from({ length: daysInMonth(key) }, (_, i) => addDays(start, i));
+}
+
+/** v5: whole days between two date keys (b - a). */
+export function keyDiffDays(a: string, b: string): number {
+  return Math.round((fromDateKey(b).getTime() - fromDateKey(a).getTime()) / 86_400_000);
+}
+
+/**
+ * v5: "3 days", "2 weeks", "1 month" — age of an ISO timestamp or date key, for "Started 12 days
+ * ago" lines. Returns '' when `since` is missing or not a date.
+ */
+export function formatAge(since: string | undefined | null, today = toDateKey()): string {
+  if (!since) return '';
+  const key = since.length === 10 ? since : toDateKey(new Date(since));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return '';
+  const days = keyDiffDays(key, today);
+  if (days < 0) return '';
+  if (days === 0) return 'today';
+  if (days === 1) return '1 day';
+  if (days < 14) return `${days} days`;
+  if (days < 60) return `${Math.round(days / 7)} weeks`;
+  if (days < 365) return `${Math.round(days / 30)} months`;
+  const years = Math.floor(days / 365);
+  return `${years} ${years === 1 ? 'year' : 'years'}`;
+}
+
+/** v5: short "Dec 3" date label for a date key or ISO timestamp. */
+export function formatSince(since: string | undefined | null): string {
+  if (!since) return '';
+  const key = since.length === 10 ? since : toDateKey(new Date(since));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return '';
+  return fromDateKey(key).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
 export function getLastNDays(endKey: string, count: number): string[] {
@@ -127,8 +205,8 @@ export function createId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
-export function getGreeting(): string {
-  const hour = new Date().getHours();
+export function getGreeting(date: Date = wall()): string {
+  const hour = date.getHours();
   if (hour < 12) return 'Good morning';
   if (hour < 17) return 'Good afternoon';
   return 'Good evening';

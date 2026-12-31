@@ -703,6 +703,36 @@ function speakChunk(text: string, opts: LocalSpeakOptions, session: number): Pro
   });
 }
 
+let voicesPrimed = false;
+
+/**
+ * v5: Android / Chrome load the voice list lazily. The first thing the coach says used to fall
+ * back to the system default voice (often the wrong gender / language). Wait briefly for the
+ * list once per session so the chosen coach voice is used from the very first sentence.
+ */
+export async function waitForLocalVoices(maxMs = 900): Promise<void> {
+  if (voicesPrimed || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  primeLocalVoices();
+  if (listVoices().length > 0) {
+    voicesPrimed = true;
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    const synth = window.speechSynthesis;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (typeof synth.removeEventListener === 'function') synth.removeEventListener('voiceschanged', finish);
+      voicesPrimed = listVoices().length > 0;
+      resolve();
+    };
+    const timer = window.setTimeout(finish, maxMs);
+    if (typeof synth.addEventListener === 'function') synth.addEventListener('voiceschanged', finish);
+  });
+}
+
 /** Speaks with the phone voice; long texts are read sentence-chunk by sentence-chunk (no stalls). */
 export async function speakLocalMale(text: string, opts: LocalSpeakOptions = {}): Promise<void> {
   const clean = text.replace(/[*_`#>]/g, '').trim();
@@ -712,6 +742,11 @@ export async function speakLocalMale(text: string, opts: LocalSpeakOptions = {})
   }
   stopActiveSpeech();
   const session = speakSession;
+  await waitForLocalVoices();
+  if (session !== speakSession) {
+    opts.onEnd?.();
+    return;
+  }
   const chunks = opts.chunk === false ? [clean] : chunkSpeech(clean);
   let started = false;
   for (const [i, chunk] of chunks.entries()) {
