@@ -411,6 +411,16 @@ export async function testAiConnection(): Promise<{ ok: boolean; message: string
 export async function testAiProfile(id: string): Promise<{ ok: boolean; message: string; tokens?: TokenCount }> {
   const profile = getAiProfile(id);
   if (!profile) return { ok: false, message: 'Profile not found.' };
+  // v5.4: a voice-only profile (Speechify) proves itself by speaking, not by chatting.
+  if (profile.caps.includes('tts') && !profile.caps.includes('chat')) {
+    try {
+      const res = await callDirect<{ audioBase64?: string; voice?: string; chars?: number; tokens?: TokenCount }>('/api/voice/speak', { text: 'Locked in and ready.', voice: 'rob' }, { profileId: id });
+      if (!res.audioBase64) return { ok: false, message: `${profile.label} returned no audio.` };
+      return { ok: true, message: `${profile.label}${res.voice ? ` (${res.voice})` : ''} spoke ${res.chars || 17} characters.`, tokens: res.tokens };
+    } catch (err) {
+      return { ok: false, message: err instanceof AiError ? err.message : 'Voice test failed.' };
+    }
+  }
   try {
     const res = await callDirect<{ text?: string; tokens?: TokenCount }>('/api/voice/stoic', { occasion: 'connection test', name: 'Champ', summary: 'testing' }, { profileId: id });
     return { ok: true, message: res.text?.trim() || 'Connected.', tokens: res.tokens };

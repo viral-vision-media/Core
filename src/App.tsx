@@ -1974,7 +1974,7 @@ export default function App() {
             {activeTab === 'music' && <MusicPage data={data} onAddTrack={store.addMusicTrack} onDeleteTrack={store.deleteMusicTrack} onUpdateTrack={store.updateMusicTrack} />}
             {activeTab === 'scripts' && <ScriptsPage data={data} settings={data.settings} onAdd={store.addScript} onDelete={store.deleteScript} onUpdate={store.updateScript} onRecordPlayed={store.recordScriptPlayed} />}
             {activeTab === 'ai' && (
-              <AgentView data={data} weather={weather} onExecuteActions={executeAgentActions} onChangeVoice={(voiceName) => store.updateSettings({ voiceName })} onUpdateSettings={store.updateSettings} onToggleAutoSpeak={() => store.updateSettings({ autoSpeak: !data.settings.autoSpeak })} onToggleTalkative={() => store.updateSettings({ talkativeCoach: !(data.settings.talkativeCoach ?? true) })} onOpenCheckIn={(prompt) => setCheckInOpen({ prompt })} onRemember={store.rememberFact} onForget={store.forgetFact} onToast={showToast} />
+              <AgentView data={data} weather={weather} onExecuteActions={executeAgentActions} onChangeVoice={(voiceName) => store.updateSettings({ voiceName, voicePicked: true })} onUpdateSettings={store.updateSettings} onToggleAutoSpeak={() => store.updateSettings({ autoSpeak: !data.settings.autoSpeak })} onToggleTalkative={() => store.updateSettings({ talkativeCoach: !(data.settings.talkativeCoach ?? true) })} onOpenCheckIn={(prompt) => setCheckInOpen({ prompt })} onRemember={store.rememberFact} onForget={store.forgetFact} onToast={showToast} />
             )}
             {activeTab === 'charts' && <ChartsView data={data} showTimeline />}
             {activeTab === 'focus' && <MoreView {...memoMore.focus} />}

@@ -192,6 +192,9 @@ export async function preGenerateLines(
       snapshot: compactSnapshot(data),
     });
     if (!res?.lines) return { generated: 0 };
+    // v5.4: synthesize the new lines into the persistent voice cache in the background — when the
+    // reminder fires, the coach speaks instantly and no characters are billed at that moment.
+    void import('./audio').then(({ prefetchSpeech }) => prefetchSpeech(Object.values(res.lines), settings, { voice: settings.voiceName })).catch(() => undefined);
     let generated = 0;
     const byDate = new Map<string, Record<string, string>>();
     for (const k of slice) {

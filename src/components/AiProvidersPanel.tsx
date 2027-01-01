@@ -14,6 +14,7 @@ import {
 } from '../services/aiProfiles';
 import { resetAiRouteCache, testAiConnection, testAiProfile, getAiUsageSummary } from '../services/ai';
 import { toDateKey } from '../utils/date';
+import { SPEECHIFY_DEFAULT_FORMAT, SPEECHIFY_DEFAULT_MODEL, SPEECHIFY_MODELS } from '../services/voices';
 
 const CAPS: Array<{ id: AiCapability; label: string; hint: string }> = [
   { id: 'chat', label: 'Chat', hint: 'Agent, coaching lines, plans' },
@@ -31,7 +32,7 @@ function maskKey(key: string): string {
 type BoolMap = Record<string, boolean>;
 type TestResult = { ok: boolean; message: string };
 type ResultMap = Record<string, TestResult>;
-type DraftMap = Record<string, Partial<{ apiKey: string; model: string; baseUrl: string; ttsModel: string; ttsVoice: string; sttModel: string; visionModel: string; label: string; maxTokensPerDay: string }>>;
+type DraftMap = Record<string, Partial<{ apiKey: string; model: string; baseUrl: string; ttsModel: string; ttsFormat: string; ttsVoice: string; sttModel: string; visionModel: string; label: string; maxTokensPerDay: string }>>;
 
 interface AiProvidersPanelProps {
   data: CoreData;
@@ -59,9 +60,9 @@ export const AiProvidersPanel: React.FC<AiProvidersPanelProps> = ({ data, onUpda
   const daily = useMemo(() => getDailyUsage(), [usage]);
   const configured = profiles.filter((p) => p.enabled && p.apiKey).length;
 
-  const patch = (id: string, next: Partial<{ apiKey: string; model: string; baseUrl: string; ttsModel: string; ttsVoice: string; sttModel: string; visionModel: string; label: string; maxTokensPerDay: string }>) => setDrafts((d) => ({ ...d, [id]: { ...d[id], ...next } }));
+  const patch = (id: string, next: Partial<{ apiKey: string; model: string; baseUrl: string; ttsModel: string; ttsFormat: string; ttsVoice: string; sttModel: string; visionModel: string; label: string; maxTokensPerDay: string }>) => setDrafts((d) => ({ ...d, [id]: { ...d[id], ...next } }));
 
-  const commit = (id: string, field: 'apiKey' | 'model' | 'baseUrl' | 'ttsModel' | 'ttsVoice' | 'sttModel' | 'visionModel' | 'label' | 'maxTokensPerDay') => {
+  const commit = (id: string, field: 'apiKey' | 'model' | 'baseUrl' | 'ttsModel' | 'ttsFormat' | 'ttsVoice' | 'sttModel' | 'visionModel' | 'label' | 'maxTokensPerDay') => {
     const value = drafts[id]?.[field];
     if (value === undefined) return;
     if (field === 'maxTokensPerDay') updateAiProfile(id, { maxTokensPerDay: value ? Math.max(10_000, Number(value)) : undefined });
@@ -85,8 +86,9 @@ export const AiProvidersPanel: React.FC<AiProvidersPanelProps> = ({ data, onUpda
     // Commit any pending edits first so the test uses what the user sees.
     const pending = drafts[id];
     if (pending) {
-      const { apiKey, model, baseUrl, ttsModel, ttsVoice, sttModel, visionModel, label, maxTokensPerDay } = pending;
+      const { apiKey, model, baseUrl, ttsModel, ttsFormat, ttsVoice, sttModel, visionModel, label, maxTokensPerDay } = pending;
       updateAiProfile(id, {
+        ...(ttsFormat !== undefined ? { ttsFormat: ttsFormat.trim() } : {}),
         ...(apiKey !== undefined ? { apiKey: apiKey.trim() } : {}),
         ...(model !== undefined ? { model: model.trim() } : {}),
         ...(baseUrl !== undefined ? { baseUrl: baseUrl.trim() } : {}),
@@ -169,7 +171,7 @@ export const AiProvidersPanel: React.FC<AiProvidersPanelProps> = ({ data, onUpda
                   <ChevronDown className={`w-4 h-4 transition-transform ${open ? '' : '-rotate-90'}`} />
                 </button>
                 <span className="text-sm font-semibold text-slate-900 dark:text-white">{drafts[p.id]?.label ?? p.label}</span>
-                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-teal-50 dark:bg-teal-500/10 text-teal-700 dark:text-teal-300 font-mono">{p.provider === 'gemini' ? 'Gemini SDK' : 'OpenAI-compatible'}</span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-teal-50 dark:bg-teal-500/10 text-teal-700 dark:text-teal-300 font-mono">{p.provider === 'gemini' ? 'Gemini SDK' : p.provider === 'speechify' ? 'Speechify voice' : 'OpenAI-compatible'}</span>
                 <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${p.tier === 'free' ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-500'}`}>{p.tier}</span>
                 {u?.lastError && (
                   <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 font-mono truncate max-w-[180px]" title={u.lastError}>
@@ -198,7 +200,7 @@ export const AiProvidersPanel: React.FC<AiProvidersPanelProps> = ({ data, onUpda
                           value={keyDraft}
                           onChange={(e) => patch(p.id, { apiKey: e.target.value })}
                           onBlur={() => commit(p.id, 'apiKey')}
-                          placeholder={p.provider === 'gemini' ? 'AIza…' : 'sk-…'}
+                          placeholder={p.provider === 'gemini' ? 'AIza…' : p.provider === 'speechify' ? 'sk_…' : 'sk-…'}
                           autoComplete="off"
                           spellCheck={false}
                           className={inputCls}
@@ -208,20 +210,37 @@ export const AiProvidersPanel: React.FC<AiProvidersPanelProps> = ({ data, onUpda
                         </button>
                       </div>
                     </label>
-                    <label className="block">
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400">Chat model id</span>
-                      <input value={model} onChange={(e) => patch(p.id, { model: e.target.value })} onBlur={() => commit(p.id, 'model')} className={inputCls} />
-                    </label>
+                    {p.provider === 'speechify' ? (
+                      <label className="block">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">Voice model</span>
+                        <select value={drafts[p.id]?.ttsModel ?? p.ttsModel ?? SPEECHIFY_DEFAULT_MODEL} onChange={(e) => patch(p.id, { ttsModel: e.target.value })} onBlur={() => commit(p.id, 'ttsModel')} className={inputCls}>
+                          {SPEECHIFY_MODELS.map((m) => (
+                            <option key={m} value={m}>{m}{m === SPEECHIFY_DEFAULT_MODEL ? ' (recommended)' : ''}</option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : (
+                      <label className="block">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">Chat model id</span>
+                        <input value={model} onChange={(e) => patch(p.id, { model: e.target.value })} onBlur={() => commit(p.id, 'model')} className={inputCls} />
+                      </label>
+                    )}
                     {p.provider === 'openai' && (
                       <label className="block sm:col-span-2">
                         <span className="text-[11px] text-slate-500 dark:text-slate-400">Base URL (OpenAI-compatible, …/v1)</span>
                         <input value={drafts[p.id]?.baseUrl ?? p.baseUrl} onChange={(e) => patch(p.id, { baseUrl: e.target.value })} onBlur={() => commit(p.id, 'baseUrl')} className={inputCls} />
                       </label>
                     )}
-                    {(p.provider === 'openai' || p.caps.includes('tts')) && (
+                    {(p.provider === 'openai' || p.caps.includes('tts')) && p.provider !== 'speechify' && (
                       <label className="block">
                         <span className="text-[11px] text-slate-500 dark:text-slate-400">TTS model</span>
                         <input value={drafts[p.id]?.ttsModel ?? p.ttsModel ?? ''} onChange={(e) => patch(p.id, { ttsModel: e.target.value })} onBlur={() => commit(p.id, 'ttsModel')} placeholder="playai-tts" className={inputCls} />
+                      </label>
+                    )}
+                    {p.provider === 'speechify' && (
+                      <label className="block">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">Audio format</span>
+                        <input value={drafts[p.id]?.ttsFormat ?? p.ttsFormat ?? SPEECHIFY_DEFAULT_FORMAT} onChange={(e) => patch(p.id, { ttsFormat: e.target.value })} onBlur={() => commit(p.id, 'ttsFormat')} placeholder={SPEECHIFY_DEFAULT_FORMAT} className={inputCls} />
                       </label>
                     )}
                     {p.provider === 'openai' && (
@@ -241,7 +260,7 @@ export const AiProvidersPanel: React.FC<AiProvidersPanelProps> = ({ data, onUpda
                       </>
                     )}
                     <label className="block">
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400">Daily token cap for this profile (optional)</span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">{p.provider === 'speechify' ? 'Daily character cap for this key (optional)' : 'Daily token cap for this profile (optional)'}</span>
                       <input type="number" min={10000} value={drafts[p.id]?.maxTokensPerDay ?? p.maxTokensPerDay ?? ''} onChange={(e) => patch(p.id, { maxTokensPerDay: e.target.value })} onBlur={() => commit(p.id, 'maxTokensPerDay')} placeholder="e.g. 200000" className={inputCls} />
                     </label>
                   </div>
@@ -268,7 +287,7 @@ export const AiProvidersPanel: React.FC<AiProvidersPanelProps> = ({ data, onUpda
                   <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                     <span>{u?.requests || 0} requests</span>
                     <span>·</span>
-                    <span className="tabular-nums">{(u?.todayTokens || 0).toLocaleString()} tokens today</span>
+                    <span className="tabular-nums">{(u?.todayTokens || 0).toLocaleString()} {p.provider === 'speechify' ? 'characters' : 'tokens'} today</span>
                     <span>·</span>
                     <span>{u?.errors || 0} errors</span>
                     {u?.lastError && <span className="text-rose-600 dark:text-rose-400 truncate max-w-[260px]" title={u.lastError}>{cooling ? 'Cooling: ' : ''}{u.lastError}</span>}
@@ -279,7 +298,7 @@ export const AiProvidersPanel: React.FC<AiProvidersPanelProps> = ({ data, onUpda
                   {results[p.id] && (
                     <p className={`text-xs leading-snug ${results[p.id].ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>{results[p.id].ok ? `Connected: “${results[p.id].message}”` : results[p.id].message}</p>
                   )}
-                  <p className="text-[10px] text-slate-400">{p.notes} · Get a key: <span className="underline">{p.provider === 'gemini' ? 'aistudio.google.com/apikey' : p.baseUrl.includes('z.ai') ? 'z.ai → API keys' : p.baseUrl.includes('bigmodel') ? 'open.bigmodel.cn → API keys' : p.baseUrl.includes('groq') ? 'console.groq.com/keys' : p.baseUrl.includes('openrouter') ? 'openrouter.ai/keys' : 'your provider'}</span></p>
+                  <p className="text-[10px] text-slate-400">{p.notes} · Get a key: <span className="underline">{p.provider === 'gemini' ? 'aistudio.google.com/apikey' : p.provider === 'speechify' ? 'platform.speechify.ai' : p.baseUrl.includes('z.ai') ? 'z.ai → API keys' : p.baseUrl.includes('bigmodel') ? 'open.bigmodel.cn → API keys' : p.baseUrl.includes('groq') ? 'console.groq.com/keys' : p.baseUrl.includes('openrouter') ? 'openrouter.ai/keys' : 'your provider'}</span></p>
                 </>
               )}
             </li>
@@ -300,7 +319,7 @@ export const AiProvidersPanel: React.FC<AiProvidersPanelProps> = ({ data, onUpda
             );
           })}
         </div>
-        <p className="text-[10px] text-slate-400 mt-1.5">Free tiers: Gemini (chat + vision + neural TTS), Z.AI GLM &amp; BigModel (free chat + free VLM), Groq (chat + TTS + STT), OpenRouter (":free" models). Base URL, model and voice stay editable.</p>
+        <p className="text-[10px] text-slate-400 mt-1.5">Free tiers: Speechify (deep neural voice, renews monthly), Gemini (chat + vision + backup voice), Z.AI GLM &amp; BigModel (free chat + free VLM), Groq (chat + TTS + STT), OpenRouter (":free" models). The coach voice is picked in Settings → Sound &amp; voice; Base URL, model and voice stay editable.</p>
       </div>
 
       {/* Router settings */}

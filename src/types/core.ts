@@ -51,8 +51,12 @@ export type ReminderCategory =
   | 'Activity'
   | 'General';
 
-// Male-only grounded coach voices
-export type VoiceName = 'Charon' | 'Fenrir' | 'Puck';
+// Male-only grounded coach voices.
+// v5.4: the catalog lives in services/voices.ts. `SpeechifyVoiceName` ids are measured deep male voices
+// (median pitch 70–95 Hz) on the Speechify neural TTS; the Gemini names stay as the backup voice set.
+export type GeminiVoiceName = 'Charon' | 'Fenrir' | 'Puck';
+export type SpeechifyVoiceName = 'rob' | 'benjamin' | 'oliver' | 'ken' | 'phil' | 'jesse' | 'mark' | 'arun' | 'george';
+export type VoiceName = SpeechifyVoiceName | GeminiVoiceName;
 export type TTSEngine = 'local' | 'hybrid' | 'gemini';
 
 // ---- v5 recurrence ----
@@ -576,8 +580,11 @@ export interface ModuleToggles {
 /** v2 AI gateway: what a profile is allowed to serve. Routing picks the best profile per capability. */
 export type AiCapability = 'chat' | 'vision' | 'tts' | 'stt';
 
-/** `gemini` uses the native Google SDK; `openai` speaks the OpenAI-compatible REST protocol (GLM, Groq, OpenRouter, …). */
-export type AiProviderKind = 'gemini' | 'openai';
+/**
+ * `gemini` uses the native Google SDK; `openai` speaks the OpenAI-compatible REST protocol (GLM, Groq,
+ * OpenRouter, …); `speechify` is the neural voice service (TTS only, see services/voices.ts).
+ */
+export type AiProviderKind = 'gemini' | 'openai' | 'speechify';
 
 export interface AiProfile {
   id: string;
@@ -588,8 +595,10 @@ export interface AiProfile {
   apiKey: string;
   /** Chat + vision model id. */
   model: string;
-  /** Text-to-speech model for OpenAI-compatible providers (e.g. playai-tts, tts-1). */
+  /** Text-to-speech model for OpenAI-compatible providers (e.g. playai-tts, tts-1). Speechify: simba-3.5. */
   ttsModel?: string;
+  /** Speechify output format (e.g. mp3_24000_64). Ignored elsewhere. */
+  ttsFormat?: string;
   /** Voice name for the TTS model. */
   ttsVoice?: string;
   /** Speech-to-text model (e.g. whisper-large-v3-turbo). */
@@ -913,6 +922,16 @@ export interface UserSettings {
   ttsEngineChosen?: boolean;
   /** v5: also use the device's built-in voice when the AI voice is unavailable (offline / over quota). Off by default. */
   localVoiceFallback?: boolean;
+  /** v5.4: coach speaking pace 0.8–1.2 (default 1). Applied at playback so every voice engine honours it. */
+  coachPace?: number;
+  /** v5.4: highlight each word of the reply while the coach speaks it (default true). */
+  coachCaptions?: boolean;
+  /** v5.4: true once the user picked the coach voice themselves (the default may otherwise be migrated). */
+  voicePicked?: boolean;
+  /** v5.4: set once the untouched v5.3 default voice (Charon) was moved to the measured best male voice. */
+  voice54Migrated?: boolean;
+  /** v5.4 (experimental): while a Voice Talk reply is playing, start speaking to interrupt the coach (default off). */
+  voiceInterrupt?: boolean;
   /** v5.3: when Core was first installed (ISO) — powers the "20 days 2 h 25 m" timer. */
   installedAt?: string;
   /** v5: interface sound effects (default true). */

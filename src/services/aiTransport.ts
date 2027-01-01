@@ -16,6 +16,7 @@ import { buildAgentSystemPrompt } from './agentPrompt';
 import { toneInstruction } from '../utils/strictness';
 import { parseActions, stripActions } from './agentTools';
 import { AI_MODELS, isAllowedVoice } from './aiModels';
+import { geminiVoiceFor, speechifyVoiceFor, SPEECHIFY_API_BASE, SPEECHIFY_DEFAULT_FORMAT, SPEECHIFY_DEFAULT_MODEL, SPEECHIFY_MAX_INFLIGHT_PER_KEY } from './voices';
 import type { TokenCount } from './aiProfiles';
 
 import { AiError, fetchWithTimeout, isOffline, type Json } from './aiCore';
@@ -403,6 +404,147 @@ async function geminiStt(profile: AiProfile, audioBase64: string, mimeType: stri
   }
 }
 
+// ---------------------------------------------------------------------------
+// Speechify voice transport (v5.4) — the primary coach voice
+//   POST /v1/audio/speech → { audio_data (base64 mp3), speech_marks (word timings), billable_characters_count }
+//   Free plan: 3 concurrent requests per account, burst 10 then 1 request / s. The router already
+//   rotates to the second built-in key (then Gemini) on quota errors; here we only keep each key
+//   inside its concurrency budget and wait out a per-second 429 once before giving the key up.
+// ---------------------------------------------------------------------------
+
+/** Word timing of a synthesized clip (milliseconds from the start of the audio). */
+export interface WordMark {
+  value: string;
+  start: number;
+  end: number;
+}
+
+export interface VoiceClip {
+  audioBase64: string;
+  mimeType: string;
+  words: WordMark[];
+  /** Characters the provider billed for this clip. */
+  chars: number;
+  voice: string;
+}
+
+const speechifyInflight = new Map<string, number>();
+const speechifyWaiters = new Map<string, Array<() => void>>();
+
+/** Holds a concurrency slot for this key until the returned release is called. */
+async function acquireSpeechifySlot(profile: AiProfile): Promise<() => void> {
+  for (;;) {
+    const n = speechifyInflight.get(profile.id) || 0;
+    if (n < SPEECHIFY_MAX_INFLIGHT_PER_KEY) {
+      speechifyInflight.set(profile.id, n + 1);
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        speechifyInflight.set(profile.id, Math.max(0, (speechifyInflight.get(profile.id) || 1) - 1));
+        const queue = speechifyWaiters.get(profile.id);
+        if (queue && queue.length) queue.shift()!();
+      };
+    }
+    await new Promise<void>((resolve) => {
+      const queue = speechifyWaiters.get(profile.id) || [];
+      queue.push(resolve);
+      speechifyWaiters.set(profile.id, queue);
+      // Safety net: a leaked slot must never deadlock the voice.
+      window.setTimeout(resolve, 8000);
+    });
+  }
+}
+
+interface SpeechifyErrorBody {
+  error?: { code?: string; message?: string };
+}
+
+function speechifyError(status: number, body: SpeechifyErrorBody | undefined, label: string, headers?: Headers): AiError {
+  const code = String(body?.error?.code || '');
+  const message = String(body?.error?.message || '');
+  const haystack = `${code} ${message}`.toLowerCase();
+  if (status === 401 || status === 403 || /unauthorized|forbidden|invalid.*key|api.?key/.test(haystack)) {
+    return new AiError(`${label}: that voice key was rejected. Check it in Settings → AI Providers.`, 'bad-key', status);
+  }
+  if (status === 429 || code === 'rate_limited' || code === 'concurrency_limit_reached') {
+    const reset = Number(headers?.get('ratelimit-reset')) || 0;
+    const err = new AiError(`${label}: voice rate limit reached — rotating to the next voice key.`, 'rate-limit', 429);
+    (err as AiError & { retryMs?: number }).retryMs = Math.max(600, Math.min(3000, reset * 1000 || 1000));
+    return err;
+  }
+  if (status === 402 || /quota|credit|balance|insufficient|limit_exceeded|exhausted/.test(haystack)) {
+    return new AiError(`${label}: this month's free voice characters are used up — rotating to the next voice key.`, 'quota', 402);
+  }
+  if (status === 400 || code === 'validation_failed') {
+    return new AiError(`${label}: voice request rejected (${message.slice(0, 120) || status}) — using the next voice.`, 'model', 400);
+  }
+  return new AiError(`${label}: voice service error${status ? ` (${status})` : ''}.`, 'server', status || 500);
+}
+
+async function speechifyAttempt(profile: AiProfile, text: string, voiceId: string): Promise<VoiceClip> {
+  const url = `${(profile.baseUrl || SPEECHIFY_API_BASE).replace(/\/+$/, '')}/v1/audio/speech`;
+  let res: Response;
+  try {
+    res = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${profile.apiKey}` },
+        body: JSON.stringify({
+          input: text,
+          voice_id: voiceId,
+          model: profile.ttsModel || SPEECHIFY_DEFAULT_MODEL,
+          output_format: profile.ttsFormat || SPEECHIFY_DEFAULT_FORMAT,
+        }),
+      },
+      DEFAULT_TIMEOUT_MS
+    );
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw new AiError(`${profile.label} took too long to speak.`, 'timeout', 504);
+    if (isOffline()) throw new AiError('You are offline. AI features need a connection.', 'offline');
+    throw new AiError(`Could not reach ${profile.label} (network or CORS blocked endpoint).`, 'cors');
+  }
+  let body: (SpeechifyErrorBody & { audio_data?: string; audio_format?: string; billable_characters_count?: number; speech_marks?: { chunks?: Array<{ value?: unknown; start_time?: unknown; end_time?: unknown }> } }) | undefined;
+  try {
+    body = (await res.json()) as typeof body;
+  } catch {
+    body = undefined;
+  }
+  if (!res.ok) throw speechifyError(res.status, body, profile.label, res.headers);
+  if (!body?.audio_data) throw new AiError(`${profile.label} returned no audio.`, 'parse', 502);
+  const words: WordMark[] = (body.speech_marks?.chunks || [])
+    .filter((c) => c && typeof c.start_time === 'number')
+    .map((c) => ({ value: String(c.value ?? ''), start: Number(c.start_time), end: typeof c.end_time === 'number' ? Number(c.end_time) : Number(c.start_time) }));
+  const format = String(body.audio_format || 'mp3');
+  return {
+    audioBase64: body.audio_data,
+    mimeType: format === 'mp3' ? 'audio/mpeg' : `audio/${format}`,
+    words,
+    chars: Number(body.billable_characters_count) || text.length,
+    voice: voiceId,
+  };
+}
+
+async function speechifyTts(profile: AiProfile, text: string, voiceId: string): Promise<VoiceClip> {
+  const release = await acquireSpeechifySlot(profile);
+  try {
+    try {
+      return await speechifyAttempt(profile, text, voiceId);
+    } catch (err) {
+      const retryMs = (err as { retryMs?: number } | null)?.retryMs;
+      // A per-second burst limit clears within a second — wait it out once before giving the key up.
+      if (err instanceof AiError && err.code === 'rate-limit' && typeof retryMs === 'number') {
+        await new Promise<void>((r) => window.setTimeout(r, retryMs));
+        return speechifyAttempt(profile, text, voiceId);
+      }
+      throw err;
+    }
+  } finally {
+    release();
+  }
+}
+
 /** Wraps raw 16-bit little-endian mono PCM (base64) in a WAV container (base64). */
 function pcmBase64ToWavBase64(pcmB64: string, sampleRate: number): string {
   const bytes = base64ToArrayBuffer(pcmB64);
@@ -606,15 +748,22 @@ export async function handleDirect(path: string, body: Json, profile: AiProfile,
       return { reply, actions, provider: profile.label, tokens: out.tokens };
     }
     case '/api/voice/speak': {
-      const text = String(body.text || '').trim().slice(0, 800);
+      // v5.4: the voice layer sends one sentence at a time (≤ ~190 chars), so the limit only guards abuse.
+      const text = String(body.text || '').trim().slice(0, profile.provider === 'speechify' ? 2000 : 800);
       if (!text) throw new AiError('Text is required for speech.', 'server', 400);
+      if (profile.provider === 'speechify') {
+        const clip = await speechifyTts(profile, text, speechifyVoiceFor(String(body.voice)));
+        return { audioBase64: clip.audioBase64, mimeType: clip.mimeType, words: clip.words, chars: clip.chars, voice: clip.voice, provider: profile.label, tokens: { input: clip.chars, output: 0 } };
+      }
       if (profile.provider === 'gemini') {
-        const res = await geminiTts(profile, text, String(body.voice), String(body.style || DEFAULT_COACH_STYLE));
-        return { audioBase64: res.audioBase64, mimeType: res.mimeType, provider: profile.label };
+        // A Speechify voice id on the Gemini fallback maps to the matching deep Gemini voice.
+        const voice = geminiVoiceFor(String(body.voice));
+        const res = await geminiTts(profile, text, voice, String(body.style || DEFAULT_COACH_STYLE));
+        return { audioBase64: res.audioBase64, mimeType: res.mimeType, words: [], chars: text.length, voice, provider: profile.label };
       }
       // OpenAI-compatible voices do not take a style; strip punctuation that causes long pauses.
       const res = await openAiTts(profile, text.replace(/\*/g, ''));
-      return { audioBase64: res.audioBase64, mimeType: res.mimeType, provider: profile.label };
+      return { audioBase64: res.audioBase64, mimeType: res.mimeType, words: [], chars: text.length, voice: profile.ttsVoice || '', provider: profile.label };
     }
     case '/api/voice/transcribe': {
       const audioBase64 = String(body.audioBase64 || '').trim();

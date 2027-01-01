@@ -875,10 +875,10 @@ export const MoreView: React.FC<MoreViewProps> = ({
               <div>
                 <h2 className="text-base font-semibold text-slate-900 dark:text-white inline-flex items-center gap-2">
                   <Volume2 className="w-4 h-4 text-teal-500" />
-                  Phone Voice &amp; Local Male TTS
+                  Voice &amp; Local TTS
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
-                  Local Phone mode uses your phone&apos;s built-in hardware Google/Apple Speech engine (0 MB extra download, near-zero RAM, works smoothly on budget phones &amp; offline).
+                  Device voice mode uses your phone&apos;s built-in speech engine (0 MB extra download, near-zero RAM, works offline). The AI voice is the deep male coach voice, cached on the device.
                 </p>
               </div>
               <button
@@ -900,12 +900,12 @@ export const MoreView: React.FC<MoreViewProps> = ({
             <div className="grid grid-cols-3 gap-2">
               {(
                 [
-                  { id: 'local' as TTSEngine, label: 'Local Male', sub: '0MB · Budget Phone' },
-                  { id: 'hybrid' as TTSEngine, label: 'Hybrid', sub: 'Local Cues + AI' },
-                  { id: 'gemini' as TTSEngine, label: 'Gemini AI', sub: 'Cloud Male HD' },
+                  { id: 'local' as TTSEngine, label: 'Device Voice', sub: '0MB · Offline' },
+                  { id: 'hybrid' as TTSEngine, label: 'Hybrid', sub: 'Device Cues + AI Voice' },
+                  { id: 'gemini' as TTSEngine, label: 'AI Voice', sub: 'Deep male · ~0.6 s' },
                 ] as const
               ).map((modeOpt) => {
-                const active = (data.settings.ttsEngine || 'local') === modeOpt.id;
+                const active = (data.settings.ttsEngine || 'gemini') === modeOpt.id;
                 return (
                   <button
                     key={modeOpt.id}

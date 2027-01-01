@@ -1,4 +1,8 @@
 import { aiRequest } from '../services/ai';
+import { DEFAULT_VOICE_ID, isCoachVoice, isSpeechifyVoice, voiceById } from '../services/voices';
+import type { TimedWord } from './voiceText';
+import { countWords, evenWordTimings, pauseAfterUnit, splitSpeechUnits, wordIndexAt } from './voiceText';
+import { cacheGet, cachePut, clipCacheKey } from './ttsCache';
 import { duckMusic } from './music';
 import { ScriptSection, TTSEngine, UserSettings, VoiceName } from '../types/core';
 
@@ -453,11 +457,14 @@ export function startAmbientSound(type: AmbientSoundId, volume = 0.55) {
 }
 
 // =========================================================================
-// v2 Voice engine — on-device TTS + cloud TTS through the AI router
+// Voice engine — on-device TTS + cloud TTS through the AI router
 //   • local:   phone voices (male voices ranked first), chunked sentences so Android
 //              never stalls on long text, rate / pitch / volume settings, music ducking
-//   • cloud:   `/api/voice/speak` → routed to the best TTS profile (Gemini neural voice,
-//              Groq PlayAI, OpenAI…, with automatic rotation) and a local fallback offline
+//   • cloud:   `/api/voice/speak` → routed to the best TTS profile (Speechify neural voice —
+//              two built-in keys — then Gemini, Groq PlayAI, OpenAI…) with automatic rotation
+//   • v5.4:    sentence pipelining (first sentence speaks in ~0.6 s while the rest synthesizes),
+//              persistent clip cache (IndexedDB), word-level captions, pace, prefetch, and playback
+//              promises that settle when the voice is interrupted
 // =========================================================================
 
 export interface LocalVoiceOption {
@@ -521,10 +528,16 @@ const DEFAULT_COACH_STYLE = 'Deep, calm, authoritative, grounded male Stoic ment
 let activeAudio: HTMLAudioElement | null = null;
 let localResumeTimer: number | null = null;
 let activeLocalUtterance: SpeechSynthesisUtterance | null = null;
-const ttsCache = new Map<string, string>();
+/** v5.4 L1: data URLs of recently played clips (L2 is the persistent IndexedDB cache). */
+const ttsCache = new Map<string, LoadedClip>();
 const MAX_TTS_CACHE = 48;
 /** Bumped on every stop so a cancelled chunk sequence never continues. */
 let speakSession = 0;
+/**
+ * v5.4: playback promises that must settle when the voice is stopped from outside. (v5.3 awaited
+ * `onended`, which never fires on pause() — interrupting a reply left Voice Talk "busy" forever.)
+ */
+const stopListeners = new Set<() => void>();
 
 function clearLocalResumeTimer() {
   if (localResumeTimer !== null) {
@@ -554,40 +567,20 @@ export function stopActiveSpeech() {
     }
   }
   duckMusic(false);
+  const listeners = [...stopListeners];
+  stopListeners.clear();
+  listeners.forEach((fn) => {
+    try {
+      fn();
+    } catch {
+      // Ignore listener errors
+    }
+  });
 }
 
 /** Splits text into speakable chunks (sentence boundaries, ≤ ~190 chars) — Android WebViews stall on long utterances. */
 export function chunkSpeech(text: string, maxChars = 190): string[] {
-  const clean = text.replace(/[*_`#>]/g, '').replace(/\s+/g, ' ').trim();
-  if (!clean) return [];
-  if (clean.length <= maxChars) return [clean];
-  const out: string[] = [];
-  let buffer = '';
-  const sentences = clean.split(/(?<=[.!?।])\s+/);
-  for (const sentence of sentences) {
-    const part = sentence.trim();
-    if (!part) continue;
-    if (part.length > maxChars) {
-      // Hard-split an over-long sentence at word boundaries.
-      const words = part.split(' ');
-      let piece = '';
-      for (const w of words) {
-        if ((piece + ' ' + w).trim().length > maxChars) {
-          if (piece) out.push(piece.trim());
-          piece = w;
-        } else piece = (piece ? piece + ' ' : '') + w;
-      }
-      if (piece) out.push(piece.trim());
-      continue;
-    }
-    if ((buffer + ' ' + part).trim().length <= maxChars) buffer = (buffer ? buffer + ' ' : '') + part;
-    else {
-      if (buffer) out.push(buffer.trim());
-      buffer = part;
-    }
-  }
-  if (buffer) out.push(buffer.trim());
-  return out;
+  return splitSpeechUnits(text, maxChars).map((u) => u.text);
 }
 
 function scoreLocalMaleVoice(v: SpeechSynthesisVoice): number {
@@ -783,17 +776,14 @@ export async function speakLocalMale(text: string, opts: LocalSpeakOptions = {})
   const session = speakSession;
   await waitForLocalVoices();
   if (session !== speakSession) {
+    release();
     opts.onEnd?.();
     return;
   }
   const chunks = opts.chunk === false ? [clean] : chunkSpeech(clean);
   let started = false;
   for (const [i, chunk] of chunks.entries()) {
-    if (session !== speakSession) {
-      release();
-      opts.onEnd?.();
-      return;
-    }
+    if (session !== speakSession) break;
     await new Promise<void>((resolve) => {
       // 25ms settle delay after cancel() fixes Android Chrome skipping utterances
       window.setTimeout(resolve, i === 0 ? 25 : 60);
@@ -805,45 +795,92 @@ export async function speakLocalMale(text: string, opts: LocalSpeakOptions = {})
   clearLocalResumeTimer();
   release();
   if (activeLocalUtterance && session === speakSession) activeLocalUtterance = null;
-  if (session === speakSession) opts.onEnd?.();
+  opts.onEnd?.();
 }
 
-async function fetchCloudAudioDataUrl(text: string, voice: VoiceName = 'Charon', style = DEFAULT_COACH_STYLE): Promise<string> {
-  const key = `${voice}::${style}::${text}`;
-  const cached = ttsCache.get(key);
-  if (cached) return cached;
-  const res = await aiRequest<{ audioBase64: string; mimeType?: string }>('/api/voice/speak', { text, voice, style });
-  const dataUrl = `data:${res.mimeType || 'audio/wav'};base64,${res.audioBase64}`;
-  if (ttsCache.size >= MAX_TTS_CACHE) {
+// ---------------------------------------------------------------------------
+// v5.4 voice engine — clips, cache and pipelined playback
+// ---------------------------------------------------------------------------
+
+export interface LoadedClip {
+  dataUrl: string;
+  words: TimedWord[];
+  fromCache: boolean;
+  /** Provider label / real voice when known (differs from the requested voice after a fallback). */
+  provider?: string;
+  voice?: string;
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
+
+function rememberClip(key: string, clip: LoadedClip): void {
+  if (ttsCache.has(key)) ttsCache.delete(key);
+  ttsCache.set(key, clip);
+  if (ttsCache.size > MAX_TTS_CACHE) {
     const firstKey = ttsCache.keys().next().value;
     if (firstKey) ttsCache.delete(firstKey);
   }
-  ttsCache.set(key, dataUrl);
-  return dataUrl;
 }
 
-// Pre-warm cloud TTS clips ONLY when a cloud engine is selected so local mode stays 0-request
+/**
+ * Memory cache → persistent cache → `/api/voice/speak` (routed: Speechify voice 1 → voice 2 →
+ * Gemini → …). A clip is only persisted when the requested voice itself spoke (a fallback voice
+ * would otherwise stick after the primary quota renews).
+ */
+async function loadClip(text: string, voice: string, style: string): Promise<LoadedClip> {
+  const key = clipCacheKey(voice, isSpeechifyVoice(voice) ? '' : style, text);
+  const hit = ttsCache.get(key);
+  if (hit) {
+    rememberClip(key, hit);
+    return { ...hit, fromCache: true };
+  }
+  const persisted = await cacheGet(key);
+  if (persisted) {
+    const clip: LoadedClip = { dataUrl: `data:${persisted.mime};base64,${persisted.audio}`, words: persisted.words || [], fromCache: true };
+    rememberClip(key, clip);
+    return clip;
+  }
+  const res = await aiRequest<{ audioBase64: string; mimeType?: string; words?: TimedWord[]; voice?: string; provider?: string }>('/api/voice/speak', { text, voice, style });
+  const mime = res.mimeType || 'audio/mpeg';
+  const clip: LoadedClip = { dataUrl: `data:${mime};base64,${res.audioBase64}`, words: Array.isArray(res.words) ? res.words : [], fromCache: false, provider: res.provider, voice: res.voice };
+  rememberClip(key, clip);
+  if (!res.voice || res.voice === voice) {
+    void cachePut({ key, audio: res.audioBase64, mime, words: clip.words, chars: text.length, savedAt: Date.now(), usedAt: Date.now() });
+  }
+  return clip;
+}
+
+async function fetchCloudAudioDataUrl(text: string, voice: VoiceName = DEFAULT_VOICE_ID, style = DEFAULT_COACH_STYLE): Promise<string> {
+  return (await loadClip(text, voice, style)).dataUrl;
+}
+
+/** Pre-warms cloud TTS clips (breathing cues) — now persistent, so a second session pays nothing. */
 export async function preloadGeminiSpeech(
   phrases: string[],
-  voice: VoiceName = 'Charon',
+  voice: VoiceName = DEFAULT_VOICE_ID,
   style = 'Soft, warm, steady male breathing & mobility coach voice',
   engine: TTSEngine = 'local'
 ): Promise<void> {
   if (engine === 'local') return;
+  let n = 0;
   for (const phrase of phrases) {
     try {
-      await fetchCloudAudioDataUrl(phrase, voice, style);
+      const key = clipCacheKey(voice, isSpeechifyVoice(voice) ? '' : style, phrase);
+      if (ttsCache.has(key)) continue;
+      await loadClip(phrase, voice, style);
+      n++;
+      if (n % 6 === 0) await sleep(1050); // free plan: 1 request / s sustained after the burst
     } catch {
       return; // no provider / quota — stop pre-warming silently
     }
   }
 }
 
-/** Plays cloud TTS (any provider with TTS) through the router; `session` lets callers stay cancellable. */
-export async function speakWithCloud(text: string, voice: VoiceName = 'Charon', style = DEFAULT_COACH_STYLE): Promise<HTMLAudioElement> {
+/** Plays one synthesized clip (legacy single-shot path; the coach itself uses the pipelined engine below). */
+export async function speakWithCloud(text: string, voice: VoiceName = DEFAULT_VOICE_ID, style = DEFAULT_COACH_STYLE): Promise<HTMLAudioElement> {
   stopActiveSpeech();
-  const dataUrl = await fetchCloudAudioDataUrl(text, voice, style);
-  const audio = new Audio(dataUrl);
+  const clip = await loadClip(text, voice, style);
+  const audio = new Audio(clip.dataUrl);
   activeAudio = audio;
   const release = beginAppPlayback();
   audio.onended = () => {
@@ -864,18 +901,146 @@ export interface UnifiedSpeakOptions {
   onEnd?: () => void;
 }
 
+export interface SpeakOptions extends UnifiedSpeakOptions {
+  /** v5.4 captions: the global word index (over the cleaned text) and the word being spoken right now. */
+  onWord?: (wordIndex: number, word: string) => void;
+  /** Called once playback begins, with the engine / voice that actually spoke the first sentence. */
+  onProvider?: (info: { provider?: string; voice?: string; fromCache: boolean }) => void;
+  /** How many sentences are synthesized ahead of playback (default 3 — enough to never run dry, few enough to waste nothing on an interrupt). */
+  lookahead?: number;
+}
+
+/** Plays one clip; resolves true when it finished, false when it was stopped from outside. */
+function playClip(clip: LoadedClip, p: { pace: number; wordOffset: number; text: string; onWord?: (i: number, w: string) => void }): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let raf = 0;
+    let watchdog = 0;
+    let stopListener: (() => void) | null = null;
+    let words = clip.words;
+    const audio = new Audio(clip.dataUrl);
+    activeAudio = audio;
+    const cleanup = () => {
+      if (raf) cancelAnimationFrame(raf);
+      window.clearTimeout(watchdog);
+      if (stopListener) stopListeners.delete(stopListener);
+      if (activeAudio === audio) activeAudio = null;
+    };
+    const finish = (completed: boolean) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(completed);
+    };
+    audio.playbackRate = p.pace;
+    // Keep the pitch when the pace is changed (Chrome "preservesPitch", older WebKit "webkitPreservesPitch").
+    const pitchy = audio as HTMLAudioElement & { preservesPitch?: boolean; webkitPreservesPitch?: boolean };
+    if (typeof pitchy.preservesPitch === 'boolean') pitchy.preservesPitch = true;
+    if (typeof pitchy.webkitPreservesPitch === 'boolean') pitchy.webkitPreservesPitch = true;
+    audio.onended = () => finish(true);
+    audio.onerror = () => finish(true); // a broken clip must not stall the reply — move to the next sentence
+    audio.onpause = () => {
+      // Paused by stopActiveSpeech() (it clears activeAudio); a user pause of a hidden clip never happens here.
+      if (activeAudio !== audio) finish(false);
+    };
+    stopListener = () => finish(false);
+    stopListeners.add(stopListener);
+    audio.onloadedmetadata = () => {
+      if (settled) return;
+      // Engines without speech marks (Gemini, OpenAI voices) get even word timings so captions work everywhere.
+      // currentTime is media time, so the pace does not change the timings.
+      if (p.onWord && !words.length && Number.isFinite(audio.duration) && audio.duration > 0) words = evenWordTimings(p.text, audio.duration);
+    };
+    const tick = () => {
+      if (settled) return;
+      const idx = wordIndexAt(words, audio.currentTime * 1000);
+      if (idx >= 0) p.onWord?.(p.wordOffset + idx, words[idx].value);
+      raf = requestAnimationFrame(tick);
+    };
+    audio
+      .play()
+      .then(() => {
+        if (p.onWord) raf = requestAnimationFrame(tick);
+      })
+      .catch(() => finish(true));
+    // A stalled decoder must never hang the conversation (a 190-char sentence is ≈ 15 s).
+    watchdog = window.setTimeout(() => finish(true), 45_000);
+  });
+}
+
+/**
+ * v5.4 pipelined playback. The text is cut at sentence boundaries; the first sentence is synthesized
+ * and played as soon as it arrives (~0.6 s) while the next sentences are synthesized in parallel
+ * (lookahead 3) and played back to back. Time-to-first-voice no longer depends on the length of the
+ * reply, every sentence is cached, and word timings drive the captions.
+ */
+export async function speakPipelined(text: string, voice: string, style: string, settings: Partial<UserSettings>, opts: SpeakOptions): Promise<void> {
+  const units = splitSpeechUnits(text);
+  if (!units.length) {
+    opts.onEnd?.();
+    return;
+  }
+  const session = speakSession;
+  const pace = Math.max(0.8, Math.min(1.2, Number(settings.coachPace) || 1));
+  const lookahead = Math.max(1, Math.min(6, opts.lookahead ?? 3));
+  const loads: Array<Promise<LoadedClip | null>> = [];
+  const errors: unknown[] = [];
+  const load = (i: number): Promise<LoadedClip | null> => {
+    if (!loads[i]) {
+      loads[i] = loadClip(units[i].text, voice, style).catch((err: unknown) => {
+        errors.push(err);
+        return null;
+      });
+    }
+    return loads[i];
+  };
+  let release: (() => void) | null = null;
+  let started = false;
+  let playedAny = false;
+  let wordOffset = 0;
+  const onWord = opts.onWord;
+  try {
+    for (let i = 0; i < units.length; i++) {
+      if (session !== speakSession) break;
+      for (let j = i; j < Math.min(units.length, i + lookahead); j++) void load(j);
+      const clip = await load(i);
+      if (session !== speakSession) break;
+      if (!clip) {
+        if (!playedAny) throw errors[0] instanceof Error ? errors[0] : new Error('The voice is unavailable.');
+        wordOffset += countWords(units[i].text);
+        continue; // a later sentence failed → skip it, the rest of the reply is still spoken
+      }
+      if (!started) {
+        started = true;
+        release = beginAppPlayback();
+        opts.onProvider?.({ provider: clip.provider, voice: clip.voice, fromCache: clip.fromCache });
+        opts.onStart?.();
+      }
+      const completed = await playClip(clip, { pace, wordOffset, text: units[i].text, onWord });
+      playedAny = true;
+      wordOffset += countWords(units[i].text);
+      if (!completed) break;
+      if (i < units.length - 1) await sleep(pauseAfterUnit(units[i]));
+    }
+  } finally {
+    if (release) release();
+  }
+}
+
 /**
  * Unified coach voice router:
- * - 'local' (default): 100% on-device TTS (instant, offline, ~0 MB — ideal for budget phones)
- * - 'hybrid': Local voice for fast workout/breathing cues, cloud voice for coaching
- * - 'gemini': Cloud voice with a seamless local fallback when offline / no provider
+ * - 'gemini' (default): the AI voice (Speechify first, Gemini as backup) with a seamless local
+ *   fallback when offline / no provider
+ * - 'hybrid': device voice for instant cues, AI voice for coaching
+ * - 'local': 100% on-device TTS
  * Music ducks while the coach speaks (Settings → coachDucksMusic).
+ * The returned promise always settles — also when the voice is interrupted with stopActiveSpeech().
  */
 export async function speakCoachSpeech(
   text: string,
   settings: Partial<UserSettings>,
   style = DEFAULT_COACH_STYLE,
-  opts: UnifiedSpeakOptions = {}
+  opts: SpeakOptions = {}
 ): Promise<void> {
   const clean = text.trim();
   if (!clean) {
@@ -888,8 +1053,6 @@ export async function speakCoachSpeech(
     opts.onEnd?.();
   };
 
-  // v5: the AI voice is the only default. The device's built-in voice is used only when the user
-  // explicitly chose it, or switched on "device voice as fallback".
   const engine: TTSEngine = settings.ttsEngine || 'gemini';
   const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
   const allowLocal = engine === 'local' || settings.localVoiceFallback === true;
@@ -909,6 +1072,11 @@ export async function speakCoachSpeech(
     await localFallback();
     return;
   }
+  // v5.4: "hybrid" finally means what its label says — instant on-device cues, AI voice for coaching.
+  if (engine === 'hybrid' && opts.isCue) {
+    await localFallback();
+    return;
+  }
   if (offline) {
     if (allowLocal) {
       await localFallback();
@@ -920,28 +1088,18 @@ export async function speakCoachSpeech(
   }
 
   try {
-    opts.onStart?.();
-    const audio = await speakWithCloud(clean, settings.voiceName || 'Charon', style);
-    await new Promise<void>((resolve) => {
-      const done = () => {
-        restore();
-        resolve();
-      };
-      audio.onended = () => {
-        if (activeAudio === audio) activeAudio = null;
-        done();
-      };
-      audio.onerror = done;
-    });
+    stopActiveSpeech();
+    const voice: VoiceName = isCoachVoice(settings.voiceName) ? settings.voiceName : DEFAULT_VOICE_ID;
+    await speakPipelined(clean, voice, style || voiceById(voice).style, settings, opts);
   } catch (err) {
     if (allowLocal) {
       await localFallback();
       return;
     }
     const message = err instanceof Error ? err.message : String(err || '');
-    notifyTtsFailure(`Coach voice unavailable${message ? ` — ${message}` : ''}. Add your own free Google AI Studio key in Settings → AI Providers.`);
-    restore();
+    notifyTtsFailure(`Coach voice unavailable${message ? ` — ${message}` : ''}. Add a free voice or AI key in Settings → AI Providers.`);
   }
+  restore();
 }
 
 let lastTtsFailureNotice = 0;
@@ -966,6 +1124,59 @@ function notifyTtsFailure(message: string): void {
   });
 }
 
+// ---------------------------------------------------------------------------
+// v5.4 prefetch — clips are made before they are needed
+// ---------------------------------------------------------------------------
+
+export interface PrefetchHandle {
+  done: Promise<void>;
+  cancel: () => void;
+}
+
+/**
+ * Synthesizes texts into the persistent cache in the background (AI-written reminder lines, the
+ * next script section, rep numbers). Paced for the free tier (burst, then ~1 request / s) and
+ * stops quietly on the first error — no provider, over quota or offline.
+ */
+export function prefetchSpeech(
+  texts: string[],
+  settings: Partial<UserSettings> = {},
+  opts: { voice?: VoiceName; voiceStyle?: string; onProgress?: (loaded: number) => void } = {}
+): PrefetchHandle {
+  const voice: VoiceName = isCoachVoice(opts.voice ?? settings.voiceName) ? ((opts.voice ?? settings.voiceName) as VoiceName) : DEFAULT_VOICE_ID;
+  const style = opts.voiceStyle || voiceById(voice).style;
+  const styleKey = isSpeechifyVoice(voice) ? '' : style;
+  let cancelled = false;
+  let loaded = 0;
+  const done = (async () => {
+    for (const t of texts) {
+      for (const unit of splitSpeechUnits(t)) {
+        if (cancelled) return;
+        const key = clipCacheKey(voice, styleKey, unit.text);
+        if (ttsCache.has(key)) continue;
+        const persisted = await cacheGet(key);
+        if (persisted) {
+          rememberClip(key, { dataUrl: `data:${persisted.mime};base64,${persisted.audio}`, words: persisted.words || [], fromCache: true });
+          continue;
+        }
+        if (cancelled) return;
+        try {
+          await loadClip(unit.text, voice, style);
+        } catch {
+          return;
+        }
+        loaded++;
+        opts.onProgress?.(loaded);
+        if (cancelled) return;
+        if (loaded % 6 === 0) await sleep(1050);
+      }
+    }
+  })();
+  return { done, cancel: () => {
+    cancelled = true;
+  } };
+}
+
 // ---- v2 Script narration (Script Library, play_script tool, bedtime wind-down) ----
 
 export interface ScriptPlayback {
@@ -980,18 +1191,32 @@ export function narrateScript(
   opts: { voiceStyle?: string; onSection?: (index: number, label: string) => void; maxSeconds?: number } = {}
 ): ScriptPlayback {
   let cancelled = false;
+  let prefetch: PrefetchHandle | null = null;
   const done = (async () => {
     const startedAt = Date.now();
     for (const [i, section] of sections.entries()) {
       if (cancelled) break;
       if (opts.maxSeconds && Date.now() - startedAt > opts.maxSeconds * 1000) break;
       opts.onSection?.(i, section.label || '');
+      // v5.4 lookahead: the next section is synthesized while this one plays → no gap between sections.
+      const next = sections[i + 1];
+      if (next) {
+        prefetch?.cancel();
+        prefetch = prefetchSpeech([next.text], settings, { voiceStyle: opts.voiceStyle, voice: settings.voiceName });
+      }
       await speakCoachSpeech(section.text, settings, opts.voiceStyle || DEFAULT_COACH_STYLE, { isCue: false });
       if (cancelled) break;
       await new Promise<void>((r) => window.setTimeout(r, Math.max(0.5, section.pauseAfterSec ?? 1.5) * 1000));
     }
   })();
-  return { stop: () => { cancelled = true; stopActiveSpeech(); }, done };
+  return {
+    stop: () => {
+      cancelled = true;
+      prefetch?.cancel();
+      stopActiveSpeech();
+    },
+    done,
+  };
 }
 
 // =========================================================================
@@ -1110,25 +1335,26 @@ export const COUNT_STYLE = 'Confident, energetic male personal trainer speaking 
  * Generates "1"…"max" once per session in the background (the AI voice, so every number sounds
  * like the coach). Numbers already cached are reused, so the count is instant from rep one on.
  */
-export function primeRepCountVoice(max = 20, voice: VoiceName = 'Charon'): Promise<void> {
+export function primeRepCountVoice(max = 20, voice: VoiceName = DEFAULT_VOICE_ID): Promise<void> {
   if (countPriming) return countPriming;
   countPriming = (async () => {
     for (let n = 1; n <= max; n++) {
-      const key = `${voice}:count:${n}`;
+      const key = `${voice}:count:${n}`; // in-memory index; the clip itself is persisted by loadClip
       if (countClipCache.has(key)) continue;
       try {
         countClipCache.set(key, await fetchCloudAudioDataUrl(String(n), voice, COUNT_STYLE));
       } catch {
         return; // no key / over quota — stop quietly
       }
-      if (n % 5 === 0) await new Promise((r) => setTimeout(r, 150)); // do not hammer the API
+      // Free plan: burst 10, then 1 request / s sustained — pace the numbers after the burst.
+      if (n % 2 === 0 && n >= 8) await new Promise((r) => setTimeout(r, 1050));
     }
   })();
   return countPriming;
 }
 
 /** Plays the spoken count for `n` right away. If the clip is not generated yet, generates it now. */
-export async function speakRepCount(n: number, voice: VoiceName = 'Charon'): Promise<void> {
+export async function speakRepCount(n: number, voice: VoiceName = DEFAULT_VOICE_ID): Promise<void> {
   if (n < 1) return;
   const key = `${voice}:count:${n}`;
   try {

@@ -1,6 +1,6 @@
 import type { LiveServerMessage } from '@google/genai';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getGeminiKey, isNativeApp } from '../services/ai';
+import { getGeminiKey, isNativeApp, resolveAiRoute } from '../services/ai';
 import { AI_MODELS, isAllowedVoice } from '../services/aiModels';
 import { VoiceName } from '../types/core';
 
@@ -362,7 +362,9 @@ export function useGeminiLiveCoach(options: UseGeminiLiveCoachOptions) {
         };
 
         // Native app: there is no relay server → talk to Gemini Live directly with the device API key.
-        if (isNativeApp()) {
+        // v5.4: a static host (GitHub Pages) that already failed its /api probe is routed 'direct' —
+        // do not make the user wait for a relay socket that can never open there.
+        if (isNativeApp() || resolveAiRoute() === 'direct') {
           transportRef.current = await connectDirect(system, voiceName, handle);
           return;
         }

@@ -14,7 +14,8 @@ import type {
   AiRouterSettings,
 } from '../types/core';
 import { AI_MODELS } from './aiModels';
-import { PRESET_GEMINI_API_KEY } from './presetKey';
+import { PRESET_GEMINI_API_KEY, PRESET_SPEECHIFY_KEYS, presetSpeechifySignature } from './presetKey';
+import { SPEECHIFY_API_BASE, SPEECHIFY_DEFAULT_FORMAT, SPEECHIFY_DEFAULT_MODEL } from './voices';
 import { toDateKey } from '../utils/date';
 
 const STORE_KEY = 'core_ai_profiles_v2';
@@ -28,6 +29,11 @@ export interface AiProfileStore {
   migrated: boolean;
   /** v5: set once the built-in key was added as a profile (so removing it is respected). */
   presetApplied?: boolean;
+  /**
+   * v5.4: signature of the built-in Speechify keys that were applied as voice profiles. A different
+   * signature (a rotated key) applies again; the same signature never re-adds a profile the user removed.
+   */
+  ttsPresetSig?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -47,6 +53,25 @@ const GEMINI_TEXT = AI_MODELS.text;
 const GEMINI_TTS = AI_MODELS.tts;
 
 export const AI_PRESETS: AiPreset[] = [
+  {
+    key: 'speechify',
+    label: 'Speechify (voice)',
+    profile: {
+      label: 'Speechify',
+      provider: 'speechify',
+      baseUrl: SPEECHIFY_API_BASE,
+      model: SPEECHIFY_DEFAULT_MODEL,
+      ttsModel: SPEECHIFY_DEFAULT_MODEL,
+      ttsFormat: SPEECHIFY_DEFAULT_FORMAT,
+      caps: ['tts'],
+      enabled: true,
+      priority: 0,
+      tier: 'free',
+      notes: 'Free tier · the deepest, most natural coach voice (simba-3.5, 48 languages)',
+    },
+    hint: 'Neural voice only: 250k–500k free characters a month, renewed every month.',
+    keyUrl: 'https://platform.speechify.ai',
+  },
   {
     key: 'gemini',
     label: 'Google Gemini',
@@ -232,6 +257,8 @@ function safeParse(raw: string | null): AiProfileStore {
       profiles,
       usage: parsed.usage && typeof parsed.usage === 'object' ? parsed.usage : {},
       migrated: Boolean(parsed.migrated),
+      ...(parsed.presetApplied !== undefined ? { presetApplied: Boolean(parsed.presetApplied) } : {}),
+      ...(typeof parsed.ttsPresetSig === 'string' ? { ttsPresetSig: parsed.ttsPresetSig } : {}),
     };
   } catch {
     return EMPTY_STORE;
@@ -247,10 +274,11 @@ function normalizeProfile(p: AiProfile): AiProfile {
   const caps = Array.isArray(p.caps) ? p.caps.filter((c) => ['chat', 'vision', 'tts', 'stt'].includes(c)) : [];
   return {
     ...p,
-    provider: p.provider === 'gemini' ? 'gemini' : 'openai',
+    provider: p.provider === 'gemini' || p.provider === 'speechify' ? p.provider : 'openai',
     baseUrl: String(p.baseUrl || '').trim().replace(/\/+$/, ''),
     apiKey: String(p.apiKey || '').trim(),
     model: String(p.model || '').trim(),
+    ...(p.ttsFormat ? { ttsFormat: String(p.ttsFormat).trim() } : {}),
     caps: (caps.length > 0 ? caps : ['chat']) as AiCapability[],
     priority: Number.isFinite(p.priority) ? p.priority : 5,
     tier: p.tier === 'paid' ? 'paid' : 'free',
@@ -300,6 +328,7 @@ export function useAiProfiles(): AiProfileStore {
 /**
  * v5: makes sure the app has a working AI key on first launch. Adds the built-in Gemini profile when
  * the user has no keyed profile of their own. Never re-adds it once the user removed it.
+ * v5.4: a voice-only profile (Speechify) does not count as "a key of their own" — chat needs a chat profile.
  */
 export function ensurePresetProfile(): boolean {
   const store = load();
@@ -308,7 +337,7 @@ export function ensurePresetProfile(): boolean {
     persist({ ...store, presetApplied: true });
     return false;
   }
-  if (store.profiles.some((p) => p.enabled && p.apiKey.trim())) {
+  if (store.profiles.some((p) => p.enabled && p.apiKey.trim() && p.caps.includes('chat'))) {
     persist({ ...store, presetApplied: true });
     return false;
   }
@@ -317,6 +346,44 @@ export function ensurePresetProfile(): boolean {
   preset.notes = 'Works out of the box. Add your own free Google AI Studio key in Settings → AI Providers for your own quota.';
   persist({ ...store, profiles: [preset, ...store.profiles], presetApplied: true });
   return true;
+}
+
+/** Labels of the built-in voice profiles (so the UI can mark them as "built-in"). */
+export const BUILT_IN_VOICE_LABEL = 'Speechify voice (built-in';
+
+/**
+ * v5.4: adds the built-in Speechify voice profiles (one per built-in key) once. Voice-only profiles
+ * (`caps: ['tts']`), priority 0 so the router always tries the real coach voice before Gemini TTS.
+ * The same key set is never re-added after the user removed a profile; a rotated key set applies again.
+ */
+export function ensureTtsPresets(): boolean {
+  const store = load();
+  const sig = presetSpeechifySignature();
+  if (!PRESET_SPEECHIFY_KEYS.length) {
+    if (store.ttsPresetSig !== '') persist({ ...store, ttsPresetSig: '' });
+    return false;
+  }
+  if (store.ttsPresetSig === sig) return false;
+  const profiles = [...store.profiles];
+  const existing = profiles.filter((p) => p.provider === 'speechify');
+  let added = false;
+  PRESET_SPEECHIFY_KEYS.forEach((key, i) => {
+    if (existing.some((p) => p.apiKey === key)) return;
+    const profile = createProfileFromPreset('speechify', key);
+    profile.label = PRESET_SPEECHIFY_KEYS.length > 1 ? `${BUILT_IN_VOICE_LABEL} ${i + 1})` : `${BUILT_IN_VOICE_LABEL})`;
+    profile.notes = i === 0
+      ? 'The coach voice. Free monthly characters renew every month; the second built-in key takes over when this one is used up.'
+      : 'Second built-in voice key — its own monthly free quota, used when the first is rate or quota limited.';
+    profiles.push(profile);
+    added = true;
+  });
+  persist({ ...store, profiles, ttsPresetSig: sig });
+  return added;
+}
+
+/** True when at least one keyed voice profile is ready to speak right now. */
+export function hasVoiceProvider(): boolean {
+  return rankProfiles(load().profiles, load().usage, 'tts').length > 0;
 }
 
 export function getAiProfiles(): AiProfile[] {

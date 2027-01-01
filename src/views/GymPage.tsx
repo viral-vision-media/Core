@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DEFAULT_VOICE_ID, isCoachVoice } from '../services/voices';
 import {
   CheckCircle2,
   Clock,
@@ -348,7 +349,7 @@ export const GymPage: React.FC<GymPageProps> = ({
   // background so the count is instant from the first tap; motivation is generated live at milestones.
   useEffect(() => {
     if (!voiceEnabled || (data.settings.ttsEngine || 'gemini') === 'local') return;
-    void primeRepCountVoice(20, data.settings.voiceName || 'Charon');
+    void primeRepCountVoice(20, isCoachVoice(data.settings.voiceName) ? data.settings.voiceName : DEFAULT_VOICE_ID);
   }, [data.settings.ttsEngine, data.settings.voiceName, voiceEnabled]);
 
   const schedule = useMemo(

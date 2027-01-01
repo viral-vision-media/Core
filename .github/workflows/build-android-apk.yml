@@ -65,6 +65,8 @@ jobs:
       - name: Build web bundle
         env:
           VITE_PRESET_GEMINI_KEY: ${{ secrets.CORE_PRESET_GEMINI_KEY }}
+          VITE_PRESET_SPEECHIFY_KEY_1: ${{ secrets.CORE_PRESET_SPEECHIFY_KEY_1 }}
+          VITE_PRESET_SPEECHIFY_KEY_2: ${{ secrets.CORE_PRESET_SPEECHIFY_KEY_2 }}
         run: npm run build
 
       - name: Sync Capacitor (web assets + native plugins)
@@ -132,6 +134,9 @@ jobs:
             echo "### Changes in this build"
             git log -n 20 --pretty='- %s (`%h`)'
             echo
+            echo "### v5.4 — the voice engine"
+            echo "**A real coach voice** — 9 measured deep male voices (default **Rob**, 86 Hz, American; *Benjamin* British; *Oliver* the deepest) on Speechify neural TTS with **two built-in keys** whose free monthly characters renew every month; Gemini TTS stays as the automatic backup, so the voice never goes silent. · **Replies speak in ~0.6 s** — sentence pipelining starts the first sentence while the rest synthesizes. · **Persistent voice cache** (IndexedDB): repeated lines, rep counts and AI-written reminder lines play instantly and are never billed twice. · **Live captions**: the reply highlights every word as the coach says it. · **Speaking pace** and **interrupt-by-voice** (experimental) for Voice Talk. · **Fixed**: interrupting a spoken reply left Voice Talk stuck forever; the device voice leaked its playback lock; 'Hybrid' mode now really uses device cues. · Live coach connects without the 6 s relay wait on GitHub Pages."
+            echo
             echo "### v5.3 — bulletproof voice + progress photos"
             echo "**Voice Talk never hears its own echo again** — the mic opens only after the coach truly finished, echo transcripts are rejected, and Tap-to-talk gives a one-shot mode. · **Body Progress photos** with first-vs-latest comparison, lightbox gallery and a proof streak. · Quit: daily pledge ritual + milestone fanfares. · Live since-install timer everywhere. · 146 quotes. · Agent: make_todo_list, build_routine, motivate_me + weather-aware coaching. · Meals: calories/protein left today."
             echo
@@ -145,7 +150,7 @@ jobs:
             echo "**Fresh start** — a new install is completely empty (no prebuilt habits, reminders, quit clocks or alarms), and deleting things finally sticks. Upgraders keep their data and get a one-tap *Remove prebuilt*. · **Clock from your location** — the time zone follows GPS (offline lookup) and the clock is corrected with network time, so reminders fire at the right moment even if the phone clock is wrong. · **Daily / weekly / monthly** reminders and habits, with **missed tracking**: see what you missed today, this week or this month and mark it done. · **Core Index candlestick chart** — your day as trading candles (open / high / low / close, volume, moving average). · **83 reminder templates** and **52 habit templates**. · **Voice Talk** with a live transcript, 12 languages and transcription through your AI key on browsers without a speech engine. · **Phone side drawer** (☰ to open, swipe to close) and a collapsible desktop sidebar. Still inside: everything from v4, v3 and v2 (rank & badges, run mode, insights, urge shield, encrypted backups, wizard, strictness, stakes, coach initiative, multi-provider AI, medicines, music, scripts). Full details in [CHANGELOG.md](https://github.com/viral-vision-media/Core/blob/main/CHANGELOG.md)."
             echo
             echo "### AI features"
-            echo "Open **Settings → AI Providers** in the app and add one or more free API keys (Gemini: [aistudio.google.com/apikey](https://aistudio.google.com/apikey); GLM: [z.ai](https://z.ai) / [open.bigmodel.cn](https://open.bigmodel.cn); Groq: [console.groq.com/keys](https://console.groq.com/keys)). Everything else works offline out of the box."
+            echo "Open **Settings → AI Providers** in the app and add one or more free API keys (Gemini: [aistudio.google.com/apikey](https://aistudio.google.com/apikey); Speechify voice: [platform.speechify.ai](https://platform.speechify.ai); GLM: [z.ai](https://z.ai) / [open.bigmodel.cn](https://open.bigmodel.cn); Groq: [console.groq.com/keys](https://console.groq.com/keys)). The coach voice is picked in **Settings → Sound & voice**. Everything else works offline out of the box."
           } > notes.md
           cat notes.md
 
@@ -197,6 +202,8 @@ jobs:
         env:
           VITE_BASE_PATH: /Core/
           VITE_PRESET_GEMINI_KEY: ${{ secrets.CORE_PRESET_GEMINI_KEY }}
+          VITE_PRESET_SPEECHIFY_KEY_1: ${{ secrets.CORE_PRESET_SPEECHIFY_KEY_1 }}
+          VITE_PRESET_SPEECHIFY_KEY_2: ${{ secrets.CORE_PRESET_SPEECHIFY_KEY_2 }}
         run: npm run build -- --base=/Core/
 
       - name: Add Pages redirect for SPA routes

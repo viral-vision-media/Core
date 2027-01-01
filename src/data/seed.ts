@@ -1,4 +1,5 @@
 import { CoreData, DailyMetrics, Habit } from '../types/core';
+import { DEFAULT_VOICE_ID } from '../services/voices';
 import { addDays, toDateKey } from '../utils/date';
 
 // Deterministic pseudo-random helper so initial data is realistic and repeatable
@@ -158,7 +159,7 @@ export function createSeedData(): CoreData {
       screenTimeLimitHours: 3.5,
       screenTimeAlertEnabled: true,
       talkativeCoach: true,
-      voiceName: 'Charon',
+      voiceName: DEFAULT_VOICE_ID,
       ttsEngine: 'gemini',
       localVoiceURI: '',
       localVoiceRate: 0.98,
@@ -883,7 +884,7 @@ export function createEmptyData(existingName = 'Friend'): CoreData {
       screenTimeLimitHours: 3.5,
       screenTimeAlertEnabled: true,
       talkativeCoach: true,
-      voiceName: 'Charon',
+      voiceName: DEFAULT_VOICE_ID,
       ttsEngine: 'gemini',
       localVoiceURI: '',
       localVoiceRate: 0.98,

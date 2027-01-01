@@ -36,11 +36,14 @@ Every release is signed with the same release key, so a new version **installs a
 Open **[viral-vision-media.github.io/Core](https://viral-vision-media.github.io/Core/)** in Chrome → **Add to Home screen**.
 
 ### Connect the AI (1 minute, free)
+**Official builds work out of the box**: the deep coach voice (two built-in Speechify keys) and a built-in Gemini key are injected at build time from encrypted repository secrets. Add your own keys for your own quota.
+
 Open **Settings → AI Providers** and add **one or more free keys**. Core uses the best provider for each job and **auto-rotates to the next one when a quota runs out**, so the coach keeps working:
 
 | Preset | Free tier gives you | Where |
 |---|---|---|
-| **Google Gemini** | Chat + vision + neural TTS voice + live audio | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) |
+| **Speechify (voice)** | The deep male coach voice — 250k–500k characters a month, renewed monthly. Add a second account's key for a second pool | [platform.speechify.ai](https://platform.speechify.ai) |
+| **Google Gemini** | Chat + vision + backup neural TTS voice + live audio | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) |
 | **Z.AI · GLM** | Free chat (OpenAI-compatible) | [z.ai](https://z.ai/manage-apikey/apikey-list) |
 | **GLM · BigModel** | Free chat + **free vision model** | [open.bigmodel.cn](https://open.bigmodel.cn/usercenter/apikeys) |
 | **Groq** | Fast chat + PlayAI TTS voice + Whisper speech-to-text | [console.groq.com/keys](https://console.groq.com/keys) |
@@ -50,7 +53,7 @@ Open **Settings → AI Providers** and add **one or more free keys**. Core uses 
 | **OpenRouter** | Hundreds of `:free` models with one key | [openrouter.ai/keys](https://openrouter.ai/keys) |
 | **Custom** | Any OpenAI-compatible endpoint (base URL + model) | your provider |
 
-Base URL, model ids, TTS voice and STT model are all editable. Keys stay on the device and are **never included in backups**.
+Base URL, model ids, TTS voice and STT model are all editable. Keys stay on the device and are **never included in backups**. The coach voice itself is picked in **Settings → Sound & voice** (nine measured deep male voices with a free preview, speaking pace, live captions).
 
 ---
 
@@ -74,6 +77,17 @@ Underneath it all is a **Discipline Score (0–100)** computed daily from habits
 
 ---
 
+## 🆕 What v5.4 adds — the voice engine
+
+| | |
+|---|---|
+| **A real coach voice** | nine **measured deep male voices** on Speechify neural TTS — every male voice of the catalog was ranked by synthesizing a real coach line and measuring pitch and warmth. Default **Rob** (86 Hz, American), *Benjamin* (British), *Oliver* (70 Hz, the deepest), *Ken, Phil, Jesse, Mark, Arun, George*. Two built-in voice keys (two free accounts, renewed monthly) with **Gemini TTS as the automatic backup** — the voice never goes silent on a quota. |
+| **Replies speak in ~0.6 s** | **sentence pipelining**: the first sentence plays while the rest synthesizes; a **persistent cache** (IndexedDB) means every sentence, rep count and reminder line is paid for once and plays instantly afterwards; AI-written reminder lines and the next script section are pre-synthesized. |
+| **Live captions · pace · interrupt** | the reply highlights each word as the coach says it; speaking pace 80–120 %; **interrupt a reply by starting to speak** (experimental, off by default). |
+| **Fixed** | interrupting a spoken reply left **Voice Talk stuck forever**; the device voice leaked its playback lock; "Hybrid" mode now uses device cues; Live Gemini Voice skips the 6 s relay wait on GitHub Pages. |
+
+Full details in [CHANGELOG.md](https://github.com/viral-vision-media/Core/blob/main/CHANGELOG.md).
+
 ## 🆕 What v5.3 adds
 
 | | |
@@ -91,7 +105,7 @@ Underneath it all is a **Discipline Score (0–100)** computed daily from habits
 | | |
 |---|---|
 | **AI now works** | the Gemini model ids the app shipped with since v1 did not exist — chat, vision, speech-to-text and live voice all failed. Real ids now, plus a **built-in key in official builds** (injected from an encrypted secret at build time) so it works from the first launch. |
-| **AI voice only** | the robotic device voice is gone from the default path; the coach speaks with the Gemini voice, and tells you when it cannot. |
+| **AI voice only** | the robotic device voice is gone from the default path; the coach speaks with the neural AI voice (Speechify, Gemini as backup), and tells you when it cannot. |
 | **Voice Talk stays on** | falls back to recording + AI transcription when the browser engine will not start; live transcript; 12 languages. |
 | **Install** | removed the two permissions that made Android block the sideloaded install with a "harmful app" warning. |
 | **Gym** | full-figure exercise images; **AI rep counter** that counts aloud and motivates live. |
@@ -300,6 +314,8 @@ Every push to `main` runs **Build Android APK**: typecheck → tests → web bui
 | Clock shows the wrong time zone | The zone comes from your location. Allow location for Core, then Settings → Clock & location → Re-detect (or turn "Use location for time zone" off to follow the phone). |
 | A reminder counts as missed too fast | Settings → Clock & location → "Mark as missed after" (5–60 minutes). |
 | Voice Talk says no speech engine | Add an AI key with speech-to-text (Groq Whisper or Gemini) in Settings → AI Providers — Core then transcribes your voice with it. |
+| The coach sounds different (Gemini backup voice) | Both built-in voice keys are over their rate or monthly limit — they renew every month; add your own free Speechify key in Settings → AI Providers for a second pool. |
+| *Spoken with the Gemini backup voice* | Same as above — Core already rotated for you; nothing is broken. |
 | Voice Talk can't hear me | Allow the microphone (Permissions Center → Microphone → Allow). |
 
 ---

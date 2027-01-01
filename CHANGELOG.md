@@ -1,5 +1,37 @@
 # Changelog
 
+## v5.4.0 — the voice engine: a real deep male coach voice, instant replies, captions, a cache that pays once
+
+### The coach voice
+- **Nine measured deep male voices on Speechify neural TTS** (simba-3.5). Every male English voice of the catalog was ranked by synthesizing a real coach line and measuring median pitch and spectral centroid — the default **Rob** (86 Hz, dark, American) is both the deepest and the warmest neutral voice; *Benjamin* (British mentor), *Oliver* (the deepest, 70 Hz), *Ken*, *Phil*, *Jesse*, *Mark*, *Arun* (Indian English), *George* round it out. Pick them in **Settings → Sound & voice** (free CDN preview on each) or the voice menu on the Voice Coach screen.
+- **Two built-in voice keys** (two separate free accounts → two independent monthly character pools, renewed every month) are injected at build time from the repository secrets `CORE_PRESET_SPEECHIFY_KEY_1/2`, exactly like the built-in Gemini key. The router tries key 1, then key 2, then **Gemini TTS as the automatic backup voice**, then any voice provider you added — the coach never goes silent because a quota ran out.
+- Speechify transport details: `simba-3.5`, `mp3_24000_64` (a fifth of the default payload), per-key concurrency guard (2 in flight, free plan allows 3), a per-second 429 is waited out once before the key is rotated, errors mapped to the router codes (`bad-key` / `rate-limit` / `quota` / `model` / `server`), and the **billed characters are what the usage panel counts** for a voice key.
+- Voices are provider-independent: a Speechify id on the Gemini fallback maps to Charon; a Gemini id on a Speechify key maps to Rob. The UI shows "spoken with the Gemini backup voice" when that happens.
+- **Existing installs move once from the untouched v5.3 default (Charon) to Rob**; a voice you picked yourself is never changed.
+
+### Speed — replies speak in about half a second
+- **Sentence pipelining**: a reply is cut at sentence boundaries; the first sentence is synthesized and played as soon as it arrives (~0.6 s) while the next three synthesize in parallel and are played back to back with natural pauses. Time-to-first-voice no longer depends on the length of the reply (a 70-second narration used to wait 5 s for the whole clip).
+- **Persistent voice cache (IndexedDB, LRU 400)**: every sentence is paid for once. Rep counts 1–20, breathing cues, routine steps and AI-written reminder lines play instantly from the device on the second run — the v5.3 in-memory cache re-billed all of them on every app start.
+- **Prefetch**: the AI-written reminder lines (`lines-batch`) are synthesized into the cache in the background, the next script section is synthesized while the current one plays (no gap between sections), breathing cues pre-warm when the page opens.
+- Live Gemini Voice no longer waits 6 s for a relay socket on GitHub Pages / APK.
+
+### Captions, pace, interrupt
+- **Live captions**: the reply highlights each word exactly as the coach says it (word-level speech marks; evenly timed for engines without marks).
+- **Speaking pace** 80–120 % at playback (pitch preserved) — works with every voice engine.
+- **Interrupt by voice** (experimental, off by default, button on the Voice Coach screen): while a reply plays, start speaking and the coach stops and takes your turn — the recognizer rejects Core's own voice coming back through the speaker (subset-of-reply test).
+
+### Fixed
+- **Interrupting a spoken reply left Voice Talk stuck forever**: the playback promise awaited `onended`, which never fires on `pause()`, so the agent stayed "busy" and the microphone never re-armed. Playback promises now settle on stop.
+- The device voice leaked its "app is playing" lock when stopped while waiting for the voice list → the mic could stay closed for the rest of the session.
+- "Hybrid" mode now means what its label says: device voice for instant cues, AI voice for coaching.
+- A voice profile no longer counts as "a key of your own" when the built-in Gemini profile is added on first launch.
+- `presetApplied` was dropped on load, so the preset check ran on every launch.
+- Voice-only profiles prove themselves in **AI Providers → Test** by speaking, not by chatting.
+
+### Also
+- `services/voices.ts` (catalog + provider mapping), `utils/voiceText.ts` (sentence units, word timing, echo test), `utils/ttsCache.ts` (IndexedDB LRU).
+- Tests: 231 (was 212) — catalog mapping, pipelining units, caption timing, barge-in echo rejection, router ordering of the voice keys, and the Speechify transport against a stubbed endpoint (request shape, voice mapping, 429 retry, error codes).
+
 ## v5.3.0 — Voice Talk goes bulletproof, progress photos, quit pledges, install timer, 146 quotes
 
 ### Voice Talk — the echo bug is dead

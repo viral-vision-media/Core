@@ -65,13 +65,15 @@ import { accentMetaColor, applyAccent } from '../utils/accents';
 import { encryptText, isEncryptedBackup } from '../utils/secureBackup';
 import { deleteProofImage, saveProofImage } from '../utils/mediaDb';
 import { resetAiRouteCache } from '../services/ai';
-import { ensurePresetProfile, migrateLegacyGeminiKey } from '../services/aiProfiles';
+import { ensurePresetProfile, ensureTtsPresets, migrateLegacyGeminiKey } from '../services/aiProfiles';
+import { coachVoiceIds, DEFAULT_VOICE_ID } from '../services/voices';
 import { playSfx } from '../utils/sfx';
 import { compactForStorage, mirrorRead, mirrorWrite } from '../utils/storageMirror';
 import { earliestEvidenceDate } from '../utils/timeSince';
 import { logDose as logDosePure, normalizeHhmmList } from '../utils/medicines';
 
-const VALID_MALE_VOICES = new Set<VoiceName>(['Charon', 'Fenrir', 'Puck']);
+// v5.4: every voice of the catalog (services/voices.ts) — Speechify voices first, Gemini as backup.
+const VALID_MALE_VOICES = new Set<VoiceName>(coachVoiceIds());
 
 const STORAGE_KEY = 'core_self_improvement_v1';
 /** Snapshot written just before a backup import so the user can undo a bad import. */
@@ -108,9 +110,12 @@ export function normalizeCoreData(input: unknown, fallbackName = 'Friend'): Core
   {
     const fallback = createEmptyData((parsed.settings as Partial<UserSettings>).name || fallbackName);
     const rawVoice = parsed.settings.voiceName as string | undefined;
-    const safeVoice: VoiceName = VALID_MALE_VOICES.has(rawVoice as VoiceName)
-      ? (rawVoice as VoiceName)
-      : 'Charon';
+    const knownVoice: VoiceName = VALID_MALE_VOICES.has(rawVoice as VoiceName) ? (rawVoice as VoiceName) : DEFAULT_VOICE_ID;
+    // v5.4: the untouched v5.3 default (Charon) moves once to the measured best male voice. A voice the
+    // user picked themselves is never changed.
+    const migrated =
+      !parsed.settings.voicePicked && !parsed.settings.voice54Migrated && rawVoice === 'Charon' ? DEFAULT_VOICE_ID : knownVoice;
+    const safeVoice: VoiceName = migrated;
     return {
       ...fallback,
       ...parsed,
@@ -126,6 +131,12 @@ export function normalizeCoreData(input: unknown, fallbackName = 'Friend'): Core
         ttsEngine: parsed.settings.ttsEngineChosen && parsed.settings.ttsEngine ? parsed.settings.ttsEngine : 'gemini',
         ttsEngineChosen: Boolean(parsed.settings.ttsEngineChosen),
         localVoiceFallback: parsed.settings.localVoiceFallback === true,
+        // ---- v5.4 voice ----
+        coachPace: Math.max(0.8, Math.min(1.2, Number(parsed.settings.coachPace) || 1)),
+        coachCaptions: parsed.settings.coachCaptions !== false,
+        voicePicked: parsed.settings.voicePicked === true,
+        voice54Migrated: true,
+        voiceInterrupt: parsed.settings.voiceInterrupt === true,
         installedAt: typeof parsed.settings.installedAt === 'string' ? parsed.settings.installedAt : '',
         sfx: parsed.settings.sfx ?? true,
         sfxVolume: typeof parsed.settings.sfxVolume === 'number' ? Math.max(0, Math.min(1, parsed.settings.sfxVolume)) : 0.6,
@@ -402,6 +413,8 @@ export function useCoreStore() {
     migrateLegacyGeminiKey(data.settings.geminiApiKey);
     // v5: a built-in key so the AI works on first launch (only when the user has no key of their own).
     ensurePresetProfile();
+    // v5.4: the built-in coach voice (Speechify) — voice-only profiles, added once per key set.
+    ensureTtsPresets();
     resetAiRouteCache();
     setData((prev) => ({ ...prev, settings: { ...prev.settings, aiProfilesMigrated: true } }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
