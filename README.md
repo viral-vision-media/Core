@@ -77,6 +77,20 @@ Underneath it all is a **Discipline Score (0–100)** computed daily from habits
 
 ---
 
+## 🆕 What v6 adds — voice that follows you, a Live coach that controls Core
+
+| | |
+|---|---|
+| **Voice stays on when you change pages** | the Live session, Voice Talk, microphone and playback live at the app root. A **floating mini voice bar** follows you on every other page (status, mic level, live subtitle, pause mic, interrupt, switch mode, undo, stop). The Gym's "Live Mic" joins the same session instead of fighting it. |
+| **Reconnects and resumes** | exponential-backoff reconnect when the socket or mic drops (visible "Reconnecting" state), audio resumes on tab return, and **Pause Mic** keeps the session open while you browse. Reminders ride the live session instead of talking over it. |
+| **The Live coach can act** | every Core tool is available in Live voice. It adds, updates, lists, navigates and undoes — and confirms **what really happened** (never "Done!" when a tool found nothing or matched two items). Bulk removals wait for a tap-to-confirm. |
+| **New tools** | `update_task` · `update_habit` · `update_reminder` · `update_journal` · `edit_meal` · `update_goal` · `get_today_summary` · `list_tasks` · `list_habits` · `list_reminders` · `navigate_to` · `open_modal` · `undo_last_action`. |
+| **It knows what you're looking at** | switching pages sends a silent screen cue, so "mark this one done" resolves against the page you're on. A live **action log** with Undo shows every change. |
+| **Truthful text chat too** | `/api/agent` no longer fakes tool success; the app runs the tools and the model phrases the real outcome. Every result shows under the reply (✓ / ⚠ with "which one?"). |
+| **Server and models** | `/ws/live` ready-after-connect, heartbeat, tool round-trip; `withRetry`; expanded `/api/health`; the 11 missing endpoints; current Gemini model ids with auto-migration; TTS metadata and safe WAV/MP3 detection; microphone/camera frame permissions. |
+
+Full details in [CHANGELOG.md](https://github.com/viral-vision-media/Core/blob/main/CHANGELOG.md).
+
 ## 🆕 What v5.6 adds — the voice pool, a coach that talks at the right moments, the Journey page
 
 | | |

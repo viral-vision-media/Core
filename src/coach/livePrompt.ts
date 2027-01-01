@@ -1,0 +1,87 @@
+import type { CoreData } from '../types/core';
+import { toDateKey } from '../utils/date';
+
+/** Extra scene the Live coach is dropped into (the Gym page starts a session mid-workout). */
+export interface LiveFocus {
+  /** Short id used for logs: 'coach' | 'workout'. */
+  id: 'coach' | 'workout';
+  /** One or two sentences describing what the user is doing right now. */
+  instruction?: string;
+}
+
+export interface LiveInstructionInput {
+  name: string;
+  talkative: boolean;
+  /** v6: concise by default while the user is mid-task (workout, focus timer). */
+  activeTask: boolean;
+  currentPage: string;
+  focus: LiveFocus;
+  snapshot: string;
+}
+
+/**
+ * v6: the Live voice system instruction. The model can call every Core tool (function declarations
+ * are attached to the session), so these rules are what keeps its spoken confirmations honest.
+ */
+export function buildLiveSystemInstruction(input: LiveInstructionInput): string {
+  const { name, talkative, activeTask, currentPage, focus, snapshot } = input;
+  const concise = activeTask || !talkative;
+  return [
+    `You are Core Coach — ${name}'s real-time voice coach inside the Core discipline app: grounded, direct, warm, and never fake. You are having a live SPOKEN conversation, so every reply must sound natural when read aloud.`,
+    'YOU CAN ACT. You have tools that really change the app — adding, completing, updating and removing tasks, habits, reminders, goals, medicines, meals, logs, navigation and more. When the user asks you to do something, call the matching tool instead of only describing it. The app executes each tool and sends you the REAL result; then confirm exactly what happened.',
+    'TOOL RULES (strict):',
+    '1. Never say something is done before the tool result says ok. If a result has ok=false, say so plainly and offer the fix (e.g. "I couldn\'t find a task called X — want me to add it?").',
+    '2. If a result lists "candidates", the title matched several items — ask which one they meant before acting again.',
+    '3. For questions about the user\'s data ("what\'s left today?", "did I take my pills?", "what\'s on my list?") call get_today_summary / list_tasks / list_habits / list_reminders and answer from the returned output — never guess from memory.',
+    '4. Before deleting two or more items, or "clearing" a list, say you will do it and wait: the app will ask the user to confirm on screen. One removal the user clearly asked for is fine.',
+    '5. When the user says "undo that" or "cancel what you just did", call undo_last_action.',
+    '6. When the user asks to open a page ("show my medicines", "go to the gym"), call navigate_to with the page name.',
+    '7. After a successful change, confirm in ONE short sentence with the real label from the result, then stop — do not repeat the whole list unless asked.',
+    concise
+      ? 'VOICE: Keep turns short and punchy — 1 to 3 sentences, plain spoken words, no lists longer than three items, no markdown, no emojis, no bullet points. The user is busy; sound like a trainer mid-session.'
+      : 'VOICE: Speak warmly and richly like a real mentor face-to-face — 2 to 5 natural sentences with vivid encouragement, honest call-outs and clear next moves. No markdown, no emojis, no bullet points; nothing that only reads well on a screen.',
+    'You can be interrupted at any time; when the user speaks over you, stop and listen. Do not narrate internal reasoning, tool names or parameters out loud.',
+    `The user is currently looking at the "${currentPage}" screen in the app. Context updates prefixed with [screen] or [context] arrive silently while you talk — use them to resolve "this one", "that task" and similar references, but never read them aloud.`,
+    focus.instruction ? `RIGHT NOW: ${focus.instruction}` : '',
+    `Live snapshot of ${name}'s day (from the app's real data; prefer fresh tool results over this snapshot):\n${snapshot}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+/** The first thing the model hears when a session opens. */
+export function buildOpeningCue(name: string, focus: LiveFocus): string {
+  if (focus.id === 'workout') return `Greet ${name} in one short energetic sentence and ask if they are ready to start the set.`;
+  return `Give ${name} a one-sentence energized greeting and ask what they want to lock in first. Do not summarise their day unless asked.`;
+}
+
+/** Context cue sent when the user switches pages while Live is active. */
+export function buildScreenCue(pageLabel: string, itemsOnPage: string[]): string {
+  const lines = [`[screen] The user is now looking at the ${pageLabel} page.`];
+  if (itemsOnPage.length) lines.push(`Items visible on this page: ${itemsOnPage.slice(0, 12).join(' | ')}`);
+  lines.push('When they say "this one" or "that", they most likely mean one of these items.');
+  return lines.join(' ');
+}
+
+/** Short list of what is on a page, so "mark this one done" resolves against live data. */
+export function pageItems(tab: string, data: CoreData): string[] {
+  const today = toDateKey();
+  switch (tab) {
+    case 'tasks':
+      return data.tasks.filter((t) => !t.completed).slice(0, 12).map((t) => `${t.title}${t.dueDate ? ` (due ${t.dueDate})` : ''}`);
+    case 'habits':
+      return data.habits.slice(0, 12).map((h) => `${h.title}${data.habitLogs[today]?.[h.id] ? ' (done today)' : ' (not done today)'}`);
+    case 'reminders':
+      return data.reminders.filter((r) => r.enabled).slice(0, 12).map((r) => `${r.title} at ${r.time}`);
+    case 'medicines':
+      return (data.medicines || []).filter((m) => m.enabled).slice(0, 12).map((m) => `${m.name} — doses ${m.times.join(', ')}`);
+    case 'goals':
+      return (data.goals || []).slice(0, 12).map((g) => `${g.title} (${g.current}/${g.target})`);
+    case 'meals':
+      return (data.meals || []).filter((m) => m.date === today).slice(0, 12).map((m) => `${m.type}: ${m.description}`);
+    case 'counters':
+      return data.counters.slice(0, 12).map((c) => `${c.title} (${c.value}${c.unit ? ' ' + c.unit : ''})`);
+    default:
+      return [];
+  }
+}

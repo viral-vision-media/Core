@@ -15,6 +15,7 @@
  *
  * Errors are thrown as `AiError` with a human-readable message.
  */
+import { useEffect, useState } from 'react';
 import type { AiCapability, AiProfile, AiRouterSettings } from '../types/core';
 import {
   clearAiCooldown,
@@ -33,6 +34,7 @@ import {
 } from './aiProfiles';
 
 import { AiError, fetchWithTimeout, isOffline, NO_KEY_MESSAGE, type AiErrorCode, type AiRoute, type Json } from './aiCore';
+import { isTransientError, withRetry } from '../utils/retry';
 
 export { AiError, NO_KEY_MESSAGE };
 export type { AiErrorCode, AiRoute };
@@ -48,7 +50,14 @@ export interface AiRequestOptions {
   onDelta?: (partial: string) => void;
 }
 
-const ROUTE_CACHE_KEY = 'core_ai_route_v1';
+/**
+ * v6: the route cache is `{ route, at }` (v1 stored the bare route). A cached `'direct'` is only
+ * trusted for `DIRECT_ROUTE_REPROBE_MS` — the server may simply have been down — so a host that
+ * does have a server is probed again instead of staying on direct mode forever.
+ */
+const ROUTE_CACHE_KEY = 'core_ai_route_v2';
+const LEGACY_ROUTE_CACHE_KEY = 'core_ai_route_v1';
+const DIRECT_ROUTE_REPROBE_MS = 10 * 60 * 1000;
 const STORE_KEY = 'core_self_improvement_v1';
 const DEFAULT_TIMEOUT_MS = 45000;
 
@@ -105,14 +114,185 @@ export function hasGeminiKey(): boolean {
   return getGeminiKey().length > 0;
 }
 
+// ---------------------------------------------------------------------------
+// Server AI status (v6) — does THIS host run the bundled Express server with a key?
+// ---------------------------------------------------------------------------
+
+export interface ServerAiStatus {
+  /** False until the first health probe finished (or on native, where there is no server to ask). */
+  checked: boolean;
+  aiConfigured: boolean;
+  speechifyConfigured: boolean;
+  ttsAvailable: boolean;
+  sttAvailable: boolean;
+  liveAvailable: boolean;
+}
+
+export type ServerAiStatusKey = Exclude<keyof ServerAiStatus, 'checked'>;
+
+/** How long a health answer is reused across mounts. */
+export const SERVER_AI_STATUS_TTL_MS = 60_000;
+/** A probe that got no HTTP answer at all (offline, DNS) is believed for far less time. */
+const SERVER_AI_STATUS_ERROR_TTL_MS = 5_000;
+const SERVER_AI_STATUS_KEYS: ServerAiStatusKey[] = ['aiConfigured', 'speechifyConfigured', 'ttsAvailable', 'sttAvailable', 'liveAvailable'];
+
+function allFalseStatus(checked: boolean): ServerAiStatus {
+  return { checked, aiConfigured: false, speechifyConfigured: false, ttsAvailable: false, sttAvailable: false, liveAvailable: false };
+}
+
+/** Native apps never have a server — "checked, nothing there" is the final answer. */
+const SERVER_AI_STATUS_NATIVE: ServerAiStatus = allFalseStatus(true);
+
+/** Normalises a `/api/health` body. Anything missing or non-boolean is false; `ttsAvailable` etc. fall back to `aiConfigured` for servers that predate the fields. */
+export function parseServerAiStatus(payload: unknown): ServerAiStatus {
+  const p = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+  const flag = (v: unknown) => v === true || v === 1 || v === 'true';
+  const aiConfigured = flag(p.aiConfigured);
+  const speechifyConfigured = flag(p.speechifyConfigured);
+  return {
+    checked: true,
+    aiConfigured,
+    speechifyConfigured,
+    ttsAvailable: flag(p.ttsAvailable) || aiConfigured || speechifyConfigured,
+    sttAvailable: flag(p.sttAvailable) || aiConfigured,
+    liveAvailable: flag(p.liveAvailable) || aiConfigured,
+  };
+}
+
+interface CachedServerAiStatus {
+  data: ServerAiStatus;
+  at: number;
+  ttl: number;
+}
+
+let serverAiStatusCache: CachedServerAiStatus | null = null;
+let serverAiStatusInflight: Promise<ServerAiStatus> | null = null;
+
+/** The last known server status (synchronous, cache only). `checked: false` means "not probed yet". */
+export function serverAiAvailable(): ServerAiStatus {
+  if (isNativeApp()) return SERVER_AI_STATUS_NATIVE;
+  const c = serverAiStatusCache;
+  if (!c || Date.now() - c.at > c.ttl) return allFalseStatus(false);
+  return c.data;
+}
+
+/** Forgets the cached health answer (after a route reset, so the next read probes again). */
+export function resetServerAiStatus(): void {
+  serverAiStatusCache = null;
+}
+
+/**
+ * GET /api/health (8 s timeout). A static host answers 404 or an HTML page — that is a definite
+ * "no server here", not an error. Successful answers are shared for `SERVER_AI_STATUS_TTL_MS`;
+ * concurrent callers share one request.
+ */
+export async function refreshServerAiStatus(opts: { force?: boolean } = {}): Promise<ServerAiStatus> {
+  if (isNativeApp()) return SERVER_AI_STATUS_NATIVE;
+  const cached = serverAiStatusCache;
+  if (!opts.force && cached && Date.now() - cached.at <= cached.ttl) return cached.data;
+  if (serverAiStatusInflight) return serverAiStatusInflight;
+  serverAiStatusInflight = (async () => {
+    let data: ServerAiStatus;
+    let ttl = SERVER_AI_STATUS_TTL_MS;
+    try {
+      const res = await fetchWithTimeout('/api/health', { method: 'GET', headers: { Accept: 'application/json' } }, 8000);
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('json')) {
+        // A JSON answer is definitive, whatever the status says.
+        data = parseServerAiStatus(res.ok ? await res.json() : null);
+      } else {
+        // HTML (SPA fallback) or any other body: no API behind this origin.
+        try {
+          await res.text();
+        } catch {
+          // Ignore unreadable bodies
+        }
+        data = allFalseStatus(true);
+      }
+    } catch {
+      // No HTTP answer at all (offline, DNS, timeout) — remember "nothing" only briefly.
+      data = allFalseStatus(true);
+      ttl = SERVER_AI_STATUS_ERROR_TTL_MS;
+    }
+    serverAiStatusCache = { data, at: Date.now(), ttl };
+    return data;
+  })().finally(() => {
+    serverAiStatusInflight = null;
+  });
+  return serverAiStatusInflight;
+}
+
+/**
+ * React access to the server AI status: starts from the shared cache, probes `/api/health` once on
+ * mount when the cache is stale. Native apps never fetch.
+ */
+export function useServerAiStatus(): ServerAiStatus {
+  const [status, setStatus] = useState<ServerAiStatus>(serverAiAvailable);
+  useEffect(() => {
+    if (isNativeApp()) return;
+    let alive = true;
+    void refreshServerAiStatus().then(
+      (next) => {
+        if (alive) setStatus(next);
+      },
+      () => {
+        // refreshServerAiStatus never rejects — kept for safety
+      }
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return status;
+}
+
+/** Kicks off a background probe when nothing is known yet, so the next synchronous read is informed. */
+function warmServerAiStatus(): void {
+  if (isNativeApp()) return;
+  const c = serverAiStatusCache;
+  if (c && Date.now() - c.at <= c.ttl) return;
+  void refreshServerAiStatus().catch(() => undefined);
+}
+
+/**
+ * True when the app can chat right now: an enabled chat profile with a key on this device, OR a
+ * bundled server with a Gemini key. Synchronous — reads the last health answer; the first call on a
+ * web host starts a background probe so the answer is complete from the next call on.
+ */
+export function hasAnyChatAvailable(): boolean {
+  const status = serverAiAvailable();
+  if (!status.checked) warmServerAiStatus();
+  return status.aiConfigured || hasAnyProvider('chat');
+}
+
+/**
+ * True when the Live voice coach can run: a Gemini key on this device, OR a bundled server whose
+ * health reports `liveAvailable` (the relay then holds the key). Synchronous by design.
+ */
 export function hasGeminiLive(): boolean {
-  return getAiProfiles().some((p) => p.provider === 'gemini' && Boolean(p.apiKey));
+  const status = serverAiAvailable();
+  if (!status.checked) warmServerAiStatus();
+  return status.liveAvailable || getAiProfiles().some((p) => p.provider === 'gemini' && Boolean(p.apiKey));
+}
+
+// ---------------------------------------------------------------------------
+// Route detection
+// ---------------------------------------------------------------------------
+
+interface CachedRoute {
+  route: AiRoute;
+  at: number;
 }
 
 function getCachedRoute(): AiRoute | null {
   try {
-    const v = localStorage.getItem(ROUTE_CACHE_KEY);
-    return v === 'server' || v === 'direct' ? v : null;
+    const raw = localStorage.getItem(ROUTE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedRoute>;
+    if (parsed.route !== 'server' && parsed.route !== 'direct') return null;
+    // A cached "no server here" expires: the server may come back (deploy, network).
+    if (parsed.route === 'direct' && Date.now() - (Number(parsed.at) || 0) > DIRECT_ROUTE_REPROBE_MS) return null;
+    return parsed.route;
   } catch {
     return null;
   }
@@ -120,7 +300,9 @@ function getCachedRoute(): AiRoute | null {
 
 function cacheRoute(route: AiRoute): void {
   try {
-    localStorage.setItem(ROUTE_CACHE_KEY, route);
+    localStorage.setItem(ROUTE_CACHE_KEY, JSON.stringify({ route, at: Date.now() } satisfies CachedRoute));
+    // v1 cached a bare route forever — make sure it never comes back.
+    localStorage.removeItem(LEGACY_ROUTE_CACHE_KEY);
   } catch {
     // Storage unavailable — route detection simply runs again next time.
   }
@@ -131,9 +313,19 @@ export function resetAiRouteCache(): void {
   settingsCache = null;
   try {
     localStorage.removeItem(ROUTE_CACHE_KEY);
+    localStorage.removeItem(LEGACY_ROUTE_CACHE_KEY);
   } catch {
     // Ignore
   }
+}
+
+/**
+ * v6: forces the next AI call to probe the server again instead of trusting a cached `'direct'`
+ * (a static host answered "no server" up to ten minutes ago). Also drops the stale health answer.
+ */
+export function recheckServerRoute(): void {
+  resetAiRouteCache();
+  resetServerAiStatus();
 }
 
 /** Resolves which transport the next call should try first. */
@@ -158,7 +350,7 @@ export function getAiStatus(): {
     hasKey: configured > 0,
     native: isNativeApp(),
     profiles: configured,
-    ready: hasAnyProvider('chat'),
+    ready: hasAnyChatAvailable(),
   };
 }
 
@@ -172,7 +364,8 @@ export function getAiStatus(): {
 
 type ServerOutcome<T> = { ok: true; data: T } | { ok: false; fallback: boolean; error: AiError };
 
-async function callServer<T>(path: string, body: unknown, timeoutMs: number): Promise<ServerOutcome<T>> {
+/** One server attempt. Never caches the route — that is the caller's decision. */
+async function callServerOnce<T>(path: string, body: unknown, timeoutMs: number): Promise<ServerOutcome<T>> {
   const isGet = body === undefined;
   try {
     const res = await fetchWithTimeout(
@@ -203,7 +396,6 @@ async function callServer<T>(path: string, body: unknown, timeoutMs: number): Pr
       const code: AiErrorCode = res.status === 401 || res.status === 403 ? 'bad-key' : res.status === 429 ? 'rate-limit' : 'server';
       return { ok: false, fallback: false, error: new AiError(message, code, res.status) };
     }
-    cacheRoute('server');
     return { ok: true, data: data as T };
   } catch (err) {
     if (isOffline()) {
@@ -221,6 +413,39 @@ async function callServer<T>(path: string, body: unknown, timeoutMs: number): Pr
   }
 }
 
+/** Marks an attempt worth repeating: the connection dropped or the server hiccuped (500/502) — never a timeout, a 404/405/503 ("no server / not configured") or an auth/quota answer. */
+function isTransientServerOutcome<T>(outcome: ServerOutcome<T>): outcome is { ok: false; fallback: boolean; error: AiError } {
+  if (outcome.ok || !outcome.fallback) return false;
+  const { code, status } = outcome.error;
+  return code === 'network' || status === 500 || status === 502;
+}
+
+/**
+ * Calls the bundled server. v6: a transient failure (network blip, 500/502) gets ONE retry with a
+ * short backoff before the request falls back to direct mode.
+ */
+async function callServer<T>(path: string, body: unknown, timeoutMs: number): Promise<ServerOutcome<T>> {
+  try {
+    const outcome = await withRetry(
+      async (): Promise<ServerOutcome<T>> => {
+        const attempt = await callServerOnce<T>(path, body, timeoutMs);
+        if (isTransientServerOutcome(attempt) && !isOffline()) throw attempt.error;
+        return attempt;
+      },
+      { retries: 1, baseMs: 400, shouldRetry: isTransientError }
+    );
+    if (outcome.ok) cacheRoute('server');
+    return outcome;
+  } catch (err) {
+    // The retried attempt failed too — report it as the original kind of outcome.
+    if (err instanceof AiError) {
+      const fallback = err.code === 'network' || err.status === 500 || err.status === 502;
+      return { ok: false, fallback, error: err };
+    }
+    return { ok: false, fallback: true, error: new AiError('Could not reach the AI server.', 'network') };
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Capability routing
 // ---------------------------------------------------------------------------
@@ -234,21 +459,8 @@ export function capabilityFor(path: string, body?: Json): AiCapability {
   return 'chat';
 }
 
-/** v2 endpoints exist only on the device gateway — never probe the legacy Express server for them. */
-const V2_ONLY_PATHS = new Set([
-  '/api/coach/checkin',
-  '/api/medicine/analyze',
-  '/api/script/generate',
-  '/api/coach/plan-day',
-  '/api/coach/quit-review',
-  '/api/coach/phone-review',
-  '/api/coach/lines-batch',
-  // v3
-  '/api/coach/initiative',
-  '/api/coach/weekly-review',
-  '/api/workout/plan',
-  '/api/goal/breakdown',
-]);
+// v6: every `/api/*` path goes through the server first — the Express server implements the
+// v2/v3 JSON endpoints too (see server.ts runServerJson), so there is no "device-only" list any more.
 
 let transportPromise: Promise<typeof import('./aiTransport')> | null = null;
 function loadTransport(): Promise<typeof import('./aiTransport')> {
@@ -369,11 +581,12 @@ export async function fetchWeather(lat: number, lon: number): Promise<WeatherPay
  */
 export async function aiRequest<T = Json>(path: string, body?: Json, timeoutMs = DEFAULT_TIMEOUT_MS, opts: AiRequestOptions = {}): Promise<T> {
   const payload = body || {};
-  if (resolveAiRoute() === 'server' && !V2_ONLY_PATHS.has(path)) {
+  if (resolveAiRoute() === 'server') {
     const outcome = await callServer<T>(path, payload, timeoutMs);
     if (outcome.ok) return outcome.data;
     if (outcome.fallback) {
-      // No usable server behind this origin: switch to direct mode for future calls.
+      // No usable server behind this origin right now: go direct, and remember that — but only
+      // for DIRECT_ROUTE_REPROBE_MS, after which the server is probed again.
       cacheRoute('direct');
     } else {
       throw outcome.error;
@@ -394,7 +607,8 @@ export async function aiRequestBackground<T = Json>(path: string, body?: Json, t
 
 /** Lightweight connectivity test used by the Settings screen (routes through the normal rotation). */
 export async function testAiConnection(): Promise<{ ok: boolean; message: string; route: AiRoute }> {
-  resetAiRouteCache();
+  // A manual test re-probes the server instead of trusting a cached "no server" answer.
+  recheckServerRoute();
   const route = resolveAiRoute();
   try {
     const res = await aiRequest<{ text?: string; provider?: string }>(

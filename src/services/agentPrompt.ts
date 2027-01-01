@@ -1,8 +1,15 @@
 /**
  * Shared system prompt for the Core agent — used by every provider (Gemini, GLM, OpenRouter…).
  * `compact` trims the persona to save tokens on free tiers (Settings → Smart token use).
+ *
+ * v6: also the single home of the agent's tool protocol. The Express server and the Live coach
+ * hook build their instruction with `buildAgentSystemInstruction` (native tools), the direct
+ * transport with `buildAgentSystemPrompt` (text action blocks), and both share the same
+ * truth rules and the same "here is what the tools really did" turn.
  */
-import { buildActionProtocol } from './agentTools';
+import { AGENT_TOOLS, buildActionProtocol, type AgentToolDef } from './agentTools';
+import type { Json } from './aiCore';
+import { toneInstruction } from '../utils/strictness';
 
 export interface AgentPromptInput {
   name: string;
@@ -35,7 +42,38 @@ const PERSONA_COMPACT = [
   'Urge / bed-loop mentions → coach firmly AND call the matching tool (open_panic_reset, log_bed_escape, log_quit_craving).',
 ];
 
-export function buildAgentSystemPrompt(input: AgentPromptInput): string {
+/** Prompt line that makes the coach's voice follow the user's strictness level. */
+export function toneLine(level: unknown): string {
+  return toneInstruction(['relaxed', 'normal', 'hard', 'extreme'].includes(String(level)) ? (String(level) as 'relaxed' | 'normal' | 'hard' | 'extreme') : 'normal');
+}
+
+/** Prompt block with the remembered facts about the user (empty string when there are none). */
+export function memoryLine(memory: unknown): string {
+  const text = String(memory || '').trim().slice(0, 1200);
+  return text ? `What you know about the user (true — personalise with it, never invent facts about them):\n${text}` : '';
+}
+
+/**
+ * The tool protocol every Core agent follows, whatever transport carries the tools (native function
+ * declarations on the server / Live API, text action blocks on direct providers). A tool call is only
+ * EXECUTED after the reply reaches the app, so the model must never present a pending call as done.
+ */
+export const AGENT_TRUTH_RULES: readonly string[] = [
+  'TOOL PROTOCOL (non-negotiable):',
+  'Use a tool for EVERY state change — logging, adding, completing, editing or removing anything happens only through a tool call, never by describing it in text.',
+  'For read questions (what is due, what did I log, how much water today) use the list_* tools or get_today_summary instead of guessing from the conversation.',
+  'Never claim success before you have the real result: your tool calls are executed on the device after this reply, so describe what you are doing ("Logging 250 ml now") and do not say it is already done when it depends on matching an existing item.',
+  'When a title matches several existing items, ask the user which one they meant instead of picking one yourself.',
+  'Before deleting two or more items, ask the user to confirm the list first.',
+  'If a tool result reports ok=false or an error, say so plainly and offer the next step — never paper over a failure.',
+];
+
+export function buildToolProtocolRules(): string {
+  return AGENT_TRUTH_RULES.join('\n');
+}
+
+/** Persona + style + context lines shared by every prompt variant (no tool protocol yet). */
+function promptBody(input: AgentPromptInput): string[] {
   const persona = input.compact ? PERSONA_COMPACT : PERSONA_FULL;
   const style = input.talkative
     ? input.compact
@@ -59,8 +97,88 @@ export function buildAgentSystemPrompt(input: AgentPromptInput): string {
     input.tone || '',
     input.memory || '',
   ].filter(Boolean);
-  return [...persona, style, ...habits, '', buildActionProtocol(input.compact)].join('\n\n');
+  return [...persona, style, ...habits];
 }
+
+export function buildAgentSystemPrompt(input: AgentPromptInput): string {
+  return [...promptBody(input), '', buildActionProtocol(input.compact)].join('\n\n');
+}
+
+/** The request body of `/api/agent` as both transports receive it. */
+export interface AgentInstructionBody extends Json {
+  name?: string;
+  talkative?: boolean;
+  timeText?: string;
+  timeRule?: string;
+  weather?: string;
+  place?: string;
+  contextSummary?: string;
+  strictness?: unknown;
+  memory?: unknown;
+}
+
+/**
+ * System instruction for transports that hand the model NATIVE tool declarations (the Express
+ * server's `tools: AGENT_TOOLS`, the Live API's `functionDeclarations`): the shared persona and
+ * context plus the tool protocol. The text action-block protocol is left out on purpose — the
+ * model already has the tools themselves.
+ */
+export function buildAgentSystemInstruction(body: AgentInstructionBody, opts: { compact?: boolean } = {}): string {
+  const input: AgentPromptInput = {
+    name: String(body.name || 'friend'),
+    talkative: body.talkative !== false,
+    compact: Boolean(opts.compact),
+    timeText: String(body.timeText || ''),
+    timeRule: String(body.timeRule || ''),
+    weatherLine: String(body.weather || ''),
+    place: body.place !== undefined && body.place !== null ? String(body.place) : undefined,
+    snapshot: String(body.contextSummary || ''),
+    tone: toneLine(body.strictness),
+    memory: memoryLine(body.memory),
+  };
+  return [...promptBody(input), '', buildToolProtocolRules()].join('\n\n');
+}
+
+/** An entry of `actionResults`: what the app really did with one tool call. */
+export interface ActionResult {
+  name: string;
+  ok: boolean;
+  label?: string;
+  error?: string;
+  /** Titles of several matching items — the model must ask which one was meant. */
+  candidates?: unknown[];
+  /** A read tool's answer (list_*, get_today_summary) the reply should quote. */
+  output?: unknown;
+}
+
+/**
+ * The final user turn of the truthful tool loop: the app executed the model's tool calls and reports
+ * the real outcomes. Shared by the Express server and the direct transport so the model sees the
+ * same protocol on every route.
+ */
+export function buildToolResultsTurn(actionResults: unknown): string {
+  const results = Array.isArray(actionResults) ? actionResults : [];
+  let json: string;
+  try {
+    json = JSON.stringify(results);
+  } catch {
+    json = '[]';
+  }
+  return [
+    'The app executed your tool calls. Real results:',
+    json,
+    'Reply with the final spoken answer for the user. If anything failed or is ambiguous (candidates given), say so plainly and ask which one they meant. Never claim something was done when ok is false. If a result has an "output" field, answer using it.',
+  ].join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// Live API tool declarations — the single converter lives next to the tool
+// definitions in agentTools.ts, so every transport (server relay and direct
+// client) produces identical declarations.
+// ---------------------------------------------------------------------------
+
+export { toLiveFunctionDeclarations } from './agentTools';
+export type { LiveFunctionDeclaration } from './agentTools';
 
 /** Short "what are you doing?" question the coach asks at check-ins. */
 export const CHECKIN_QUESTIONS = [

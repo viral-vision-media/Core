@@ -28,7 +28,7 @@ import {
   EXERCISES,
   ExerciseSpec,
 } from '../components/ExerciseAnimation';
-import { useGeminiLiveCoach } from '../hooks/useGeminiLiveCoach';
+import { useCoach } from '../coach/CoachProvider';
 import {
   CoreData,
   ProofCategory,
@@ -326,24 +326,33 @@ export const GymPage: React.FC<GymPageProps> = ({
     stateRef.current = challengeState;
   }, [challengeState]);
 
-  // Real-Time Bidirectional Gemini 4 Live AI Trainer
-  const liveTrainer = useGeminiLiveCoach({
-    voiceName: data.settings.voiceName,
-    onUserTranscript: (chunk) => {
-      const cmd = parseWorkoutVoiceCommand(chunk);
-      if (cmd?.type === 'pause') pauseChallenge(false);
-      else if (cmd?.type === 'rest_two_min') pauseChallenge(true);
-      else if (cmd?.type === 'resume') startOrResumeChallenge();
-      else if (cmd?.type === 'finish_set') saveSet(true);
-      else if (cmd?.type === 'set_count' && cmd.value) startOrResumeChallenge(cmd.value);
-    },
-    onModelTranscript: (chunk) => {
-      setCoachBanner((prev) => {
-        const next = `${prev.length > 90 ? '' : `${prev} `}${chunk}`.trim();
-        return next.slice(-160);
-      });
-    },
-  });
+  // v6: the Gym shares the ONE always-on Live session (CoachProvider) — starting the trainer here no
+  // longer opens a second WebSocket that fights the Coach page, and it survives leaving the Gym.
+  const coach = useCoach();
+  const { addModelTranscriptListener, addUserTranscriptListener, sendLiveCue } = coach;
+  const liveTrainer = useMemo(() => ({ isLive: coach.isLive, sendTextCue: sendLiveCue }), [coach.isLive, sendLiveCue]);
+  useEffect(
+    () =>
+      addModelTranscriptListener((chunk) => {
+        setCoachBanner((prev) => {
+          const next = `${prev.length > 90 ? '' : `${prev} `}${chunk}`.trim();
+          return next.slice(-160);
+        });
+      }),
+    [addModelTranscriptListener]
+  );
+  // Voice commands ("pause", "rest two minutes", "finish set", "20") read the latest callbacks
+  // through a ref so the subscription is registered exactly once.
+  const workoutCmdRef = useRef<(chunk: string) => void>(() => undefined);
+  workoutCmdRef.current = (chunk) => {
+    const cmd = parseWorkoutVoiceCommand(chunk);
+    if (cmd?.type === 'pause') pauseChallenge(false);
+    else if (cmd?.type === 'rest_two_min') pauseChallenge(true);
+    else if (cmd?.type === 'resume') startOrResumeChallenge();
+    else if (cmd?.type === 'finish_set') saveSet(true);
+    else if (cmd?.type === 'set_count' && cmd.value) startOrResumeChallenge(cmd.value);
+  };
+  useEffect(() => addUserTranscriptListener((chunk) => workoutCmdRef.current(chunk)), [addUserTranscriptListener]);
 
   // v5: the AI voice counts your reps. Numbers 1–40 are generated once per session in the
   // background so the count is instant from the first tap; motivation is generated live at milestones.
@@ -753,23 +762,22 @@ export const GymPage: React.FC<GymPageProps> = ({
   };
 
   const toggleLiveTrainer = () => {
-    if (liveTrainer.isLive) {
-      liveTrainer.disconnect();
+    if (coach.isLive) {
+      coach.stopLive();
       return;
     }
     const sysInstruction = [
-      `You are ${data.settings.name}'s real-time personal male trainer during a workout inside Core.`,
-      `Current discipline: ${selected.category}. Current exercise: ${selected.name} (${selected.muscle}).`,
+      `The user is mid-workout in the Core Gym. Discipline: ${selected.category}. Exercise: ${selected.name} (${selected.muscle}).`,
       `Target: ${targetSets} sets of ${targetReps} ${selected.unit}.`,
       selected.category === 'Bed Workout'
         ? 'Speak calmly, soothingly, and help them unwind, breathe, and decompress tension right on bed.'
         : 'Speak with crisp athletic energy, real human warmth, form tips, breathing rhythm reminders, and fierce motivation. Keep turns punchy (1-3 sentences) so you feel responsive mid-set.',
-    ].join('\n');
+    ].join(' ');
 
-    liveTrainer.connect(
-      sysInstruction,
-      `Greet ${data.settings.name} quickly and hype them up for ${selected.name}.`
-    );
+    coach.startLive({
+      id: 'workout',
+      instruction: sysInstruction,
+    });
   };
 
   const handleQuickCmdSubmit = (e: React.FormEvent) => {
@@ -928,7 +936,7 @@ export const GymPage: React.FC<GymPageProps> = ({
             }`}
           >
             <Radio className={`w-4 h-4 ${liveTrainer.isLive ? 'animate-pulse' : ''}`} />
-            {liveTrainer.status === 'connecting'
+            {coach.liveStatus === 'connecting'
               ? 'Connecting AI…'
               : liveTrainer.isLive
               ? 'Live AI Trainer ON'
@@ -1070,19 +1078,19 @@ export const GymPage: React.FC<GymPageProps> = ({
             <Sparkles className={`w-4 h-4 shrink-0 mt-0.5 ${liveTrainer.isLive ? 'text-emerald-400 animate-pulse' : 'text-teal-400'}`} />
             <div className="flex-1 min-w-0">
               <p className="text-xs font-medium leading-snug text-teal-100">
-                {liveTrainer.error || coachBanner}
+                {coach.liveError || coachBanner}
               </p>
               {liveTrainer.isLive && (
                 <div className="mt-1.5 flex items-center gap-2 text-[11px] font-mono text-emerald-300">
                   <span>
-                    {liveTrainer.status === 'speaking'
+                    {coach.liveStatus === 'speaking'
                       ? 'AI speaking (interrupt anytime)…'
                       : 'Listening live to your voice & breath…'}
                   </span>
                   <div className="w-16 h-1.5 rounded-full bg-slate-800 overflow-hidden">
                     <div
                       className="h-full bg-emerald-400 transition-all duration-75"
-                      style={{ width: `${Math.round(liveTrainer.micLevel * 100)}%` }}
+                      style={{ width: `${Math.round(coach.liveMicLevel * 100)}%` }}
                     />
                   </div>
                 </div>

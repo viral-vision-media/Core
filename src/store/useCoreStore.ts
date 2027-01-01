@@ -72,7 +72,7 @@ import { accentMetaColor, applyAccent } from '../utils/accents';
 import { encryptText, isEncryptedBackup } from '../utils/secureBackup';
 import { deleteProofImage, saveProofImage } from '../utils/mediaDb';
 import { resetAiRouteCache } from '../services/ai';
-import { ensurePresetProfile, ensureTtsPresets, migrateLegacyGeminiKey } from '../services/aiProfiles';
+import { ensurePresetProfile, ensureProfileModelsMigrated, ensureTtsPresets, migrateLegacyGeminiKey } from '../services/aiProfiles';
 import { coachVoiceIds, DEFAULT_VOICE_ID } from '../services/voices';
 import { playSfx } from '../utils/sfx';
 import { compactForStorage, mirrorRead, mirrorWrite } from '../utils/storageMirror';
@@ -446,9 +446,15 @@ export function useCoreStore() {
   }, []);
 
   // v2: the v1 single Gemini key becomes a Gemini profile once (the gateway only reads profiles).
+  // v6: this is also the hook that brings an existing install up to the current release defaults —
+  // model ids the release replaced (ensureProfileModelsMigrated, respects customised ids), the
+  // built-in Gemini key and the built-in coach voice (both re-apply only when their key set
+  // changed and the user has not removed them). The TTS engine and coach voice defaults are applied
+  // by normalizeCoreData unless the user chose their own (ttsEngineChosen / voicePicked).
   useEffect(() => {
     if (data.settings.aiProfilesMigrated) return;
     migrateLegacyGeminiKey(data.settings.geminiApiKey);
+    ensureProfileModelsMigrated();
     // v5: a built-in key so the AI works on first launch (only when the user has no key of their own).
     ensurePresetProfile();
     // v5.4: the built-in coach voice (Speechify) — voice-only profiles, added once per key set.

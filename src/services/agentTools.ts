@@ -1,7 +1,8 @@
 import { CHALLENGE_TEMPLATES } from '../utils/challengeEngine';
-// Agent tool definitions shared by the Express server (server.ts) and the in-app gateway
-// (src/services/ai.ts). Keep this list in sync with the action executor in App.tsx
-// (executeAgentActions) and with src/utils/agentExecutor.ts (pure helpers).
+// Agent tool definitions shared by the Express server (server.ts), the in-app gateway
+// (src/services/ai.ts) and the Gemini Live coach (toLiveFunctionDeclarations below). The list is
+// kept in sync with the action executor (src/services/agentExecutor.ts) by
+// tests/v6-agent-tools.test.ts: every tool here must have a handler there and vice versa.
 
 export interface AgentToolParam {
   type: 'string' | 'number' | 'boolean' | 'array' | 'object';
@@ -132,6 +133,18 @@ const PARAM_HINTS: Record<string, string> = {
   level: 'relaxed|normal|hard|extreme',
   planGoal: 'strength|fatloss|flexibility|endurance',
   planLevel: 'beginner|intermediate|advanced',
+  // v6 — editing, reading and navigation
+  newTitle: 'string new title (replaces the old one)',
+  dueDate: 'YYYY-MM-DD, or "today" / "tomorrow" / "next monday" / a weekday name',
+  goalMatch: 'string (keywords of an existing goal title)',
+  mealMatch: 'string (keywords of the meal description; omit = most recent meal today)',
+  current: 'number new current progress',
+  includeCompleted: 'boolean (default false)',
+  limit: 'number max items (default 20)',
+  includeDoneToday: 'boolean (default true)',
+  onlyEnabled: 'boolean (default false)',
+  page: 'string page name in plain words, e.g. "my tasks", "gym", "medicines"',
+  modal: 'checkin|panic|alarm_test',
 };
 
 function tool(
@@ -173,7 +186,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   enumTool('add_habit', 'Create a new habit. frequency: daily (default) = every day; weekly / monthly = target times per week / month.', { title: S, category: S, type: S, target: N, unit: S, frequency: S }, { category: ['Health', 'Mind', 'Work', 'Growth'], frequency: ['daily', 'weekly', 'monthly'] }, ['title', 'category']),
   enumTool('set_habit_frequency', 'Change how often an existing habit is due (daily / weekly / monthly = times per period).', { titleMatch: S, frequency: S, target: N }, { frequency: ['daily', 'weekly', 'monthly'] }, ['titleMatch', 'frequency']),
   tool('toggle_habit', 'Mark an existing habit completed or incomplete for today by matching its title.', { titleMatch: S, completed: B }, ['titleMatch', 'completed']),
-  tool('add_task', 'Create a new to-do task (due today unless a date is given).', { title: S, priority: S, category: S }, ['title']),
+  tool('add_task', 'Create a new to-do task (due today unless a date is given).', { title: S, priority: S, category: S, dueDate: S }, ['title']),
   tool('make_todo_list', 'Create several to-do tasks in one call (e.g. the user lists their day). `items` is a JSON array of strings; priority and due date optional.', { items: A, priority: S, dueDate: S }, ['items']),
   tool('build_routine', 'Create a Morning or Evening routine from a list of steps (each "title:minutes"). E.g. the user says their morning flow in one sentence.', { period: S, steps: A }, ['period', 'steps']),
   tool('motivate_me', 'Hit the user with one hard-hitting motivational quote picked for this exact moment (state why it applies now in one clause first).', { focus: S }, []),
@@ -251,6 +264,22 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   // ---- v5.5 challenges ----
   tool('challenge_checkin', 'Check in today for an active challenge (its timer runs from the start day). rest=true takes a rest day on a flexible challenge.', { challengeMatch: S, rest: B }, []),
   tool('start_challenge', 'Start a challenge today — the timer starts now. template: one of ' + CHALLENGE_TEMPLATES.map((t) => t.title).join(', ') + '. Or pass title/days/rules for a custom one.', { template: S, title: S, days: N, rules: S }, ['template']),
+  // ---- v6: edit what already exists ----
+  tool('update_task', 'Edit an existing to-do task found by its title: rename, re-prioritise, reschedule (dueDate), recategorise or reopen/mark done. Only the given fields change.', { titleMatch: S, newTitle: S, priority: S, dueDate: S, category: S, completed: B }, ['titleMatch']),
+  enumTool('update_habit', 'Edit an existing habit found by its title: rename, recategorise, change target/unit or how often it is due. Only the given fields change.', { titleMatch: S, newTitle: S, category: S, target: N, unit: S, frequency: S }, { category: ['Health', 'Mind', 'Work', 'Growth'], frequency: ['daily', 'weekly', 'monthly'] }, ['titleMatch']),
+  enumTool('update_reminder', 'Edit an existing reminder found by its title: rename, move the time ("7pm" or "19:00"), change weekdays, turn it on/off, recategorise, rewrite the coaching note or the repeat interval. Only the given fields change.', { titleMatch: S, newTitle: S, time: S, repeatDays: A, enabled: B, category: S, aiNote: S, intervalMinutes: N }, { category: ['Water', 'Breathing', 'Gym', 'Focus', 'Sleep', 'Stoic', 'Meal', 'Care', 'Room', 'Wake', 'Posture', 'Medicine', 'Activity', 'General'] }, ['titleMatch']),
+  tool('update_journal', 'Edit today\'s journal reflection in place (creates today\'s entry when there is none): win, lesson, gratitude, note, mood.', { win: S, lesson: S, gratitude: S, note: S, mood: N }),
+  enumTool('edit_meal', 'Correct a meal that was already logged today (default: the most recent one) — description, calories, macros or type. Only the given fields change.', { mealMatch: S, description: S, calories: N, proteinGrams: N, carbsGrams: N, fatGrams: N, type: S }, { type: ['Breakfast', 'Lunch', 'Dinner', 'Snack'] }),
+  tool('update_goal', 'Edit an existing goal found by its title: rename it, change the target number, or set the current progress.', { goalMatch: S, title: S, target: N, current: N }, ['goalMatch']),
+  // ---- v6: read ----
+  tool('get_today_summary', 'Read everything about today in one compact text block (habits, water, sleep, mood, focus, meals, open tasks, reminders, medicines, missed items). Answer from the returned text — never guess numbers.', {}),
+  tool('list_tasks', 'List to-do tasks (open ones by default) as spoken-friendly lines.', { includeCompleted: B, limit: N }),
+  tool('list_habits', 'List habits with their progress for today.', { includeDoneToday: B }),
+  tool('list_reminders', 'List reminders with time, schedule and category.', { onlyEnabled: B, category: S }),
+  // ---- v6: navigation, modals, undo ----
+  tool('navigate_to', 'Open a page of the Core app described in plain words ("my tasks", "gym", "medicines", "coach", "home" …).', { page: S }, ['page']),
+  enumTool('open_modal', 'Open a system dialog: the "what are you doing?" check-in card or the 90-second Panic Reset, or run a test of the wake alarm.', { modal: S }, { modal: ['checkin', 'panic', 'alarm_test'] }, ['modal']),
+  tool('undo_last_action', 'Undo the most recent change the coach made (one step).', {}),
 ];
 
 export type AgentToolName =
@@ -270,7 +299,11 @@ export type AgentToolName =
   // v3
   | 'remember_fact' | 'forget_fact' | 'add_stake' | 'remove_stake' | 'log_stake' | 'add_reward' | 'claim_reward'
   | 'log_fast' | 'set_fasting' | 'set_strictness' | 'plan_day' | 'break_down_goal' | 'build_workout_plan'
-  | 'start_nap' | 'add_shopping' | 'remove_shopping' | 'weekly_review';
+  | 'start_nap' | 'add_shopping' | 'remove_shopping' | 'weekly_review'
+  // v6
+  | 'update_task' | 'update_habit' | 'update_reminder' | 'update_journal' | 'edit_meal' | 'update_goal'
+  | 'get_today_summary' | 'list_tasks' | 'list_habits' | 'list_reminders'
+  | 'navigate_to' | 'open_modal' | 'undo_last_action';
 
 /** Every tool name the model is allowed to call — used to validate model output. */
 export const AGENT_TOOL_NAMES = new Set<string>(AGENT_TOOLS.map((t) => t.name));
@@ -306,13 +339,34 @@ export function buildActionProtocol(compact: boolean): string {
   ].join('\n');
 }
 
+/**
+ * Params that text-protocol models sometimes emit as strings. Every `number` / `boolean` property of
+ * AGENT_TOOLS is included automatically; the explicit list keeps params the executor reads but the
+ * older tool definitions do not declare (boostGain, bedtime…).
+ */
+const NUMERIC_PARAMS = new Set<string>([
+  'amountMl', 'minutes', 'hours', 'pages', 'delta', 'amount', 'steps', 'value', 'stock', 'reps', 'sets', 'cycles',
+  'weightKg', 'waistCm', 'chestCm', 'armsCm', 'minutesPerDay', 'nudgeMinutes', 'foodOffsetMinutes', 'dailyLimitMinutes',
+  'requirementValue', 'targetHours', 'boostGain', 'intervalMinutes', 'mood', 'energy', 'quality',
+]);
+const BOOLEAN_PARAMS = new Set<string>(['completed', 'done', 'enabled', 'hardUnlock', 'rest']);
+for (const def of AGENT_TOOLS) {
+  for (const [key, param] of Object.entries(def.parameters.properties)) {
+    if (param.type === 'number') NUMERIC_PARAMS.add(key);
+    else if (param.type === 'boolean') BOOLEAN_PARAMS.add(key);
+  }
+}
+
 function coerceArgs(raw: unknown): Record<string, unknown> {
   if (!raw || typeof raw !== 'object') return {};
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     if (v === null || v === undefined) continue;
-    if (typeof v === 'string' && /^\d+(\.\d+)?$/.test(v) && ['amountMl', 'minutes', 'hours', 'pages', 'delta', 'amount', 'steps', 'value', 'stock', 'reps', 'sets', 'cycles', 'weightKg', 'waistCm', 'chestCm', 'armsCm', 'minutesPerDay', 'nudgeMinutes', 'foodOffsetMinutes', 'dailyLimitMinutes', 'requirementValue', 'targetHours'].includes(k)) {
+    if (typeof v === 'string' && /^\d+(\.\d+)?$/.test(v) && NUMERIC_PARAMS.has(k)) {
       out[k] = Number(v);
+    } else if (typeof v === 'string' && BOOLEAN_PARAMS.has(k)) {
+      const s = v.trim().toLowerCase();
+      out[k] = s === 'true' || s === 'yes' || s === '1' ? true : s === 'false' || s === 'no' || s === '0' ? false : v;
     } else {
       out[k] = v;
     }
@@ -382,4 +436,39 @@ export function stripActions(text: string): string {
   const idx = text.indexOf(ACTION_MARKER);
   const cleaned = idx !== -1 ? text.slice(0, idx) : text;
   return cleaned.replace(/```(?:json)?/gi, '').replace(/\s+$/, '').trim();
+}
+
+/** One tool in the Gemini Live `functionDeclarations` shape (`tools: [{ functionDeclarations }]`). */
+export interface LiveFunctionDeclaration {
+  name: string;
+  description: string;
+  parameters: {
+    type: 'OBJECT';
+    properties: Record<string, { type: string; description?: string; enum?: string[]; items?: { type: string } }>;
+    required: string[];
+    propertyOrdering?: string[];
+  };
+}
+
+/**
+ * AGENT_TOOLS converted to the Gemini Live `Schema` shape: property types are UPPERCASE
+ * ('STRING' | 'NUMBER' | 'BOOLEAN' | 'ARRAY'), arrays carry `items`, and the prompt-only
+ * `required?: boolean` flag of AgentToolParam is never included (Live rejects unknown fields).
+ */
+export function toLiveFunctionDeclarations(): LiveFunctionDeclaration[] {
+  return AGENT_TOOLS.map((def) => {
+    const properties: LiveFunctionDeclaration['parameters']['properties'] = {};
+    const propertyOrdering: string[] = [];
+    for (const [key, param] of Object.entries(def.parameters.properties)) {
+      const prop: LiveFunctionDeclaration['parameters']['properties'][string] = { type: param.type.toUpperCase() };
+      if (param.description) prop.description = param.description;
+      if (param.enum) prop.enum = [...param.enum];
+      if (param.type === 'array') prop.items = { type: (param.items?.type || 'string').toUpperCase() };
+      properties[key] = prop;
+      propertyOrdering.push(key);
+    }
+    const parameters: LiveFunctionDeclaration['parameters'] = { type: 'OBJECT', properties, required: [...def.parameters.required] };
+    if (propertyOrdering.length) parameters.propertyOrdering = propertyOrdering;
+    return { name: def.name, description: def.description, parameters };
+  });
 }

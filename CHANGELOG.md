@@ -1,5 +1,46 @@
 # Changelog
 
+## v6.0.0 — voice that follows you everywhere, a Live coach that actually controls Core
+
+### Voice stays on when you change pages
+- **One voice session for the whole app.** The Live session, Voice Talk, the microphone, audio playback and the transcript now live in an always-on coach at the app root (`CoachProvider`). Before, the Coach page owned them and unmounted the moment you opened any other page, which cut the microphone and the socket mid-sentence.
+- **A floating mini voice bar** on every other page while voice is running: status, live mic level, the coach's live subtitle, pause/unmute mic, interrupt, switch between Live Call and Voice Talk, undo the last action, end the session — and tap it to jump back to the Coach page. It sits above the dock and the music mini player.
+- **The Gym shares the same session.** "Live Mic" in the Gym used to open a second Live session that fought the Coach page for the microphone; it now starts the one session in trainer mode (with the exercise, sets and reps as context) and keeps your voice commands ("pause", "rest two minutes", "finish set", a number) working.
+- **Auto-reconnect with exponential backoff** (1.2 s → 30 s, up to 6 tries) when the socket or the microphone drops on a tab switch or a weak network, with a visible "Reconnecting (try n)" state. While the tab is hidden no attempts are burned; coming back resumes the audio contexts and reconnects.
+- **Pause Mic is not End Session.** Mute keeps the session open while you browse or think; the orb and the bar show "Muted — mic paused".
+- **Reminders ride the live session**: when Live is open, a reminder is handed to the live coach as a cue instead of a second TTS voice talking over the conversation.
+
+### The Live coach can now do things
+- **Tools in Live.** Every Core tool is declared to Gemini Live (on the relay and in direct mode). The model's `toolCall` is executed against your real data with the same executor the text chat uses, the result is shown as a toast and in the action log, and the real outcome is sent back so the coach confirms what actually happened.
+- **It never claims a success that did not happen.** Tool results are structured: `ok`, `not_found`, `ambiguous` (with the matching candidates), `pending_confirmation`. The system prompt forbids "Done!" before a result says so and tells the coach to ask which item when a title matches several.
+- **Text chat tells the truth too.** `/api/agent` no longer answers the model with a fake `{ok:true}`: the app executes the tools, and when something failed, was ambiguous, or a read tool returned data, a short follow-up turn lets the model phrase the real outcome. Every tool result shows under the reply (✓ done, ⚠ not found + "Which one: …").
+- **Bulk deletes ask first.** Two or more removals in one turn (or "clear all") are held until you tap Confirm on the Coach page or in the floating bar; the coach waits for that tap and confirms afterwards. One removal you clearly asked for goes through.
+- **Undo.** "Undo that" / "cancel what you just added" (`undo_last_action`) and an Undo button on the last change — tasks, habits, reminders, meals, counters, logs and more keep an inverse.
+- **New tools**: `update_task`, `update_habit`, `update_reminder`, `update_journal`, `edit_meal`, `update_goal`, `get_today_summary`, `list_tasks`, `list_habits`, `list_reminders`, `navigate_to` ("open my tasks", "go to the gym", "show medicines"), `open_modal` (check-in, panic reset, alarm test), `undo_last_action`.
+- **It knows what you are looking at.** When you switch pages during a Live session the model receives a silent `[screen]` cue with the page and its items, so "mark this one done" on the Tasks or Medicines page resolves against live data instead of the snapshot taken at connect time.
+- **Action log** on the Coach page (and the bar's last line): every change the coach made, with source (live / chat) and an Undo button.
+- Every tool in `AGENT_TOOLS` is verified to have an executor handler by a test, so nothing silently fails in either chat or Live.
+
+### Voice UX
+- **Mode switcher** on the Coach page: Live Call (real-time Gemini with tools) ↔ Voice Talk (turn-based, any provider) from one control; switching ends the other mode cleanly so they never share the microphone.
+- **Distinct states**: Muted, Reconnecting, Connecting, Doing it (tool running), Speaking, Listening, Thinking — on the orb, the bar and the Gym.
+- **Concise by default mid-task**: during a workout (or with "Concise" on) the Live coach keeps turns to 1–3 sentences.
+- Music ducks under the Live coach's voice and comes back when it stops.
+- Fixed: interrupting the Live coach no longer lets the rest of that turn's audio start playing again; a voice failure during a streamed reply never wipes the text reply; Voice Talk shows "listening" immediately and re-arms without a stale "speaking" gate; the barge-in recognizer no longer re-arms forever after an abort.
+
+### Server, models and TTS
+- `/ws/live` relay: sends `ready` only after the Gemini session is really connected (opening cues and early audio are queued, not dropped), a 25 s ping heartbeat with a 70 s timeout, real close codes/reasons, `tool_call` / `tool_response` round-trip with an 8 s guard, and `audio/pcm` + `audio/l16`.
+- `withRetry` (exponential backoff + jitter) on every Gemini call; `/api/health` reports `aiConfigured`, `speechifyConfigured`, `ttsAvailable`, `sttAvailable`, `liveAvailable` and the tool count; the Settings panel shows a "Server AI ready" badge and enables Test.
+- The 11 missing endpoints (`/api/coach/checkin`, `/api/medicine/analyze`, `/api/script/generate`, `/api/coach/plan-day`, `/api/coach/quit-review`, `/api/coach/phone-review`, `/api/coach/lines-batch`, `/api/coach/initiative`, `/api/coach/weekly-review`, `/api/workout/plan`, `/api/goal/breakdown`) are implemented on the server, so they work without a device key.
+- Current model ids (`gemini-helium`, `gemini-3.8-flash-lite-tts` with `gemini-3.8-flash-tts` as fallback, `gemini-3.5-transcribe`, `gemini-4-live`) with automatic migration of stale saved ids on existing installs.
+- TTS: `/api/voice/speak` and the direct client return full metadata (`audioBase64`, `mimeType`, `words`, `chars`, `voice`, `provider`), detect WAV/MP3 versus raw PCM so headers are never doubled, and accept an optional server-side Speechify key. The fallback voice is never cached under the requested voice's key again.
+- `metadata.json` requests the `microphone` and `camera` frame permissions (Start Live no longer fails on the packaged app).
+- `recordUntil` no longer cuts off mid-sentence after 1.5 s (real clock timing, `speechLevel 0.06`, `minSpeechMs 450`), `listen()` fires `onEnd` at most once, and `listenWithFallback` transcribes through the provider when the browser speech engine is missing.
+
+### Also
+- `coach/CoachProvider.tsx`, `coach/FloatingVoiceBar.tsx`, `coach/livePrompt.ts`, `coach/snapshot.ts`, `coach/voiceState.ts`, `coach/bridge.ts`, `services/agentPrompt.ts`, `utils/retry.ts`, `utils/audioFormat.ts`.
+- Tests: see the summary line at the end of this release.
+
 ## v5.6.0 — the voice pool that shows its fuel, a coach that talks at the right moments, the Journey page
 
 ### Voice — "never runs out" is now measured

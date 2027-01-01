@@ -4,6 +4,7 @@ import type { ActivityVerdict, UserSettings } from '../types/core';
 import { aiRequest } from '../services/ai';
 import { CHECKIN_QUESTIONS } from '../services/agentPrompt';
 import { speakCoachSpeech } from '../utils/audio';
+import { listenWithFallback } from '../utils/speech';
 import { wall } from '../utils/clock';
 
 const QUICK_ANSWERS = ['Working / studying', 'Training', 'Scrolling', 'Watching videos', 'Eating', 'Resting', 'Chores', 'In bed'];
@@ -107,30 +108,30 @@ export const CoachCheckInModal: React.FC<CoachCheckInModalProps> = ({ open, prom
       setListening(false);
       return;
     }
-    const SR = (window as unknown as { SpeechRecognition?: new () => SpeechRecognitionLike; webkitSpeechRecognition?: new () => SpeechRecognitionLike }).SpeechRecognition || (window as unknown as { webkitSpeechRecognition?: new () => SpeechRecognitionLike }).webkitSpeechRecognition;
-    if (!SR) {
+    // v6: the browser's recognizer when it exists, otherwise a recording transcribed by the AI
+    // provider — the same onFinal / onEnd contract either way.
+    const session = listenWithFallback(
+      'en-US',
+      {
+        onFinal: (t) => {
+          setText(t);
+          setListening(false);
+          void submit(t);
+        },
+        onError: (message) => setError(message),
+        onEnd: () => setListening(false),
+        onStart: () => {
+          setError('');
+          setListening(true);
+        },
+      },
+      { silenceMs: 1400, maxMs: 20_000 }
+    );
+    if (!session) {
       setError('Voice typing is not available in this browser — type your answer.');
       return;
     }
-    try {
-      const reco = new SR();
-      reco.lang = 'en-US';
-      reco.interimResults = false;
-      reco.maxAlternatives = 1;
-      reco.onresult = (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => {
-        const t = e.results[0][0].transcript;
-        setText(t);
-        setListening(false);
-        void submit(t);
-      };
-      reco.onerror = () => setListening(false);
-      reco.onend = () => setListening(false);
-      recoRef.current = reco;
-      setListening(true);
-      reco.start();
-    } catch {
-      setError('Could not start the microphone.');
-    }
+    recoRef.current = session;
   };
 
   return (
@@ -205,13 +206,3 @@ export const CoachCheckInModal: React.FC<CoachCheckInModalProps> = ({ open, prom
   );
 };
 
-interface SpeechRecognitionLike {
-  lang: string;
-  interimResults: boolean;
-  maxAlternatives: number;
-  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onerror: (() => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}

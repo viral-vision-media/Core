@@ -14,7 +14,7 @@ import {
   AiProfileUsage,
   AiRouterSettings,
 } from '../types/core';
-import { AI_MODELS } from './aiModels';
+import { AI_MODELS, isStaleModelId, type AiModelKey } from './aiModels';
 import { PRESET_GEMINI_API_KEY, PRESET_SPEECHIFY_KEYS, presetSpeechifySignature } from './presetKey';
 import { SPEECHIFY_API_BASE, SPEECHIFY_DEFAULT_FORMAT, SPEECHIFY_DEFAULT_MODEL } from './voices';
 import { toDateKey } from '../utils/date';
@@ -288,11 +288,65 @@ function normalizeProfile(p: AiProfile): AiProfile {
 }
 
 // ---------------------------------------------------------------------------
+// v6 model-id migration (pure — unit-tested)
+// ---------------------------------------------------------------------------
+
+/** Profile fields that hold a Gemini model id, and the `AI_MODELS` key a stale value becomes. */
+const PROFILE_MODEL_FIELDS: ReadonlyArray<{ field: 'model' | 'ttsModel' | 'sttModel'; target: AiModelKey }> = [
+  { field: 'model', target: 'text' },
+  { field: 'ttsModel', target: 'tts' },
+  { field: 'sttModel', target: 'transcribe' },
+];
+
+/**
+ * Rewrites every Gemini profile whose model id came from an earlier release (`STALE_MODEL_IDS`) to
+ * the current id — the chat model to `AI_MODELS.text`, speech-to-text to `AI_MODELS.transcribe`,
+ * TTS to `AI_MODELS.tts`. Profiles of other providers are never touched. Returns the SAME object
+ * when nothing needed changing, so callers can cheaply tell whether to persist.
+ */
+export function migrateProfileModels(store: AiProfileStore): AiProfileStore {
+  let changed = false;
+  const profiles = store.profiles.map((p) => {
+    if (p.provider !== 'gemini') return p;
+    let next: AiProfile | null = null;
+    for (const { field, target } of PROFILE_MODEL_FIELDS) {
+      const value = p[field];
+      if (!isStaleModelId(value)) continue;
+      next = next ?? { ...p };
+      next[field] = AI_MODELS[target];
+    }
+    if (next) changed = true;
+    return next ?? p;
+  });
+  return changed ? { ...store, profiles } : store;
+}
+
+/**
+ * Applies `migrateProfileModels` to the stored profiles and persists the result. Idempotent: once
+ * an id has been rewritten it is no longer stale, so this runs exactly once per stale id per install.
+ */
+export function ensureProfileModelsMigrated(): boolean {
+  const store = load();
+  const next = migrateProfileModels(store);
+  if (next === store) return false;
+  persist(next);
+  return true;
+}
+
+// ---------------------------------------------------------------------------
 // Persistence + subscription
 // ---------------------------------------------------------------------------
 
 let cache: AiProfileStore | null = null;
 const listeners = new Set<() => void>();
+
+function writeStorage(next: AiProfileStore): void {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(next));
+  } catch {
+    // Storage unavailable — keep the in-memory copy for this session.
+  }
+}
 
 function load(): AiProfileStore {
   if (cache) return cache;
@@ -302,17 +356,20 @@ function load(): AiProfileStore {
   } catch {
     store = EMPTY_STORE;
   }
+  // v6: profiles saved by an earlier release carry replaced model ids — rewrite them on the way in
+  // and persist at once, so every existing install is fixed on its first launch after the update.
+  const migrated = migrateProfileModels(store);
+  if (migrated !== store) {
+    store = migrated;
+    writeStorage(store);
+  }
   cache = store;
   return store;
 }
 
 function persist(next: AiProfileStore): void {
   cache = next;
-  try {
-    localStorage.setItem(STORE_KEY, JSON.stringify(next));
-  } catch {
-    // Storage unavailable — keep the in-memory copy for this session.
-  }
+  writeStorage(next);
   listeners.forEach((l) => l());
 }
 

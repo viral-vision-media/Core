@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, Check, ChevronDown, Eye, EyeOff, KeyRound, Plus, RefreshCw, Trash2, Zap } from 'lucide-react';
 import type { AiCapability, CoreData, UserSettings } from '../types/core';
 import { AI_PRESETS, addAiProfile, createProfileFromPreset, getDailyUsage, moveAiProfile, removeAiProfile, resetAiUsage, updateAiProfile, useAiProfiles, voiceCharsThisMonth } from '../services/aiProfiles';
-import { resetAiRouteCache, testAiConnection, testAiProfile, getAiUsageSummary } from '../services/ai';
+import { recheckServerRoute, testAiConnection, testAiProfile, getAiUsageSummary, useServerAiStatus } from '../services/ai';
 import { toDateKey } from '../utils/date';
 import { SPEECHIFY_DEFAULT_FORMAT, SPEECHIFY_DEFAULT_MODEL, SPEECHIFY_MODELS } from '../services/voices';
 
@@ -36,6 +36,8 @@ interface AiProvidersPanelProps {
  */
 export const AiProvidersPanel: React.FC<AiProvidersPanelProps> = ({ data, onUpdateSettings }) => {
   const { profiles, usage } = useAiProfiles();
+  // v6: is the bundled server (with its own key) behind this origin? Shared cache, probed once on mount.
+  const serverAi = useServerAiStatus();
   const [showKeys, setShowKeys] = useState<BoolMap>({});
   const [expanded, setExpanded] = useState<BoolMap>({});
   const [drafts, setDrafts] = useState<DraftMap>({});
@@ -63,7 +65,7 @@ export const AiProvidersPanel: React.FC<AiProvidersPanelProps> = ({ data, onUpda
       return copy;
     });
     if (field === 'apiKey') {
-      resetAiRouteCache();
+      recheckServerRoute();
       setResults((r) => {
         const copy = { ...r };
         delete copy[id];
@@ -95,7 +97,7 @@ export const AiProvidersPanel: React.FC<AiProvidersPanelProps> = ({ data, onUpda
         return copy;
       });
     }
-    resetAiRouteCache();
+    recheckServerRoute();
     setTesting((t) => ({ ...t, [id]: true }));
     const res = await testAiProfile(id);
     setResults((r) => ({ ...r, [id]: res }));
@@ -104,13 +106,13 @@ export const AiProvidersPanel: React.FC<AiProvidersPanelProps> = ({ data, onUpda
 
   const addPreset = (key: string) => {
     addAiProfile(createProfileFromPreset(key, ''));
-    resetAiRouteCache();
+    recheckServerRoute();
   };
 
   const runRouterTest = async () => {
     setRouterTesting(true);
     setRouterTest(null);
-    resetAiRouteCache();
+    recheckServerRoute();
     await new Promise((r) => setTimeout(r, 80));
     setRouterTest(await testAiConnection());
     setRouterTesting(false);
@@ -131,10 +133,13 @@ export const AiProvidersPanel: React.FC<AiProvidersPanelProps> = ({ data, onUpda
           </p>
         </div>
         <div className="flex flex-col items-end gap-1.5 shrink-0">
-          <span className={`px-2.5 py-1 rounded-full text-[10px] font-mono uppercase tracking-wider ${configured ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300' : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'}`}>
-            {configured ? `${configured} profile${configured > 1 ? 's' : ''} ready` : 'AI off'}
+          <span className={`px-2.5 py-1 rounded-full text-[10px] font-mono uppercase tracking-wider ${configured || serverAi.aiConfigured ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300' : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'}`}>
+            {configured ? `${configured} profile${configured > 1 ? 's' : ''} ready` : serverAi.aiConfigured ? 'Server AI ready' : 'AI off'}
           </span>
-          <button type="button" onClick={() => void runRouterTest()} disabled={routerTesting || !configured} className="px-3 h-9 rounded-xl bg-teal-600 text-white text-xs font-semibold disabled:opacity-50 hover:bg-teal-700 active:scale-95 transition inline-flex items-center gap-1.5">
+          {serverAi.aiConfigured && configured > 0 && (
+            <span className="px-2.5 py-1 rounded-full text-[10px] font-mono uppercase tracking-wider bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300" title="The bundled server has its own Gemini key — the coach works even without a profile on this device.">Server AI ready</span>
+          )}
+          <button type="button" onClick={() => void runRouterTest()} disabled={routerTesting || (!configured && !serverAi.aiConfigured)} className="px-3 h-9 rounded-xl bg-teal-600 text-white text-xs font-semibold disabled:opacity-50 hover:bg-teal-700 active:scale-95 transition inline-flex items-center gap-1.5">
             {routerTesting ? 'Testing…' : 'Test connection'}
           </button>
         </div>
@@ -175,7 +180,7 @@ export const AiProvidersPanel: React.FC<AiProvidersPanelProps> = ({ data, onUpda
                     <input type="checkbox" checked={p.enabled} onChange={(e) => updateAiProfile(p.id, { enabled: e.target.checked })} className="accent-teal-600" />
                     on
                   </label>
-                  <button type="button" onClick={() => { removeAiProfile(p.id); resetAiRouteCache(); }} aria-label={`Remove ${p.label}`} className="p-1 text-slate-400 hover:text-rose-600"><Trash2 className="w-3.5 h-3.5" /></button>
+                  <button type="button" onClick={() => { removeAiProfile(p.id); recheckServerRoute(); }} aria-label={`Remove ${p.label}`} className="p-1 text-slate-400 hover:text-rose-600"><Trash2 className="w-3.5 h-3.5" /></button>
                 </span>
               </div>
 
@@ -203,7 +208,7 @@ export const AiProvidersPanel: React.FC<AiProvidersPanelProps> = ({ data, onUpda
                     {p.provider === 'speechify' ? (
                       <label className="block">
                         <span className="text-[11px] text-slate-500 dark:text-slate-400">Voice model</span>
-                        <select value={drafts[p.id]?.ttsModel ?? p.ttsModel ?? SPEECHIFY_DEFAULT_MODEL} onChange={(e) => patch(p.id, { ttsModel: e.target.value })} onBlur={() => commit(p.id, 'ttsModel')} className={inputCls}>
+                        <select value={p.ttsModel || SPEECHIFY_DEFAULT_MODEL} onChange={(e) => updateAiProfile(p.id, { ttsModel: e.target.value })} className={inputCls}>
                           {SPEECHIFY_MODELS.map((m) => (
                             <option key={m} value={m}>{m}{m === SPEECHIFY_DEFAULT_MODEL ? ' (recommended)' : ''}</option>
                           ))}
@@ -342,7 +347,7 @@ export const AiProvidersPanel: React.FC<AiProvidersPanelProps> = ({ data, onUpda
             ))}
           </ul>
         )}
-        <button type="button" onClick={() => { resetAiUsage(); resetAiRouteCache(); }} className="text-[11px] text-slate-500 hover:text-rose-600">Reset usage counters</button>
+        <button type="button" onClick={() => { resetAiUsage(); recheckServerRoute(); }} className="text-[11px] text-slate-500 hover:text-rose-600">Reset usage counters</button>
       </div>
     </section>
   );

@@ -9,6 +9,10 @@
  *    key with the `stt` capability exists — this is the fallback that makes Voice Talk usable in
  *    browsers without SpeechRecognition.
  *
+ * v6: `listenWithFallback` chains the two — the web engine when the browser has it, otherwise (or
+ * when it fails to start) a recording that is transcribed by the provider — so a caller gets the
+ * same `onFinal` / `onEnd` contract either way.
+ *
  * Everything here is defensive: no microphone, no MediaRecorder, no provider → a clear reason.
  */
 import { aiRequest } from '../services/ai';
@@ -67,9 +71,11 @@ export interface ListenHandlers {
   onInterim?: (text: string) => void;
   onFinal: (text: string) => void;
   onError: (message: string) => void;
-  /** Fires whenever the recognizer stops (silence, error, stop()). */
+  /** Fires whenever the recognizer stops (silence, error, stop()) — at most once per session. */
   onEnd: () => void;
   onStart?: () => void;
+  /** v6: the raw SpeechRecognition error code (`not-allowed`, `network`, …) — lets a wrapper react to the code, not the wording. */
+  onErrorCode?: (code: string) => void;
 }
 
 export interface ListenSession {
@@ -98,7 +104,8 @@ export function describeRecoError(code: string): string | null {
 
 /**
  * Browser speech recognition with LIVE interim results. Resolves `null` when the engine is not
- * available (callers then fall back to the provider engine).
+ * available (callers then fall back to the provider engine). `onEnd` fires at most once, whether the
+ * recognizer ends by itself, through `stop()` or through `abort()`.
  */
 export function listen(lang: string, handlers: ListenHandlers): ListenSession | null {
   const Ctor = getSpeechRecognitionCtor();
@@ -114,6 +121,12 @@ export function listen(lang: string, handlers: ListenHandlers): ListenSession | 
   reco.continuous = false;
   reco.maxAlternatives = 1;
   let finalSeen = false;
+  let ended = false;
+  const end = () => {
+    if (ended) return;
+    ended = true;
+    handlers.onEnd();
+  };
   reco.onstart = () => handlers.onStart?.();
   reco.onresult = (e) => {
     let interim = '';
@@ -131,10 +144,12 @@ export function listen(lang: string, handlers: ListenHandlers): ListenSession | 
     if (interim.trim()) handlers.onInterim?.(interim.trim());
   };
   reco.onerror = (e) => {
-    const message = describeRecoError(String(e?.error || ''));
+    const code = String(e?.error || '');
+    handlers.onErrorCode?.(code);
+    const message = describeRecoError(code);
     if (message) handlers.onError(message);
   };
-  reco.onend = () => handlers.onEnd();
+  reco.onend = end;
   try {
     reco.start();
   } catch {
@@ -154,7 +169,8 @@ export function listen(lang: string, handlers: ListenHandlers): ListenSession | 
       } catch {
         // Already stopped
       }
-      handlers.onEnd();
+      // `abort()` does not fire `onend` everywhere — make sure the caller is released.
+      end();
     },
   };
 }
@@ -187,9 +203,9 @@ export interface Recording {
 export interface RecordOptions {
   /** Stop automatically after this much silence once the user has spoken (default 1400 ms). 0 = off. */
   silenceMs?: number;
-  /** Level above which the input counts as speech (0..1, default 0.12). */
+  /** Level above which the input counts as speech (0..1). v6 default 0.06 — quieter rooms and distant mics still count as speech. */
   speechLevel?: number;
-  /** v5.3: a recording shorter than this after speech started is treated as noise (default 700 ms). */
+  /** v5.3: a recording shorter than this after speech started is treated as noise (v6 default 450 ms — short answers like "training" are real speech). */
   minSpeechMs?: number;
   /** v5.3: how long the mic must be quiet before recording starts (guards against hearing our own tail). */
   openDelayMs?: number;
@@ -197,16 +213,35 @@ export interface RecordOptions {
   onSpeechStart?: () => void;
 }
 
+/** v6 defaults of `recordUntil` — exported so callers and tests agree on them. */
+export const RECORD_DEFAULTS = { speechLevel: 0.06, minSpeechMs: 450, silenceMs: 1400 } as const;
+
 /**
  * Hands-free recording: stops when `shouldStop()` returns true, after `maxMs`, or — when
  * `silenceMs` > 0 — after the user has spoken and then stayed silent for `silenceMs`.
+ *
+ * v6: timing uses the wall clock (`Date.now()` deltas between meter ticks, not frames × 32 ms, which
+ * drifted with the display refresh rate); the old "spoken for more than 1.5 s with no silence yet"
+ * shortcut that cut users off mid-sentence is gone — only real silence ends a turn; a suspended
+ * AudioContext (auto-suspended by the browser) is resumed before the meter runs; and `shouldStop()`
+ * is checked before the microphone is opened and again right after, so a stop that arrives during
+ * the permission prompt never records.
  */
 export async function recordUntil(shouldStop: () => boolean, maxMs = 30_000, opts: RecordOptions = {}): Promise<Recording | null> {
   if (!canRecord()) return null;
-  const silenceMs = opts.silenceMs ?? 1400;
-  const speechLevel = opts.speechLevel ?? 0.12;
-  const minSpeechMs = opts.minSpeechMs ?? 700;
+  const safeShouldStop = () => {
+    try {
+      return Boolean(shouldStop());
+    } catch {
+      return false;
+    }
+  };
+  if (safeShouldStop()) return null;
+  const silenceMs = opts.silenceMs ?? RECORD_DEFAULTS.silenceMs;
+  const speechLevel = opts.speechLevel ?? RECORD_DEFAULTS.speechLevel;
+  const minSpeechMs = opts.minSpeechMs ?? RECORD_DEFAULTS.minSpeechMs;
   if (opts.openDelayMs) await new Promise((r) => setTimeout(r, opts.openDelayMs));
+  if (safeShouldStop()) return null;
   let spoke = false;
   let spokeFor = 0;
   let speechMs = 0;
@@ -215,6 +250,10 @@ export async function recordUntil(shouldStop: () => boolean, maxMs = 30_000, opt
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   } catch {
+    return null;
+  }
+  if (safeShouldStop()) {
+    stream.getTracks().forEach((t) => t.stop());
     return null;
   }
   const mime = pickRecordingMime();
@@ -231,11 +270,14 @@ export async function recordUntil(shouldStop: () => boolean, maxMs = 30_000, opt
     const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (AC && opts.onLevel) {
       ctx = new AC();
+      // A context created while the page was backgrounded starts suspended — the meter would never tick.
+      if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
       const src = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
       src.connect(analyser);
       const buf = new Uint8Array(analyser.frequencyBinCount);
+      let lastTick = Date.now();
       const tick = () => {
         analyser.getByteTimeDomainData(buf);
         let sum = 0;
@@ -245,16 +287,19 @@ export async function recordUntil(shouldStop: () => boolean, maxMs = 30_000, opt
         }
         const level = Math.min(1, Math.sqrt(sum / buf.length) * 4);
         opts.onLevel?.(level);
+        const now = Date.now();
+        const dt = Math.max(0, Math.min(250, now - lastTick));
+        lastTick = now;
         if (level > speechLevel) {
-          spokeFor += 32;
-          speechMs += 32;
+          spokeFor += dt;
+          speechMs += dt;
           if (!spoke && spokeFor > 240) {
             spoke = true;
             silentSince = 0;
             opts.onSpeechStart?.();
           }
         } else if (spoke) {
-          silentSince = silentSince || Date.now();
+          silentSince = silentSince || now;
         }
         raf = requestAnimationFrame(tick);
       };
@@ -270,8 +315,7 @@ export async function recordUntil(shouldStop: () => boolean, maxMs = 30_000, opt
   await new Promise<void>((resolve) => {
     const poll = () => {
       const silentFor = silentSince ? Date.now() - silentSince : 0;
-      const spokeLongAgo = spoke && silentSince === 0 && Date.now() - started > 1500;
-      if (shouldStop() || Date.now() - started > maxMs || (spoke && silenceMs > 0 && (silentFor > silenceMs || spokeLongAgo))) {
+      if (safeShouldStop() || Date.now() - started > maxMs || (spoke && silenceMs > 0 && silentFor > silenceMs)) {
         resolve();
         return;
       }
@@ -319,23 +363,158 @@ export function looksLikeEcho(transcript: string, coachLastLine: string, appAudi
   return overlap / Math.max(1, Math.min(said.length, heard.length)) >= 0.55;
 }
 
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => resolve(String(reader.result || '').split(',')[1] || '');
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(blob);
-  });
+async function blobToBase64(blob: Blob): Promise<string> {
+  // Blob.arrayBuffer() (every modern browser, and Node in tests) — no FileReader needed.
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  return btoa(binary);
+}
+
+export interface ProviderTranscript {
+  text: string;
+  /** Label of the profile / server that transcribed (when the route reports it). */
+  provider?: string;
+  /** Why nothing came back (no provider, network, …) — for a precise message to the user. */
+  error?: string;
+}
+
+/**
+ * Sends a recording to the AI provider for transcription. Resolves an empty `text` when nothing
+ * came back — never throws.
+ */
+export async function transcribeWithProviderDetailed(rec: Recording, hint = ''): Promise<ProviderTranscript> {
+  let audioBase64 = '';
+  try {
+    audioBase64 = await blobToBase64(rec.blob);
+  } catch (err) {
+    return { text: '', error: err instanceof Error ? err.message : 'The recording could not be read.' };
+  }
+  if (!audioBase64) return { text: '', error: 'The recording was empty.' };
+  try {
+    const json = await aiRequest<{ text?: string; provider?: string }>('/api/voice/transcribe', { audioBase64, mimeType: rec.mime, hint }, 45_000);
+    return { text: String(json?.text || '').trim(), ...(json?.provider ? { provider: String(json.provider) } : {}) };
+  } catch (err) {
+    return { text: '', error: err instanceof Error ? err.message : 'Transcription failed.' };
+  }
 }
 
 /** Sends a recording to the AI provider for transcription. Resolves '' when nothing came back. */
 export async function transcribeWithProvider(rec: Recording, hint = ''): Promise<string> {
-  const audioBase64 = await blobToBase64(rec.blob);
-  if (!audioBase64) return '';
-  try {
-    const json = await aiRequest<{ text?: string }>('/api/voice/transcribe', { audioBase64, mimeType: rec.mime, hint }, 45_000);
-    return String(json?.text || '').trim();
-  } catch {
-    return '';
+  return (await transcribeWithProviderDetailed(rec, hint)).text;
+}
+
+/** Error codes of the web engine that mean "this browser cannot use SpeechRecognition here" — the provider engine must take over. */
+export const RECO_NOT_AVAILABLE_CODES: ReadonlySet<string> = new Set(['not-allowed', 'service-not-allowed', 'audio-capture', 'network', 'language-not-supported', 'not-available', 'bad-grammar']);
+
+export interface ListenWithFallbackOptions extends RecordOptions {
+  /** Longest provider-engine recording (default 30 s). */
+  maxMs?: number;
+}
+
+/** True when the provider engine could record at all on this device (mic + MediaRecorder). */
+export function canListenWithProvider(): boolean {
+  return canRecord();
+}
+
+/**
+ * v6: `listen()` with the provider engine as the automatic fallback. The web engine is tried first;
+ * when the browser has none (`listen()` → null) or the recognizer fails with a "not available"
+ * error, the microphone is recorded with `recordUntil()` and the recording is transcribed with
+ * `transcribeWithProviderDetailed()`. Either way the caller sees the same contract: `onFinal(text)`
+ * when something was understood, then `onEnd()` exactly once. Returns null only when neither engine
+ * can start (no recognizer AND no microphone / MediaRecorder).
+ */
+export function listenWithFallback(lang: string, handlers: ListenHandlers, opts: ListenWithFallbackOptions = {}): ListenSession | null {
+  let ended = false;
+  let handover = false;
+  /** The engine that owns the session right now (the web recognizer or the provider recording). */
+  let active: ListenSession | null = null;
+  const end = () => {
+    if (ended) return;
+    ended = true;
+    handlers.onEnd();
+  };
+  // The caller gets ONE session; stop()/abort() always reach the engine that is currently listening.
+  const session: ListenSession = {
+    stop: () => active?.stop(),
+    abort: () => active?.abort(),
+  };
+  const startFallback = (): boolean => {
+    const recording = recordThenTranscribe(handlers, opts, end, () => ended);
+    if (recording) active = recording;
+    return Boolean(recording);
+  };
+  const wrapped: ListenHandlers = {
+    onInterim: (t) => handlers.onInterim?.(t),
+    onFinal: (t) => handlers.onFinal(t),
+    onError: (m) => handlers.onError(m),
+    onStart: () => handlers.onStart?.(),
+    onEnd: () => {
+      // The web engine ended. After a "not available" error the provider engine has taken over and
+      // owns the end of the session — otherwise this is the end.
+      if (handover) return;
+      end();
+    },
+    onErrorCode: (code) => {
+      handlers.onErrorCode?.(code);
+      if (handover || ended || !RECO_NOT_AVAILABLE_CODES.has(code)) return;
+      handover = true;
+      try {
+        active?.stop();
+      } catch {
+        // Already stopped
+      }
+      // No microphone / MediaRecorder either → nothing can listen; release the caller.
+      if (!startFallback()) {
+        handover = false;
+        end();
+      }
+    },
+  };
+
+  const web = listen(lang, wrapped);
+  if (web) {
+    active = web;
+    return session;
   }
+  // No web engine at all — the provider engine is the only option.
+  handover = true;
+  return startFallback() ? session : null;
+}
+
+/** The provider half of `listenWithFallback`: record until silence / stop, transcribe, report. */
+function recordThenTranscribe(handlers: ListenHandlers, opts: ListenWithFallbackOptions, end: () => void, isEnded: () => boolean): ListenSession | null {
+  if (!canRecord()) return null;
+  let stopped = false;
+  let aborted = false;
+  const session: ListenSession = {
+    stop: () => {
+      stopped = true;
+    },
+    abort: () => {
+      aborted = true;
+      stopped = true;
+      end();
+    },
+  };
+  void (async () => {
+    handlers.onStart?.();
+    const rec = await recordUntil(() => stopped, opts.maxMs ?? 30_000, opts);
+    if (aborted || isEnded()) return;
+    if (!rec) {
+      handlers.onError('Microphone unavailable — check the mic permission.');
+      end();
+      return;
+    }
+    const { text, error } = await transcribeWithProviderDetailed({ blob: rec.blob, mime: rec.mime, durationMs: rec.durationMs });
+    if (aborted || isEnded()) return;
+    const clean = text.trim();
+    if (clean) handlers.onFinal(clean);
+    else if (error && /no ai provider|no key|not connected|api key/i.test(error)) handlers.onError('No speech-to-text provider is connected — add a Gemini or Groq key in Settings → AI Providers, or type your answer.');
+    else handlers.onError('Nothing was heard — try again a little louder, or type your answer.');
+    end();
+  })();
+  return session;
 }

@@ -1,19 +1,57 @@
 /**
  * Agent action executor — runs the tool calls a model emitted against the Core store.
  * Plain TypeScript (no React): App.tsx wraps it in a hook and feeds it the latest data.
- * Every argument is validated and clamped; unknown tools are ignored.
+ *
+ * Every action produces a structured AgentActionResult: `ok` only when the state really changed (or
+ * the read really happened), otherwise `not_found` / `ambiguous` / `invalid` / `failed` /
+ * `pending_confirmation` with a label that says exactly what did not happen. One bad action never
+ * aborts the rest of the batch. Mutating actions record an inverse on a small undo stack.
+ *
+ * Store limits this module works around (see `patchData`): the store has no update actions for
+ * tasks, goals, meals, journal entries, focus sessions, medicine logs, stakes… and its add actions
+ * do not return ids.
  */
-import type { AgentMemoryCategory, CoreData, DailyChecklist, HabitCategory, HabitFrequency, MealType, NavTab, ReminderCategory, ReminderFrequency, RewardRequirement, ScriptKind, Stake, Strictness, TaskPriority, ActivityVerdict, FoodTiming } from '../types/core';
+import type {
+  ActivityVerdict,
+  AgentMemoryCategory,
+  BookEntry,
+  Challenge,
+  CoreData,
+  DailyChecklist,
+  DailyMetrics,
+  FoodTiming,
+  FastingState,
+  Goal,
+  Habit,
+  HabitCategory,
+  HabitFrequency,
+  JournalEntry,
+  MealEntry,
+  MealType,
+  Medicine,
+  NavTab,
+  QuitHabit,
+  Reminder,
+  ReminderCategory,
+  ReminderFrequency,
+  RewardRequirement,
+  ScriptKind,
+  Stake,
+  Strictness,
+  Task,
+  TaskPriority,
+  UserSettings,
+} from '../types/core';
 import { activeChallenges, CHALLENGE_TEMPLATES, evaluateChallenge, MAX_ACTIVE_CHALLENGES, templateById } from '../utils/challengeEngine';
 import type { useCoreStore } from '../store/useCoreStore';
-import { AGENT_TOOL_NAMES, type AgentAction } from '../services/agentTools';
+import { AGENT_TOOL_NAMES, type AgentAction, type AgentToolName } from '../services/agentTools';
 import { focusActions } from '../utils/focusTimer';
-import { playByRequest, stopMusic, type ProceduralKind } from '../utils/music';
+import { playByRequest, stopMusic } from '../utils/music';
 import { emit } from '../utils/appBus';
-import { normalizeHhmmList } from '../utils/medicines';
-import { addDays, toDateKey, weekStartKey } from '../utils/date';
+import { adherence, dosesForDate, normalizeHhmmList, stockDaysLeft } from '../utils/medicines';
+import { addDays, createId, emptyDailyMetrics, fromDateKey, keyDiffDays, toDateKey, weekStartKey } from '../utils/date';
 import { getRandomStoicQuote } from '../data/stoic';
-import { habitMissedPeriods, isReminderDueOn, outcomeStats } from '../utils/recurrence';
+import { habitMissedPeriods, isHabitCompleteOn, isReminderDueOn, outcomeStats } from '../utils/recurrence';
 
 export type StoreApi = ReturnType<typeof useCoreStore>;
 
@@ -26,6 +64,39 @@ export { VALID_TABS };
 const REMINDER_CATEGORIES = new Set<ReminderCategory>(['Water', 'Breathing', 'Gym', 'Focus', 'Sleep', 'Stoic', 'Meal', 'Care', 'Room', 'Wake', 'Posture', 'Medicine', 'Activity', 'General']);
 const SCRIPT_KINDS = new Set<ScriptKind>(['motivation', 'morning', 'night', 'bedtime', 'workout', 'meditation', 'breathing', 'habit', 'custom']);
 const PLACES = ['Home', 'Gym', 'Office', 'School', 'Outside', 'Other'] as const;
+const HABIT_CATEGORIES = new Set<HabitCategory>(['Health', 'Mind', 'Work', 'Growth']);
+const HABIT_FREQUENCIES = new Set<HabitFrequency>(['daily', 'weekly', 'monthly']);
+const MEAL_TYPES = new Set<MealType>(['Breakfast', 'Lunch', 'Dinner', 'Snack']);
+
+// ---------------------------------------------------------------------------
+// Results
+// ---------------------------------------------------------------------------
+
+export interface AgentActionResult {
+  /** Tool name. */
+  name: string;
+  /** Did the action change / read state as intended. */
+  ok: boolean;
+  /** Human line, e.g. "Added task: Buy milk" / "No task found matching "milk"". */
+  label: string;
+  error?: 'not_found' | 'ambiguous' | 'invalid' | 'failed' | 'pending_confirmation';
+  /** For `ambiguous`: the titles that matched. */
+  candidates?: string[];
+  /** For read tools: the text the model must see. */
+  output?: string;
+  /** When the action can be undone: the id of its undo entry. */
+  undoId?: string;
+}
+
+type ActionResultError = NonNullable<AgentActionResult['error']>;
+
+const ok = (name: string, label: string, extra: Partial<AgentActionResult> = {}): AgentActionResult => ({ name, ok: true, label, ...extra });
+const fail = (name: string, error: ActionResultError, label: string, extra: Partial<AgentActionResult> = {}): AgentActionResult => ({ name, ok: false, error, label, ...extra });
+const invalid = (name: string, label: string): AgentActionResult => fail(name, 'invalid', label);
+
+// ---------------------------------------------------------------------------
+// Argument helpers
+// ---------------------------------------------------------------------------
 
 /** Parses "22:30", "10:30 PM", "11pm", "7", "06:00:00" → "HH:MM" or '' when hopeless. */
 export function toHhmm(raw: unknown): string {
@@ -52,30 +123,291 @@ function round1(n: number): number {
   return Math.round(n * 10) / 10;
 }
 
-/** Matches by every query word appearing in the item text (starts-with wins, then "some word starts with"). */
-function matchBy<T>(list: T[], textOf: (t: T) => string, raw: unknown): T | undefined {
-  const q = String(raw || '').trim().toLowerCase();
-  if (!q) return undefined;
-  const words = q.split(/\s+/).filter(Boolean);
-  const includes = (t: T) => {
-    const hay = textOf(t).toLowerCase();
-    return words.every((w) => hay.includes(w)) || hay.includes(q);
-  };
-  const starts = list.find((t) => textOf(t).toLowerCase().startsWith(q));
-  return starts || list.find(includes) || list.find((t) => textOf(t).toLowerCase().split(/\s+/).some((w) => w.startsWith(words[0])));
+/** A finite number, or undefined when the argument is missing / not a number. */
+function num(v: unknown): number | undefined {
+  if (v === undefined || v === null || v === '') return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : undefined;
 }
 
-function matchTitle<T extends { title: string }>(list: T[], raw: unknown): T | undefined {
-  return matchBy(list, (t) => t.title, raw);
+/** Booleans that may arrive as "true" / "false" strings (text-protocol models). */
+function bool(v: unknown, fallback: boolean): boolean {
+  if (v === undefined || v === null || v === '') return fallback;
+  if (typeof v === 'string') {
+    const s = v.trim().toLowerCase();
+    if (s === 'false' || s === 'no' || s === '0') return false;
+    if (s === 'true' || s === 'yes' || s === '1') return true;
+  }
+  return Boolean(v);
 }
 
-function matchStake(list: Stake[] | undefined, raw: unknown): Stake | undefined {
-  return matchBy(list || [], (t) => t.rule, raw);
+function text(v: unknown, max: number): string {
+  return String(v ?? '').trim().slice(0, max);
 }
 
 function hhmmNow(): string {
   const d = new Date();
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const WEEKDAYS_SHORT = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+
+/** 0 = Sunday … 6 = Saturday of a YYYY-MM-DD key. */
+function weekdayOf(key: string): number {
+  return fromDateKey(key).getDay();
+}
+
+/** "today", "tomorrow", "next monday", "in 3 days", "fri", YYYY-MM-DD → { key, label }; null when unintelligible. */
+export function resolveDueDate(raw: unknown, today: string): { key: string; label: string } | null {
+  const s = String(raw ?? '').trim().toLowerCase().replace(/[,.!?]+$/, '').replace(/\s+/g, ' ');
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return { key: s, label: dueLabel(s, today) };
+  const relative: Record<string, number> = { today: 0, tonight: 0, tomorrow: 1, 'day after tomorrow': 2, 'next week': 7, 'in a week': 7 };
+  if (s in relative) {
+    const n = relative[s];
+    return { key: addDays(today, n), label: n === 0 ? 'today' : n === 1 ? 'tomorrow' : s };
+  }
+  const inDays = /^in (\d{1,3}) days?$/.exec(s);
+  if (inDays) {
+    const n = clamp(inDays[1], 0, 365, 0);
+    return { key: addDays(today, n), label: n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days` };
+  }
+  const m = /^(?:next |on |this )?(sunday|monday|tuesday|wednesday|thursday|friday|saturday|sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)(?:\b|$)/.exec(s);
+  if (m) {
+    const idx = WEEKDAYS.findIndex((w, i) => w === m[1] || WEEKDAYS_SHORT[i] === m[1]);
+    const isNext = s.startsWith('next ');
+    let ahead = (idx - weekdayOf(today) + 7) % 7;
+    if (ahead === 0 && isNext) ahead = 7;
+    return { key: addDays(today, ahead), label: ahead === 0 ? 'today' : ahead === 1 ? 'tomorrow' : `${isNext ? 'next ' : ''}${WEEKDAYS[idx]}` };
+  }
+  return null;
+}
+
+/** Spoken due label relative to `today`: "due today" / "due tomorrow" / "overdue 2 days" / "due Fri 9 Jan". */
+function dueLabel(key: string, today: string): string {
+  const diff = keyDiffDays(today, key);
+  if (diff === 0) return 'today';
+  if (diff === 1) return 'tomorrow';
+  if (diff < 0) return `overdue ${-diff} day${diff === -1 ? '' : 's'}`;
+  if (diff < 7) return `this ${WEEKDAYS[weekdayOf(key)]}`;
+  return key;
+}
+
+// ---------------------------------------------------------------------------
+// Matching
+// ---------------------------------------------------------------------------
+
+/**
+ * Every item a title query could mean. An exact — case-insensitive, trimmed — text match wins and
+ * is never ambiguous. Otherwise every query word must appear in the item text: a multi-word query
+ * needs each word somewhere in the text, a single-word query must be the start of one of its words
+ * (ignoring punctuation, so "pushups" → "Push-ups"). A single word is deliberately never matched
+ * as a raw substring: "all" must not resolve to "Call the dentist", "milk shake" to "Buy milk".
+ */
+export function matchAll<T>(list: T[], textOf: (t: T) => string, raw: unknown): T[] {
+  const q = String(raw ?? '').trim().toLowerCase();
+  if (!q) return [];
+  const norm = (t: T) => textOf(t).trim().toLowerCase();
+  const exact = list.filter((t) => norm(t) === q);
+  if (exact.length) return exact;
+  const bare = (w: string) => w.replace(/[^a-z0-9]/g, '');
+  const words = q.split(/\s+/).filter(Boolean);
+  const hits = words.length === 1
+    ? list.filter((t) => norm(t).split(/\s+/).some((w) => bare(w).startsWith(bare(words[0]))))
+    : list.filter((t) => words.every((w) => norm(t).includes(w)));
+  const starts = hits.filter((t) => norm(t).startsWith(q));
+  return starts.length ? [...starts, ...hits.filter((t) => !starts.includes(t))] : hits;
+}
+
+/** The same object without keys whose value is undefined (so a restored item keeps its exact shape). */
+function defined<T extends object>(obj: T): T {
+  return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as T;
+}
+
+type Picked<T> = { item: T } | { failure: AgentActionResult };
+
+/** Resolves one item by title for a tool that needs exactly one: not_found / ambiguous otherwise. */
+function pick<T>(name: string, list: T[], textOf: (t: T) => string, raw: unknown, thing: string): Picked<T> {
+  const q = String(raw ?? '').trim();
+  if (!q) return { failure: invalid(name, `Which ${thing}? Give me its title.`) };
+  const hits = matchAll(list, textOf, q);
+  if (!hits.length) return { failure: fail(name, 'not_found', `No ${thing} found matching "${q}"`) };
+  const titles = hits.map((h) => textOf(h));
+  // Two items with the very same title are indistinguishable — the first is as good as any.
+  if (new Set(titles.map((t) => t.trim().toLowerCase())).size > 1) {
+    return { failure: fail(name, 'ambiguous', `Which one did you mean: ${titles.slice(0, 6).join(', ')}?`, { candidates: titles.slice(0, 8) }) };
+  }
+  return { item: hits[0] };
+}
+
+// ---------------------------------------------------------------------------
+// Store access
+// ---------------------------------------------------------------------------
+
+/**
+ * Functional edit of the LATEST store state — the one safe way to change something the store has no
+ * action for (task fields, goal titles, meal macros, a single reminder outcome, focus minutes…).
+ *
+ * `replaceData(next)` replaces the whole data set, so building `next` from the executor's `data`
+ * snapshot would silently drop every change made earlier in the same batch or tick. But
+ * `replaceData` forwards its argument verbatim to React's state setter, and React treats a function
+ * argument as an updater: the function receives the newest state. The updater must stay pure — ids
+ * and timestamps are created outside of it. This relies on `replaceData` staying a verbatim
+ * passthrough; a native `store.patchData((prev) => next)` would remove that dependency.
+ */
+export function patchData(store: StoreApi, mutate: (prev: CoreData) => CoreData): void {
+  store.replaceData(((prev: CoreData) => mutate(prev)) as unknown as CoreData);
+}
+
+/**
+ * Store add actions do not return the id they generated. This queues a no-op updater right behind
+ * the add that lets `peek` read the new item from the state as it will be after that add (the
+ * collections are newest-first). The read happens when React processes the queue — before any later
+ * undo, never synchronously — which is why the result is written into a box.
+ */
+function readBack(store: StoreApi, peek: (prev: CoreData) => void): void {
+  patchData(store, (prev) => {
+    peek(prev);
+    return prev;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Undo stack
+// ---------------------------------------------------------------------------
+
+export interface UndoEntry {
+  id: string;
+  /** Label of the action this entry reverses ("Added task: Buy milk"). */
+  label: string;
+  at: number;
+  /** Applies the inverse; the label describes what was restored. */
+  run: () => AgentActionResult;
+}
+
+/** Undo entries are per session (module level) and bounded. */
+const UNDO_MAX = 20;
+const undoStack: UndoEntry[] = [];
+let undoSeq = 0;
+
+function pushUndo(entry: UndoEntry): void {
+  undoStack.push(entry);
+  if (undoStack.length > UNDO_MAX) undoStack.splice(0, undoStack.length - UNDO_MAX);
+}
+
+const undone = (label: string): AgentActionResult => ok('undo_last_action', label);
+
+/** Thrown by an inverse whose store-generated id has not been read back yet (undo in the same tick as the add). */
+class NotReadyError extends Error {
+  constructor() {
+    super('undo target not read back yet');
+  }
+}
+
+function notReadyUnless(id: string): void {
+  if (!id) throw new NotReadyError();
+}
+
+/** Reverses the most recent coach action. Returns null when there is nothing to undo. */
+export function undoLastAction(): AgentActionResult | null {
+  const entry = undoStack.pop();
+  if (!entry) return null;
+  try {
+    return { ...entry.run(), name: 'undo_last_action' };
+  } catch (err) {
+    if (err instanceof NotReadyError) {
+      // Undone in the same tick as the add, before the store's id was read back — keep it for a retry.
+      undoStack.push(entry);
+      return fail('undo_last_action', 'failed', `Couldn't undo "${entry.label}" yet — try again in a moment`);
+    }
+    return fail('undo_last_action', 'failed', `Couldn't undo "${entry.label}"`);
+  }
+}
+
+/** The action the next undo would reverse, without running it. */
+export function peekUndo(): { id: string; label: string } | null {
+  const top = undoStack[undoStack.length - 1];
+  return top ? { id: top.id, label: top.label } : null;
+}
+
+export function clearUndoStack(): void {
+  undoStack.length = 0;
+}
+
+// ---------------------------------------------------------------------------
+// Bulk-delete safety
+// ---------------------------------------------------------------------------
+
+const REMOVAL_THINGS: Record<string, string> = {
+  remove_habit: 'habit',
+  remove_task: 'task',
+  remove_reminder: 'reminder',
+  remove_medicine: 'medicine',
+  remove_stake: 'stake',
+  remove_shopping: 'shopping item',
+};
+
+function isRemoval(name: unknown): boolean {
+  return Object.prototype.hasOwnProperty.call(REMOVAL_THINGS, String(name));
+}
+
+/** The title/query a removal action was given. */
+function removalQuery(action: AgentAction): string {
+  const a = action.args || {};
+  return String(a.titleMatch ?? a.match ?? a.nameMatch ?? '').trim();
+}
+
+/** Reads like "all" / "everything" / "clear" — a removal that could wipe a whole list. */
+export function looksLikeRemoveAll(query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return false;
+  return /^(all|everything|every|each|clear|empty|wipe|delete|remove)\b/.test(q) || /\b(all|everything)\b/.test(q);
+}
+
+/** True when a batch needs the user's confirmation before any removal runs: 2+ `remove_*` tools, or one whose query reads like "all". */
+export function needsConfirmation(actions: AgentAction[]): boolean {
+  const removals = (actions || []).filter((a) => a && isRemoval(a.name));
+  return removals.length >= 2 || removals.some((a) => looksLikeRemoveAll(removalQuery(a)));
+}
+
+function pendingLabel(removals: AgentAction[]): string {
+  if (removals.length >= 2) return `Needs confirmation: remove ${removals.length} items — say "confirm" or tap Confirm`;
+  const one = removals[0];
+  return `Needs confirmation: remove ${REMOVAL_THINGS[one.name]} matching "${removalQuery(one)}" — say "confirm" or tap Confirm`;
+}
+
+function removalSummary(removals: AgentAction[]): string {
+  const parts = removals.map((a) => `${REMOVAL_THINGS[a.name]} "${removalQuery(a)}"`);
+  return `Remove ${removals.length === 1 ? parts[0] : `${removals.length} items: ${parts.join(', ')}`}?`;
+}
+
+// ---------------------------------------------------------------------------
+// Handlers
+// ---------------------------------------------------------------------------
+
+interface Ctx {
+  name: AgentToolName;
+  a: Record<string, unknown>;
+  /** Snapshot the batch started from — used for matching and reading, never as a base for writes. */
+  data: CoreData;
+  /** What earlier actions of the same batch already did (the snapshot cannot show it). */
+  batch: { completedTasks: Set<string> };
+  store: StoreApi;
+  today: string;
+  /** Records the inverse of this action and returns the undo id for the result. */
+  undo: (label: string, run: () => AgentActionResult) => string;
+}
+
+type Handler = (ctx: Ctx) => AgentActionResult;
+
+/** A successful mutation with its inverse: `undoLabel` says what the undo restores. */
+function mutate(ctx: Ctx, label: string, undoLabel: string, run: () => void): AgentActionResult {
+  const undoId = ctx.undo(label, () => {
+    run();
+    return undone(undoLabel);
+  });
+  return ok(ctx.name, label, { undoId });
 }
 
 function logFocus(store: StoreApi, today: string, minutes: number, taskTitle?: string): void {
@@ -92,811 +424,1708 @@ const BREATHING_PATTERNS: Array<{ re: RegExp; idx: number }> = [
   { re: /release|bed|night|unwind/, idx: 5 },
 ];
 
-export function executeAgentActions(actions: AgentAction[], data: CoreData, store: StoreApi): string[] {
-  const today = toDateKey();
-  const labels: string[] = [];
-  for (const action of actions) {
-    if (!action || !AGENT_TOOL_NAMES.has(action.name)) continue;
-    const a = action.args || {};
-    try {
-      switch (action.name) {
-        case 'log_water': {
-          const amt = Math.round(clamp(a.amountMl, 50, 2000, 250));
-          store.addWater(today, amt);
-          labels.push(`+${amt}ml water`);
-          break;
-        }
-        case 'add_habit': {
-          const title = String(a.title || '').trim().slice(0, 80);
-          if (title) {
-            const type = a.type === 'target' ? 'target' : 'boolean';
-            const freq = ['weekly', 'monthly'].includes(String(a.frequency)) ? (String(a.frequency) as 'weekly' | 'monthly') : 'daily';
-            store.addHabit({
-              title,
-              category: (['Health', 'Mind', 'Work', 'Growth'].includes(String(a.category)) ? String(a.category) : 'Health') as HabitCategory,
-              type,
-              target: type === 'target' ? Math.max(1, clamp(a.target, 1, 10000, 10)) : freq === 'daily' ? 1 : Math.max(1, clamp(a.target, 1, 30, 3)),
-              unit: type === 'target' ? String(a.unit || 'min').slice(0, 20) : 'done',
-              frequency: freq,
-            });
-            labels.push(`Added ${freq} habit: ${title}`);
-          }
-          break;
-        }
-        case 'toggle_habit': {
-          const match = matchTitle(data.habits, a.titleMatch);
-          if (match) {
-            const done = Boolean(a.completed);
-            store.setHabitValue(today, match.id, done ? (match.type === 'boolean' ? 1 : match.target) : 0);
-            labels.push(`${done ? 'Completed' : 'Unchecked'}: ${match.title}`);
-          }
-          break;
-        }
-        case 'add_task': {
-          const title = String(a.title || '').trim().slice(0, 120);
-          if (title) {
-            store.addTask({
-              title,
-              priority: (['High', 'Medium', 'Low'].includes(String(a.priority)) ? String(a.priority) : 'Medium') as TaskPriority,
-              category: String(a.category || 'Personal').slice(0, 30),
-              dueDate: /^\d{4}-\d{2}-\d{2}$/.test(String(a.dueDate || '')) ? String(a.dueDate) : today,
-            });
-            labels.push(`Added task: ${title}`);
-          }
-          break;
-        }
-        case 'complete_task': {
-          const match = matchTitle(data.tasks.filter((t) => !t.completed), a.titleMatch);
-          if (match) {
-            store.toggleTask(match.id);
-            labels.push(`Done: ${match.title}`);
-          }
-          break;
-        }
-        case 'add_counter': {
-          const title = String(a.title || '').trim().slice(0, 80);
-          if (title) {
-            store.addCounter({ title, unit: String(a.unit || (a.type === 'streak' ? 'days' : 'times')).slice(0, 20), step: Math.max(1, clamp(a.step, 1, 1000, 1)), value: 0, goal: a.goal ? clamp(a.goal, 1, 1e9, 10) : undefined, kind: a.type === 'streak' ? 'streak' : 'count' });
-            labels.push(`Added counter: ${title}`);
-          }
-          break;
-        }
-        case 'update_counter': {
-          const match = matchTitle(data.counters, a.titleMatch);
-          if (match) {
-            const delta = clamp(a.delta, -100000, 100000, 1);
-            store.stepCounter(match.id, delta);
-            labels.push(`${match.title}: ${delta > 0 ? `+${delta}` : delta}`);
-          }
-          break;
-        }
-        case 'log_mood_energy': {
-          const patch: { mood?: number; energy?: number } = {};
-          if (a.mood !== undefined) patch.mood = Math.round(clamp(a.mood, 1, 5, 3));
-          if (a.energy !== undefined) patch.energy = Math.round(clamp(a.energy, 1, 5, 3));
-          store.updateDailyMetrics(today, patch);
-          labels.push('Logged mood/energy');
-          break;
-        }
-        case 'log_sleep': {
-          const hours = clamp(a.hours, 0, 16, 7.5);
-          const patch: { sleepHours: number; sleepQuality?: number } = { sleepHours: round1(hours) };
-          if (a.quality !== undefined) patch.sleepQuality = Math.round(clamp(a.quality, 1, 5, 3));
-          store.updateDailyMetrics(today, patch);
-          labels.push(`Sleep: ${round1(hours)}h`);
-          break;
-        }
-        case 'log_workout': {
-          const minutes = Math.round(clamp(a.minutes, 1, 600, 20));
-          store.addWorkoutMinutes(today, minutes, String(a.workoutType || 'Workout').slice(0, 60));
-          labels.push(`Workout: +${minutes}m`);
-          break;
-        }
-        case 'log_screen_time': {
-          const hours = clamp(a.hours, 0, 24, 0);
-          store.updateDailyMetrics(today, { screenTimeHours: round1(hours) });
-          labels.push(`Screen time: ${round1(hours)}h`);
-          break;
-        }
-        case 'log_steps': {
-          const steps = Math.round(clamp(a.steps, 0, 200000, 0));
-          store.updateDailyMetrics(today, { steps });
-          labels.push(`Steps: ${steps}`);
-          break;
-        }
-        case 'add_reminder': {
-          const title = String(a.title || '').trim().slice(0, 100);
-          const time = toHhmm(a.time) || '09:00';
-          const catRaw = String(a.category || 'General');
-          const cat = (REMINDER_CATEGORIES.has(catRaw as ReminderCategory) ? catRaw : 'General') as ReminderCategory;
-          if (title && data.reminders.length < 60) {
-            const repeat = Array.isArray(a.repeatDays) ? a.repeatDays.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6) : undefined;
-            store.addReminder({
-              title,
-              category: cat,
-              time,
-              intervalMinutes: Math.round(clamp(a.intervalMinutes, 0, 720, 0)),
-              enabled: true,
-              strict: ['Water', 'Breathing', 'Gym', 'Sleep', 'Wake', 'Room', 'Medicine', 'Activity'].includes(cat),
-              speakAI: true,
-              repeatDays: repeat && repeat.length && repeat.length < 7 ? [...new Set(repeat)] : undefined,
-              oneOffDate: /^\d{4}-\d{2}-\d{2}$/.test(String(a.oneOffDate || '')) ? String(a.oneOffDate) : undefined,
-              dayOfMonth: Math.round(clamp(a.dayOfMonth, 1, 28, 1)),
-              frequency: (['weekly', 'monthly', 'once'].includes(String(a.frequency)) ? String(a.frequency) : repeat && repeat.length && repeat.length < 7 ? 'weekly' : 'daily') as ReminderFrequency,
-              aiNote: String(a.aiNote || '').trim().slice(0, 160) || undefined,
-              createdByAi: true,
-            });
-            labels.push(`Reminder "${title}" at ${time}`);
-          }
-          break;
-        }
-        case 'make_todo_list': {
-          const raw = Array.isArray(a.items) ? a.items : [];
-          const titles = raw.map((t) => String(t ?? '').trim().slice(0, 120)).filter(Boolean).slice(0, 12);
-          const priority = ['High', 'Medium', 'Low'].includes(String(a.priority)) ? (String(a.priority) as TaskPriority) : 'Medium';
-          const due = /^\d{4}-\d{2}-\d{2}$/.test(String(a.dueDate || '')) ? String(a.dueDate) : toDateKey();
-          if (!titles.length) {
-            labels.push('Nothing to add — the list looked empty.');
-            break;
-          }
-          for (const title of titles) store.addTask({ title, priority, category: 'Personal', dueDate: due });
-          labels.push(`Added ${titles.length} tasks to the to-do list`);
-          break;
-        }
-        case 'build_routine': {
-          const period = String(a.period).toLowerCase().includes('evening') ? 'Evening' : 'Morning';
-          const raw = Array.isArray(a.steps) ? a.steps : [];
-          const steps = raw
-            .map((st) => {
-              const str = String(st ?? '').trim();
-              const m = /^(.*?):\s*(\d{1,2})$/.exec(str);
-              return m ? { title: m[1].slice(0, 80), minutes: Math.max(1, Math.min(90, Number(m[2]))) } : { title: str.slice(0, 80), minutes: 5 };
-            })
-            .filter((st) => st.title)
-            .slice(0, 10)
-            .map((st, i) => ({ id: `st_${Date.now()}_${i}`, title: st.title, minutes: st.minutes, done: false }));
-          if (!steps.length) {
-            labels.push('No steps were given for the routine.');
-            break;
-          }
-          store.addRoutine({ title: `${period} flow`, period, steps });
-          labels.push(`Built a ${period} routine with ${steps.length} steps`);
-          break;
-        }
-        case 'motivate_me': {
-          const focus = String(a.focus || 'discipline').slice(0, 60);
-          const q = getRandomStoicQuote();
-          labels.push(`“${q.text}” — ${q.author}. Applied to ${focus} right now.`);
-          break;
-        }
-        case 'remove_habit': {
-          const match = matchTitle(data.habits, a.titleMatch);
-          if (match) {
-            store.deleteHabit(match.id);
-            labels.push(`Removed habit: ${match.title}`);
-          }
-          break;
-        }
-        case 'remove_task': {
-          const match = matchTitle(data.tasks, a.titleMatch);
-          if (match) {
-            store.deleteTask(match.id);
-            labels.push(`Removed task: ${match.title}`);
-          }
-          break;
-        }
-        case 'remove_reminder': {
-          const match = matchTitle(data.reminders, a.titleMatch);
-          if (match) {
-            store.deleteReminder(match.id);
-            labels.push(`Removed reminder: ${match.title}`);
-          }
-          break;
-        }
-        // ---- v5 ----
-        case 'set_habit_frequency': {
-          const match = matchTitle(data.habits, a.titleMatch);
-          const freq = ['weekly', 'monthly'].includes(String(a.frequency)) ? (String(a.frequency) as HabitFrequency) : 'daily';
-          if (match) {
-            const target = freq === 'daily' ? (match.type === 'boolean' ? 1 : match.target) : Math.max(1, clamp(a.target, 1, 30, match.type === 'boolean' ? 3 : match.target));
-            store.updateHabit(match.id, { frequency: freq, target });
-            labels.push(`${match.title} is now ${freq}${freq === 'daily' ? '' : ` · ${target} per ${freq === 'weekly' ? 'week' : 'month'}`}`);
-          }
-          break;
-        }
-        case 'log_reminder_done': {
-          const match = matchTitle(data.reminders, a.titleMatch);
-          if (match) {
-            const status = a.status === 'skipped' ? 'skipped' : 'done';
-            store.logReminderOutcome(match.id, status, 'manual');
-            labels.push(`${status === 'done' ? 'Done' : 'Skipped'}: ${match.title}`);
-          }
-          break;
-        }
-        case 'review_missed': {
-          const today = toDateKey();
-          const range = ['week', 'month'].includes(String(a.range)) ? (String(a.range) as 'week' | 'month') : 'today';
-          const from = range === 'today' ? today : range === 'week' ? weekStartKey(today) : `${today.slice(0, 7)}-01`;
-          const stats = outcomeStats(data.reminderLogs, from, today);
-          const missedReminders: string[] = [];
-          for (let k = from; k <= today; k = addDays(k, 1)) {
-            const day = data.reminderLogs?.[k] || {};
-            for (const [id, o] of Object.entries(day)) {
-              if (o.status !== 'missed') continue;
-              const rem = data.reminders.find((r) => r.id === id);
-              if (rem) missedReminders.push(`${rem.title} (${k})`);
-            }
-          }
-          const missedHabits = (data.habits || [])
-            .map((h) => ({ h, n: range === 'today' ? (habitMissedPeriods(h, data.habitLogs, today, 1)[0]?.key === addDays(today, -1) && !data.habitLogs[today]?.[h.id] ? 1 : 0) : habitMissedPeriods(h, data.habitLogs, today, 60).filter((p) => p.endKey >= from).length }))
-            .filter((x) => x.n > 0)
-            .map((x) => `${x.h.title} (${x.n} ${x.h.frequency === 'weekly' ? 'week' : x.h.frequency === 'monthly' ? 'month' : 'day'}${x.n === 1 ? '' : 's'})`);
-          const scope = range === 'today' ? 'today' : range === 'week' ? 'this week' : 'this month';
-          if (!missedReminders.length && !missedHabits.length) {
-            labels.push(`Nothing missed ${scope}: ${stats.done} reminder${stats.done === 1 ? '' : 's'} done, 0 missed.`);
-          } else {
-            labels.push(`Missed ${scope}: ${missedReminders.length ? `${missedReminders.length} reminder${missedReminders.length === 1 ? '' : 's'} (${missedReminders.slice(0, 4).join('; ')}${missedReminders.length > 4 ? ', …' : ''})` : 'no reminders'}; ${missedHabits.length ? `${missedHabits.length} habit${missedHabits.length === 1 ? '' : 's'} (${missedHabits.slice(0, 4).join('; ')})` : 'no habits'}.`);
-          }
-          break;
-        }
-        case 'log_meal': {
-          const type = (['Breakfast', 'Lunch', 'Dinner', 'Snack'].includes(String(a.type)) ? String(a.type) : 'Snack') as MealType;
-          const desc = String(a.description || '').trim().slice(0, 200);
-          if (desc) {
-            store.addMeal({
-              date: today,
-              type,
-              description: desc,
-              calories: a.calories ? clamp(a.calories, 0, 20000, 0) : undefined,
-              proteinGrams: a.proteinGrams ? clamp(a.proteinGrams, 0, 1000, 0) : undefined,
-              carbsGrams: a.carbsGrams ? clamp(a.carbsGrams, 0, 2000, 0) : undefined,
-              fatGrams: a.fatGrams ? clamp(a.fatGrams, 0, 500, 0) : undefined,
-              time: hhmmNow(),
-            });
-            labels.push(`Logged ${type}: ${desc.slice(0, 40)}`);
-          }
-          break;
-        }
-        case 'log_care': {
-          const item = String(a.item || '') as keyof DailyChecklist;
-          const allowedCare: Array<keyof DailyChecklist> = ['bath', 'skincareAm', 'skincarePm', 'makeBed', 'openWindows', 'cleanRoom', 'sunlight', 'coldShower', 'stepsDone', 'brushAm', 'brushEve', 'brushNight', 'faceWashAm', 'faceWashEve', 'faceWashNight'];
-          if (allowedCare.includes(item)) {
-            const done = a.done === undefined ? true : Boolean(a.done);
-            store.toggleCareCheck(today, item, done);
-            labels.push(`${item}: ${done ? 'done' : 'pending'}`);
-          }
-          break;
-        }
-        case 'log_shampoo': {
-          store.logShampooWash(/^\d{4}-\d{2}-\d{2}$/.test(String(a.date || '')) ? String(a.date) : today);
-          labels.push('Logged shampoo wash');
-          break;
-        }
-        case 'log_book_pages': {
-          const pages = Math.round(clamp(a.pages, 1, 2000, 10));
-          const books = data.books || [];
-          const needle = String(a.bookTitle || '').toLowerCase();
-          const target = (needle ? books.find((b) => b.title.toLowerCase().includes(needle)) : undefined) || books.find((b) => !b.completed) || books[0];
-          if (target) {
-            store.logBookPages(target.id, pages, today);
-            labels.push(`+${pages} pages in ${target.title}`);
-          } else {
-            store.updateDailyMetrics(today, { pagesRead: (data.dailyLogs[today]?.pagesRead || 0) + pages });
-            labels.push(`+${pages} pages read`);
-          }
-          break;
-        }
-        case 'add_custom_alarm': {
-          const label = String(a.label || 'Alarm').trim().slice(0, 80);
-          const time = toHhmm(a.time);
-          if (time) {
-            store.addCustomAlarm({ label, time, enabled: true, soundId: data.settings.alarmSoundId, soundName: data.settings.alarmSoundName, boostGain: clamp(a.boostGain, 1, 2.8, 2.4), hardUnlock: a.hardUnlock !== false });
-            labels.push(`Alarm "${label}" at ${time}`);
-          }
-          break;
-        }
-        case 'set_alarm': {
-          const patch: { wakeTime?: string; alarmEnabled?: boolean; alarmLabel?: string } = {};
-          const t = toHhmm(a.time);
-          if (t) patch.wakeTime = t;
-          if (a.enabled !== undefined) patch.alarmEnabled = Boolean(a.enabled);
-          if (a.label) patch.alarmLabel = String(a.label).slice(0, 80);
-          if (Object.keys(patch).length) {
-            store.updateSettings(patch);
-            labels.push(`Wake alarm → ${patch.wakeTime || (patch.alarmEnabled ? 'on' : 'off')}`);
-          }
-          break;
-        }
-        case 'add_routine_step': {
-          const period = a.period === 'Evening' ? 'Evening' : 'Morning';
-          const title = String(a.title || '').trim().slice(0, 100);
-          const rtn = data.routines.find((r) => r.period === period) || data.routines[0];
-          if (title && rtn) {
-            store.addRoutineStep(rtn.id, title, Math.round(clamp(a.minutes, 1, 240, 5)));
-            labels.push(`${period} routine + "${title}"`);
-          }
-          break;
-        }
-        case 'add_journal': {
-          store.addJournalEntry({ date: today, mood: Math.round(clamp(a.mood, 1, 5, 4)), win: String(a.win || '').slice(0, 500), lesson: String(a.lesson || '').slice(0, 500), gratitude: String(a.gratitude || '').slice(0, 500), note: String(a.note || '').slice(0, 2000) });
-          labels.push('Saved journal entry');
-          break;
-        }
-        case 'navigate_tab': {
-          const raw = String(a.tab || 'today') as NavTab;
-          const target: NavTab = VALID_TABS.has(raw) ? raw : 'today';
-          emit('navigate', { tab: target });
-          labels.push(`Opened ${target}`);
-          break;
-        }
-        case 'log_quit_craving': {
-          const q = String(a.habitMatch || '').toLowerCase();
-          const match = (data.quitHabits || []).find((h) => h.title.toLowerCase().includes(q) || h.category.toLowerCase().includes(q));
-          if (match) {
-            if (a.outcome === 'reset') {
-              store.resetQuitHabit(match.id);
-              labels.push(`Reset clock: ${match.title}`);
-            } else {
-              store.recordCravingDefeated(match.id);
-              labels.push(`Urge beaten: ${match.title} (+1)`);
-            }
-          }
-          break;
-        }
-        case 'log_booster': {
-          const q = String(a.titleMatch || '').toLowerCase();
-          const match = (data.healthBoosters || []).find((b) => b.title.toLowerCase().includes(q));
-          if (match) {
-            const done = a.done === undefined ? true : Boolean(a.done);
-            store.toggleBooster(today, match.id, done);
-            labels.push(`${match.title}: ${done ? 'taken' : 'pending'}`);
-          }
-          break;
-        }
-        // ---- v5.5 challenges ----
-        case 'challenge_checkin': {
-          const q = String(a.challengeMatch || '').toLowerCase();
-          const active = activeChallenges(data.challenges);
-          const match = active.find((c) => !q || c.title.toLowerCase().includes(q)) || active[0];
-          if (!match) break;
-          const rest = Boolean(a.rest) && match.mode === 'flexible';
-          if (rest) store.restChallengeDay(match.id, today);
-          else store.checkInChallengeDay(match.id, today);
-          const p = evaluateChallenge({ ...match, log: { ...match.log, [today]: rest ? 'rest' : 'done' }, status: 'active' }, today);
-          labels.push(`${match.title}: ${rest ? 'rest day' : `day ${p.daysDone} of ${match.days} checked in`}${p.completed ? ' — COMPLETE' : ''}`);
-          break;
-        }
-        case 'start_challenge': {
-          const wanted = String(a.template || '').toLowerCase();
-          const tpl = templateById(wanted) || CHALLENGE_TEMPLATES.find((t) => t.title.toLowerCase().includes(wanted));
-          if (tpl && activeChallenges(data.challenges).length < MAX_ACTIVE_CHALLENGES) {
-            store.startChallenge({ title: tpl.title, days: tpl.days, rules: tpl.rules, mode: tpl.mode, category: tpl.category, templateId: tpl.id });
-            labels.push(`${tpl.title} started — timer running`);
-          } else if (String(a.title || '').trim()) {
-            store.startChallenge({ title: String(a.title), days: Math.round(Number(a.days) || 30), rules: String(a.rules || '').split(/\n|;/).map((x) => x.trim()).filter(Boolean), mode: 'flexible', category: 'custom' });
-            labels.push(`${a.title} started — timer running`);
-          }
-          break;
-        }
-        case 'log_bed_escape': {
-          const action = String(a.action || 'open_mission');
-          if (action === 'open_mission') {
-            emit('openBedEscape', {});
-            labels.push('Launched 60s Bed Escape');
-          } else if (action === 'out_of_bed') {
-            store.recordBedEscape(today);
-            labels.push('Marked OUT of bed (+1 win)');
-          } else {
-            store.setBedStatus(true);
-            labels.push('Marked IN bed');
-          }
-          break;
-        }
-        case 'log_expense': {
-          const amount = clamp(a.amount, 0.01, 1e6, 0);
-          const label = String(a.label || 'Expense').trim().slice(0, 80);
-          const catRaw = String(a.category || 'Other');
-          if (amount > 0) {
-            store.addExpense({ date: today, amount: round1(amount), label, category: (['Food', 'Needs', 'Impulse', 'Bills', 'Other'].includes(catRaw) ? catRaw : 'Other') as 'Food' | 'Needs' | 'Impulse' | 'Bills' | 'Other' });
-            labels.push(`Spent ${round1(amount)}: ${label}`);
-          }
-          break;
-        }
-        case 'toggle_no_spend': {
-          store.toggleNoSpendDay(today);
-          labels.push('Toggled No-Spend day');
-          break;
-        }
-        case 'lock_morning_contract': {
-          const wins = (Array.isArray(a.wins) ? a.wins : []).map((w) => String(w || '').trim().slice(0, 120)).filter(Boolean);
-          if (wins.length) {
-            store.saveMorningContract(today, wins.slice(0, 3), true);
-            labels.push(`Locked ${Math.min(3, wins.length)} Must-Wins`);
-          }
-          break;
-        }
-        case 'open_panic_reset': {
-          emit('openPanic', {});
-          labels.push('Opened 90s Panic Reset');
-          break;
-        }
-        // ---- v2 ----
-        case 'set_goal': {
-          const goals: Record<string, string> = { waterMl: 'waterGoalMl', sleepHours: 'sleepGoalHours', focusMinutes: 'focusGoalMinutes', workoutMinutes: 'workoutGoalMinutes', calories: 'calorieGoal', proteinGrams: 'proteinGoalGrams', screenTimeHours: 'screenTimeLimitHours', pages: 'readingGoalPages', skillMinutes: 'skillGoalMinutes', dailyBudget: 'dailyBudget' };
-          const key = String(a.goal || '');
-          const value = clamp(a.value, 0, 100000, NaN);
-          if (goals[key] && Number.isFinite(value)) {
-            store.updateSettings({ [goals[key]]: value } as never);
-            labels.push(`${key} goal → ${value}`);
-          }
-          break;
-        }
-        case 'set_bedtime': {
-          const t = toHhmm(a.time) || toHhmm(a.bedtime);
-          if (t) {
-            store.updateSettings({ bedTime: t });
-            labels.push(`Bedtime → ${t}`);
-          }
-          break;
-        }
-        case 'log_focus': {
-          const minutes = Math.round(clamp(a.minutes, 1, 600, 25));
-          logFocus(store, today, minutes, String(a.taskTitle || ''));
-          labels.push(`Focus: +${minutes}m`);
-          break;
-        }
-        case 'add_medicine': {
-          const name = String(a.name || '').trim().slice(0, 80);
-          const times = normalizeHhmmList(Array.isArray(a.times) ? a.times.map(String) : []);
-          if (name && times.length) {
-            const foodRaw = String(a.foodTiming || 'any') as FoodTiming;
-            const foodTiming: FoodTiming = ['before', 'after', 'with', 'any'].includes(foodRaw) ? foodRaw : 'any';
-            const weekdays = Array.isArray(a.weekdays) ? a.weekdays.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6) : undefined;
-            const stock = a.stock !== undefined && a.stock !== null ? Math.round(clamp(a.stock, 0, 100000, 0)) : undefined;
-            store.addMedicine({ name, dose: String(a.dose || '1 dose').slice(0, 60), purpose: String(a.purpose || '').slice(0, 160) || undefined, times, foodTiming, foodOffsetMinutes: Math.round(clamp(a.foodOffsetMinutes, 0, 180, 30)), weekdays: weekdays && weekdays.length && weekdays.length < 7 ? [...new Set(weekdays)] : undefined, startDate: today, stock, stockPerDose: 1, notes: String(a.notes || '').slice(0, 300) || undefined, enabled: true });
-            labels.push(`Medicine "${name}" · ${times.length} dose${times.length > 1 ? 's' : ''}/day, ${foodTiming} food`);
-          }
-          break;
-        }
-        case 'log_medicine': {
-          const needle = String(a.nameMatch || '').toLowerCase();
-          const meds = data.medicines || [];
-          const med = needle ? meds.find((m) => m.name.toLowerCase().includes(needle)) : meds.find((m) => m.enabled);
-          if (med) {
-            const times = normalizeHhmmList(med.times);
-            const requested = toHhmm(a.time);
-            const date = /^\d{4}-\d{2}-\d{2}$/.test(String(a.date || '')) ? String(a.date) : today;
-            const logged = data.medicationLogs?.[date] || {};
-            const time = requested && times.includes(requested) ? requested : times.find((t) => !logged[`${med.id}@${t}`]) || times[0];
-            if (time) {
-              const status = a.status === 'skipped' ? 'skipped' : 'taken';
-              store.logDose(date, med.id, time, status);
-              labels.push(`${med.name} ${time}: ${status}`);
-            }
-          }
-          break;
-        }
-        case 'update_medicine': {
-          const needle = String(a.nameMatch || '').toLowerCase();
-          const med = (data.medicines || []).find((m) => m.name.toLowerCase().includes(needle));
-          if (med) {
-            const patch: Partial<typeof med> = {};
-            if (Array.isArray(a.times)) {
-              const times = normalizeHhmmList(a.times.map(String));
-              if (times.length) patch.times = times;
-            }
-            if (['before', 'after', 'with', 'any'].includes(String(a.foodTiming || ''))) patch.foodTiming = a.foodTiming as FoodTiming;
-            if (a.stock !== undefined && a.stock !== null) patch.stock = Math.round(clamp(a.stock, 0, 100000, 0));
-            if (a.enabled !== undefined) patch.enabled = Boolean(a.enabled);
-            if (a.notes !== undefined) patch.notes = String(a.notes).slice(0, 300);
-            if (/^\d{4}-\d{2}-\d{2}$/.test(String(a.date || ''))) patch.endDate = String(a.date);
-            if (Object.keys(patch).length) {
-              store.updateMedicine(med.id, patch);
-              labels.push(`Updated ${med.name}`);
-            }
-          }
-          break;
-        }
-        case 'remove_medicine': {
-          const needle = String(a.nameMatch || '').toLowerCase();
-          const med = (data.medicines || []).find((m) => m.name.toLowerCase().includes(needle));
-          if (med) {
-            store.deleteMedicine(med.id);
-            labels.push(`Removed ${med.name}`);
-          }
-          break;
-        }
-        case 'log_activity': {
-          const activity = String(a.activity || '').trim().slice(0, 200);
-          if (activity) {
-            const now = new Date();
-            const v = String(a.verdict || '') as ActivityVerdict;
-            store.addActivitySample({ at: now.toISOString(), date: today, hour: now.getHours(), activity, verdict: ['good', 'neutral', 'bad', 'unclear'].includes(v) ? v : 'neutral', note: String(a.note || '').slice(0, 300) || undefined, source: 'user' });
-            labels.push(`Logged: ${activity.slice(0, 40)}`);
-          }
-          break;
-        }
-        case 'ask_check_in': {
-          emit('openCheckIn', { prompt: String(a.prompt || '').slice(0, 200) || undefined });
-          labels.push('Asked: what are you doing right now?');
-          break;
-        }
-        case 'play_music': {
-          const scope = String(a.scope || '') as never;
-          const proc = String(a.procedural || '') as ProceduralKind;
-          labels.push(playByRequest({ scope: ['workout', 'meditation', 'focus', 'sleep', 'general'].includes(scope) ? scope : undefined, trackName: String(a.trackName || ''), procedural: ['epic', 'calm', 'focus', 'sleep'].includes(proc) ? proc : undefined }, data.musicTracks));
-          emit('musicChanged', {});
-          break;
-        }
-        case 'stop_music': {
-          stopMusic();
-          emit('musicChanged', {});
-          labels.push('Music stopped');
-          break;
-        }
-        case 'save_script': {
-          const title = String(a.title || 'Coach Script').trim().slice(0, 100);
-          const kindRaw = String(a.kind || 'motivation') as ScriptKind;
-          const sections = Array.isArray(a.sections)
-            ? (a.sections as Array<{ label?: string; text?: string }>).map((s) => ({ label: String(s?.label || '').slice(0, 60), text: String(s?.text || '').slice(0, 1500), pauseAfterSec: 2 })).filter((s) => s.text)
-            : [];
-          const text = String(a.text || '').slice(0, 12000) || sections.map((s) => s.text).join('\n\n');
-          if (text) {
-            const words = text.split(/\s+/).length;
-            store.addScript({ title, kind: SCRIPT_KINDS.has(kindRaw) ? kindRaw : 'custom', text, sections: sections.length ? sections : undefined, voiceStyle: String(a.voiceStyle || '').slice(0, 80) || undefined, durationMin: Math.max(1, Math.round(words / 140)), source: 'ai' });
-            labels.push(`Saved script "${title}"`);
-          }
-          break;
-        }
-        case 'speak_text': {
-          const text = String(a.text || '').trim().slice(0, 400);
-          if (text) {
-            emit('speakNow', { text, style: String(a.style || '') });
-            labels.push('Coach speaking now');
-          }
-          break;
-        }
-        case 'play_script': {
-          const needle = String(a.titleMatch || '').toLowerCase();
-          const script = needle ? (data.scripts || []).find((s) => s.title.toLowerCase().includes(needle)) : data.scripts?.[0];
-          if (script) {
-            emit('playScript', { scriptId: script.id });
-            labels.push(`Playing "${script.title}"`);
-          }
-          break;
-        }
-        case 'start_workout': {
-          const needle = String(a.exercise || '').toLowerCase();
-          const sets = a.sets ? Math.round(clamp(a.sets, 1, 10, 3)) : undefined;
-          const reps = a.reps ? Math.round(clamp(a.reps, 1, 500, 15)) : undefined;
-          emit('navigate', { tab: 'gym' });
-          labels.push(`Opened workout${needle ? `: ${needle}` : ''}`);
-          // The exercise catalogue is a lazy chunk so the agent module stays small.
-          void import('../data/exercises').then(({ EXERCISES }) => {
-            const ex = needle ? EXERCISES.find((e) => e.id.replace(/_/g, ' ').includes(needle) || e.name.toLowerCase().includes(needle) || needle.includes(e.name.toLowerCase())) : undefined;
-            emit('gymLaunch', { exerciseId: ex?.id || null, sets, reps });
-          });
-          break;
-        }
-        case 'start_breathing': {
-          const needle = String(a.pattern || '').toLowerCase();
-          const hit = needle ? BREATHING_PATTERNS.find((p) => p.re.test(needle)) : undefined;
-          emit('breathingLaunch', { patternIdx: hit ? hit.idx : needle ? 0 : 0, cycles: a.cycles ? Math.round(clamp(a.cycles, 1, 30, 6)) : undefined });
-          emit('navigate', { tab: 'breathing' });
-          labels.push('Opened breathing');
-          break;
-        }
-        case 'start_focus': {
-          const minutes = Math.round(clamp(a.minutes, 5, 180, 25));
-          focusActions.startCustom(minutes, String(a.taskTitle || ''));
-          labels.push(`Focus timer: ${minutes}m`);
-          break;
-        }
-        case 'add_measurement': {
-          const weight = clamp(a.weightKg, 20, 400, NaN);
-          if (Number.isFinite(weight)) {
-            store.addMeasurement({ date: today, weightKg: round1(weight), waistCm: a.waistCm ? clamp(a.waistCm, 30, 250, NaN) : undefined, chestCm: a.chestCm ? clamp(a.chestCm, 30, 250, NaN) : undefined, armsCm: a.armsCm ? clamp(a.armsCm, 10, 80, NaN) : undefined });
-            labels.push(`Weight ${round1(weight)}kg`);
-          }
-          break;
-        }
-        case 'set_place': {
-          const place = String(a.place || '') as (typeof PLACES)[number];
-          if (PLACES.includes(place)) {
-            store.updateSettings({ placeMode: place });
-            labels.push(`Place → ${place}`);
-          }
-          break;
-        }
-        case 'log_app_usage': {
-          const app = String(a.appName || '').trim().slice(0, 60);
-          const minutes = clamp(a.minutes, 1, 1440, 0);
-          if (app && minutes > 0) {
-            store.logAppUsage(today, app, minutes);
-            labels.push(`${app}: +${Math.round(minutes)}m`);
-          }
-          break;
-        }
-        case 'set_app_limit': {
-          const app = String(a.appName || '').trim().slice(0, 60);
-          const minutes = Math.round(clamp(a.minutesPerDay, 1, 1440, 30));
-          if (app) {
-            store.updateSettings({ phoneRealityPerAppLimits: { ...(data.settings.phoneRealityPerAppLimits || {}), [app]: minutes } });
-            labels.push(`${app} limit: ${minutes}m/day`);
-          }
-          break;
-        }
-        case 'set_quit_plan': {
-          const q = String(a.habitMatch || '').toLowerCase();
-          const match = (data.quitHabits || []).find((h) => h.title.toLowerCase().includes(q) || h.category.toLowerCase().includes(q));
-          if (match) {
-            const plan: Parameters<StoreApi['setQuitPlan']>[1] = {};
-            if (Array.isArray(a.protocol)) plan.protocol = a.protocol.map((s) => String(s).slice(0, 160)).filter(Boolean).slice(0, 8);
-            if (a.commitment) plan.commitment = String(a.commitment).slice(0, 240);
-            if (a.recoveryPlan) plan.recoveryPlan = String(a.recoveryPlan).slice(0, 400);
-            if (a.dailyLimitMinutes !== undefined) plan.dailyLimitMinutes = Math.round(clamp(a.dailyLimitMinutes, 0, 1440, 0));
-            if (Object.keys(plan).length) {
-              store.setQuitPlan(match.id, plan);
-              labels.push(`Quit plan for ${match.title}`);
-            }
-          }
-          break;
-        }
-        case 'set_nudge_cadence': {
-          const raw = Math.round(Number(a.nudgeMinutes));
-          const minutes = [0, 60, 120, 180].includes(raw) ? raw : 0;
-          store.updateSettings({ nudgeEveryMinutes: minutes });
-          labels.push(minutes ? `Nudges every ${minutes}m` : 'Nudges off');
-          break;
-        }
-        // ---- v3 ----
-        case 'remember_fact': {
-          const fact = String(a.fact || '').trim().slice(0, 200);
-          const categories: AgentMemoryCategory[] = ['goal', 'struggle', 'preference', 'health', 'routine', 'other'];
-          if (fact.length >= 4) {
-            store.rememberFact(fact, categories.includes(a.category as AgentMemoryCategory) ? (a.category as AgentMemoryCategory) : 'other', 'ai', 60);
-            labels.push('Remembered for next time');
-          }
-          break;
-        }
-        case 'forget_fact': {
-          const q = String(a.factMatch || '').trim().toLowerCase();
-          // A tiny query ("a", "to") would wipe the whole memory — require a real phrase.
-          if (q.length >= 3) {
-            const hits = (data.agentMemory || []).filter((e) => e.id === q || e.fact.toLowerCase().includes(q));
-            if (hits.length) {
-              store.forgetFact(q);
-              labels.push(`Forgotten ${hits.length === 1 ? 'a fact' : hits.length + ' facts'}`);
-            }
-          }
-          break;
-        }
-        case 'add_stake': {
-          const rule = String(a.rule || '').trim().slice(0, 160);
-          const penalty = String(a.penalty || '').trim().slice(0, 160);
-          if (rule && penalty) {
-            const categories: Stake['category'][] = ['Health', 'Focus', 'Money', 'Sleep', 'Habit', 'Other'];
-            store.addStake(rule, penalty, categories.includes(a.category as Stake['category']) ? (a.category as Stake['category']) : 'Habit');
-            labels.push(`Stake: ${rule}`);
-          }
-          break;
-        }
-        case 'remove_stake': {
-          const stake = matchStake(data.stakes, a.match);
-          if (stake) {
-            store.deleteStake(stake.id);
-            labels.push(`Removed stake: ${stake.rule}`);
-          }
-          break;
-        }
-        case 'log_stake': {
-          const stake = matchStake(data.stakes, a.match);
-          if (stake) {
-            const broke = String(a.result || '').toLowerCase() === 'broke';
-            store.setStakeVerdict(stake.id, broke ? 'broke' : 'kept');
-            labels.push(`${broke ? 'Broke' : 'Kept'}: ${stake.rule}`);
-          }
-          break;
-        }
-        case 'add_reward': {
-          const title = String(a.title || '').trim().slice(0, 120);
-          const types: RewardRequirement[] = ['streak', 'cleanDays', 'score', 'checkins'];
-          const type = types.includes(a.requirementType as RewardRequirement) ? (a.requirementType as RewardRequirement) : 'streak';
-          if (title) {
-            store.addReward(title, type, clamp(a.requirementValue, 1, 3650, 7), String(a.subject || '').slice(0, 120));
-            labels.push(`Reward: ${title}`);
-          }
-          break;
-        }
-        case 'claim_reward': {
-          const reward = matchTitle((data.rewards || []).filter((r) => !r.claimed), a.titleMatch);
-          if (reward) {
-            store.claimReward(reward.id);
-            labels.push(`Claimed: ${reward.title}`);
-          }
-          break;
-        }
-        case 'log_fast': {
-          const hours = Math.round(clamp(a.hours, 4, 48, 16) * 10) / 10;
-          store.logFast(hours);
-          labels.push(`Fast: ${hours}h`);
-          break;
-        }
-        case 'set_fasting': {
-          const start = toHhmm(a.start);
-          const end = toHhmm(a.end);
-          if (start && end) {
-            store.setFasting({ enabled: true, windowStart: start, windowEnd: end, targetHours: Math.round(clamp(a.targetHours, 12, 36, 16)) });
-            labels.push(`Eating window ${start}–${end}`);
-          }
-          break;
-        }
-        case 'set_strictness': {
-          const levels: Strictness[] = ['relaxed', 'normal', 'hard', 'extreme'];
-          if (levels.includes(a.level as Strictness)) {
-            store.updateSettings({ strictness: a.level as Strictness });
-            labels.push(`Strictness: ${a.level}`);
-          }
-          break;
-        }
-        case 'plan_day': {
-          emit('openPlanner', {});
-          labels.push('Opening day planner');
-          break;
-        }
-        case 'break_down_goal': {
-          const goal = matchTitle(data.goals || [], a.goalMatch) || (data.goals || []).find((g) => g.current < g.target);
-          if (goal) {
-            emit('planGoal', { goalId: goal.id });
-            labels.push(`Breaking down: ${goal.title}`);
-          } else {
-            emit('toast', { text: 'Add a goal first, then I can break it into tasks.', kind: 'warn' });
-          }
-          break;
-        }
-        case 'build_workout_plan': {
-          emit('planWorkout', {
-            goal: ['strength', 'fatloss', 'flexibility', 'endurance'].includes(String(a.planGoal)) ? String(a.planGoal) : 'strength',
-            level: ['beginner', 'intermediate', 'advanced'].includes(String(a.planLevel)) ? String(a.planLevel) : 'beginner',
-          });
-          labels.push('Building a 7-day plan');
-          break;
-        }
-        case 'start_nap': {
-          const minutes = Number(a.minutes) === 90 ? 90 : 20;
-          emit('navigate', { tab: 'timers' });
-          emit('napLaunch', { minutes });
-          labels.push(`Nap timer: ${minutes}m`);
-          break;
-        }
-        case 'add_shopping': {
-          const item = String(a.item || '').trim().slice(0, 120);
-          if (item) {
-            store.addShoppingItem(item);
-            labels.push(`Shopping: ${item}`);
-          }
-          break;
-        }
-        case 'remove_shopping': {
-          const q = String(a.match || '').trim().toLowerCase();
-          const hit = (data.shopping || []).find((x) => x.toLowerCase().includes(q));
-          if (q && hit) {
-            store.removeShoppingItem(hit);
-            labels.push(`Removed: ${hit}`);
-          }
-          break;
-        }
-        case 'weekly_review': {
-          emit('openReview', {});
-          labels.push('Opening weekly review');
-          break;
-        }
-        default:
-          break;
+const GOAL_SETTINGS: Record<string, keyof UserSettings> = {
+  waterMl: 'waterGoalMl', sleepHours: 'sleepGoalHours', focusMinutes: 'focusGoalMinutes', workoutMinutes: 'workoutGoalMinutes',
+  calories: 'calorieGoal', proteinGrams: 'proteinGoalGrams', screenTimeHours: 'screenTimeLimitHours', pages: 'readingGoalPages',
+  skillMinutes: 'skillGoalMinutes', dailyBudget: 'dailyBudget',
+};
+
+const CARE_ITEMS: Array<keyof DailyChecklist> = ['bath', 'skincareAm', 'skincarePm', 'makeBed', 'openWindows', 'cleanRoom', 'sunlight', 'coldShower', 'stepsDone', 'brushAm', 'brushEve', 'brushNight', 'faceWashAm', 'faceWashEve', 'faceWashNight'];
+
+const STAKE_CATEGORIES: Stake['category'][] = ['Health', 'Focus', 'Money', 'Sleep', 'Habit', 'Other'];
+const MEMORY_CATEGORIES: AgentMemoryCategory[] = ['goal', 'struggle', 'preference', 'health', 'routine', 'other'];
+const REWARD_TYPES: RewardRequirement[] = ['streak', 'cleanDays', 'score', 'checkins'];
+const STRICTNESS_LEVELS: Strictness[] = ['relaxed', 'normal', 'hard', 'extreme'];
+const EXPENSE_CATEGORIES = ['Food', 'Needs', 'Impulse', 'Bills', 'Other'];
+
+const isIsoDate = (v: unknown): boolean => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
+const isPriority = (v: unknown): v is TaskPriority => ['High', 'Medium', 'Low'].includes(String(v));
+
+/** Weekday list (0 = Sun … 6 = Sat) from an array argument; undefined = every day. */
+function weekdayList(v: unknown): number[] | undefined {
+  const days = Array.isArray(v) ? [...new Set(v.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6))] : undefined;
+  return days && days.length && days.length < 7 ? days : undefined;
+}
+
+const WEEKDAY_SHORT_LABEL = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const daysLabel = (days: number[] | undefined): string => (days && days.length ? days.map((d) => WEEKDAY_SHORT_LABEL[d]).join(' ') : 'every day');
+
+function todayJournal(ctx: Ctx): JournalEntry | undefined {
+  // The journal is newest-first, so the first entry of today is the latest one.
+  return ctx.data.journal.find((j) => j.date === ctx.today);
+}
+
+// ---- page resolver for navigate_to ----
+
+const PAGE_ROUTES: Array<[RegExp, NavTab]> = [
+  [/\b(quit|addiction|addictive|craving|cravings|sober|smoking|vaping|quit tracker)\b/, 'quit'],
+  [/\b(medicines?|meds?|pills?|supplements?|medication|dose|doses)\b/, 'medicines'],
+  [/\b(to[\s-]*dos?|tasks?)\b/, 'tasks'],
+  [/\bhabits?\b/, 'habits'],
+  [/\b(gym|workouts?|training|exercise|exercises|lift|lifting|strength)\b/, 'gym'],
+  [/\b(coach|ai|chat|assistant|talk|voice)\b/, 'ai'],
+  [/\b(water|hydration|hydrating|drink|drinks)\b/, 'water'],
+  [/\b(sleep|bedtime|bed time|night|rest)\b/, 'sleep'],
+  [/\b(meals?|food|eat|eating|nutrition|diet|calories?|macros?|protein)\b/, 'meals'],
+  [/\b(reminders?|alarms?|alerts?)\b/, 'reminders'],
+  [/\b(journal|diary|reflect|reflection)\b/, 'journal'],
+  [/\b(charts?|progress|stats|statistics|analytics|graphs?|index)\b/, 'charts'],
+  [/\b(settings?|config|configuration|preferences|options)\b/, 'settings'],
+  [/\b(music|songs?|audio|tracks?|playlist)\b/, 'music'],
+  [/\b(scripts?|speeches)\b/, 'scripts'],
+  [/\b(focus|pomodoro|deep work|studying|study)\b/, 'focus'],
+  [/\b(timers?|nap|stopwatch|countdown)\b/, 'timers'],
+  [/\b(breathing|breath|breathwork|meditation|meditate|meditating|calm|relax|relaxing)\b/, 'breathing'],
+  [/\b(discipline|score|contract|contracts|stake|stakes|audit|audits)\b/, 'discipline'],
+  [/\b(goals?)\b/, 'goals'],
+  [/\b(routines?|ritual|rituals|morning flow|evening flow)\b/, 'routines'],
+  [/\b(counters?|streaks?|trackers?)\b/, 'counters'],
+  [/\b(journey|timeline|history|memories|gallery|photos|captures?)\b/, 'journey'],
+  [/\b(today|home|dashboard|overview|start)\b/, 'today'],
+];
+
+/** Plain-words page name → tab id ("my tasks" → tasks, "gym" → gym, "coach" → ai…). */
+export function resolvePage(raw: unknown): NavTab | null {
+  const s = String(raw ?? '').trim().toLowerCase().replace(/[.!?]+$/, '');
+  if (!s) return null;
+  if (VALID_TABS.has(s as NavTab)) return s as NavTab;
+  const stripped = s.replace(/^(?:please\s+)?(?:open|go to|go|show|take me to|navigate to|switch to)\s+/i, '').replace(/^(?:the|my)\s+/, '').replace(/\s+(?:page|tab|screen)$/, '');
+  if (VALID_TABS.has(stripped as NavTab)) return stripped as NavTab;
+  for (const [re, tab] of PAGE_ROUTES) if (re.test(stripped)) return tab;
+  return null;
+}
+
+const PAGE_NAMES: Record<NavTab, string> = {
+  today: 'Today', discipline: 'Discipline', quit: 'Quit', habits: 'Habits', counters: 'Counters', tasks: 'Tasks', routines: 'Routines', goals: 'Goals',
+  water: 'Water', breathing: 'Breathing', gym: 'Gym', sleep: 'Sleep', meals: 'Meals', timers: 'Timers', reminders: 'Reminders', ai: 'Coach',
+  charts: 'Charts', focus: 'Focus', journal: 'Journal', journey: 'Journey', settings: 'Settings', medicines: 'Medicines', music: 'Music', scripts: 'Scripts',
+};
+
+const HANDLERS: Record<AgentToolName, Handler> = {
+  // ---- logging ----
+  log_water: (ctx) => {
+    const { a, store, today } = ctx;
+    const amt = Math.round(clamp(a.amountMl, 50, 2000, 250));
+    store.addWater(today, amt);
+    return mutate(ctx, `+${amt}ml water`, `Removed ${amt}ml water`, () => store.addWater(today, -amt));
+  },
+  log_mood_energy: (ctx) => {
+    const { a, store, today, data } = ctx;
+    const mood = num(a.mood);
+    const energy = num(a.energy);
+    if (mood === undefined && energy === undefined) return invalid(ctx.name, 'Nothing to log — give a mood and/or energy from 1 to 5.');
+    const patch: Partial<DailyMetrics> = {};
+    if (mood !== undefined) patch.mood = Math.round(clamp(mood, 1, 5, 3));
+    if (energy !== undefined) patch.energy = Math.round(clamp(energy, 1, 5, 3));
+    const prev = data.dailyLogs[today] || emptyDailyMetrics();
+    store.updateDailyMetrics(today, patch);
+    return mutate(ctx, `Logged mood ${patch.mood ?? (prev.mood || '–')}/5, energy ${patch.energy ?? (prev.energy || '–')}/5`, 'Restored mood/energy', () =>
+      store.updateDailyMetrics(today, { mood: prev.mood, energy: prev.energy })
+    );
+  },
+  log_sleep: (ctx) => {
+    const { a, store, today, data } = ctx;
+    const hours = num(a.hours);
+    if (hours === undefined) return invalid(ctx.name, 'How many hours did you sleep?');
+    const prev = data.dailyLogs[today] || emptyDailyMetrics();
+    const patch: Partial<DailyMetrics> = { sleepHours: round1(clamp(hours, 0, 16, 7.5)) };
+    if (a.quality !== undefined) patch.sleepQuality = Math.round(clamp(a.quality, 1, 5, 3));
+    store.updateDailyMetrics(today, patch);
+    return mutate(ctx, `Sleep: ${patch.sleepHours}h`, 'Restored sleep', () => store.updateDailyMetrics(today, { sleepHours: prev.sleepHours, sleepQuality: prev.sleepQuality }));
+  },
+  log_workout: (ctx) => {
+    const { a, store, today } = ctx;
+    const minutes = Math.round(clamp(a.minutes, 1, 600, 20));
+    store.addWorkoutMinutes(today, minutes, text(a.workoutType, 60) || 'Workout');
+    return mutate(ctx, `Workout: +${minutes}m`, `Removed the ${minutes}m workout`, () => store.addWorkoutMinutes(today, -minutes));
+  },
+  log_screen_time: (ctx) => {
+    const { a, store, today, data } = ctx;
+    const hours = num(a.hours);
+    if (hours === undefined) return invalid(ctx.name, 'How many hours of screen time?');
+    const prev = data.dailyLogs[today]?.screenTimeHours ?? 0;
+    const value = round1(clamp(hours, 0, 24, 0));
+    store.updateDailyMetrics(today, { screenTimeHours: value });
+    return mutate(ctx, `Screen time: ${value}h`, 'Restored screen time', () => store.updateDailyMetrics(today, { screenTimeHours: prev }));
+  },
+  log_steps: (ctx) => {
+    const { a, store, today, data } = ctx;
+    const steps = num(a.steps);
+    if (steps === undefined) return invalid(ctx.name, 'How many steps?');
+    const prev = data.dailyLogs[today]?.steps ?? 0;
+    const value = Math.round(clamp(steps, 0, 200000, 0));
+    store.updateDailyMetrics(today, { steps: value });
+    return mutate(ctx, `Steps: ${value}`, 'Restored step count', () => store.updateDailyMetrics(today, { steps: prev }));
+  },
+  log_focus: (ctx) => {
+    const { a, store, today, data } = ctx;
+    const minutes = num(a.minutes);
+    if (minutes === undefined) return invalid(ctx.name, 'Focus timer: how many minutes?');
+    const logged = Math.round(clamp(minutes, 1, 600, 25));
+    const title = text(a.taskTitle, 120);
+    logFocus(store, today, logged, title);
+    const box = { id: '' };
+    readBack(store, (prev) => {
+      const s = prev.focusSessions[0];
+      if (s && s.date === today && s.minutes === logged) box.id = s.id;
+    });
+    return mutate(ctx, `Focus: +${logged}m`, `Removed the ${logged}m focus block`, () => {
+      notReadyUnless(box.id);
+      patchData(store, (prev) => {
+        const day = prev.dailyLogs[today] || emptyDailyMetrics();
+        return {
+          ...prev,
+          focusSessions: prev.focusSessions.filter((s) => s.id !== box.id),
+          dailyLogs: { ...prev.dailyLogs, [today]: { ...day, focusMinutes: Math.max(0, day.focusMinutes - logged) } },
+        };
+      });
+    });
+  },
+  log_meal: (ctx) => {
+    const { a, store, today, data } = ctx;
+    const type = (MEAL_TYPES.has(String(a.type) as MealType) ? String(a.type) : 'Snack') as MealType;
+    const desc = text(a.description, 200);
+    if (!desc) return invalid(ctx.name, 'What did you eat?');
+    store.addMeal({
+      date: today,
+      type,
+      description: desc,
+      calories: num(a.calories) !== undefined ? clamp(a.calories, 0, 20000, 0) : undefined,
+      proteinGrams: num(a.proteinGrams) !== undefined ? clamp(a.proteinGrams, 0, 1000, 0) : undefined,
+      carbsGrams: num(a.carbsGrams) !== undefined ? clamp(a.carbsGrams, 0, 2000, 0) : undefined,
+      fatGrams: num(a.fatGrams) !== undefined ? clamp(a.fatGrams, 0, 500, 0) : undefined,
+      time: hhmmNow(),
+    });
+    const box = { id: '' };
+    readBack(store, (prev) => {
+      const m = prev.meals[0];
+      if (m && m.date === today && m.description === desc) box.id = m.id;
+    });
+    return mutate(ctx, `Logged ${type}: ${desc.slice(0, 40)}`, `Removed ${type}: ${desc.slice(0, 40)}`, () => {
+      notReadyUnless(box.id);
+      store.deleteMeal(box.id);
+    });
+  },
+  log_care: (ctx) => {
+    const { a, store, today, data } = ctx;
+    const item = String(a.item || '') as keyof DailyChecklist;
+    if (!CARE_ITEMS.includes(item)) return invalid(ctx.name, `Unknown care item "${text(a.item, 40)}". Try: ${CARE_ITEMS.join(', ')}.`);
+    const done = bool(a.done, true);
+    const prev = Boolean(data.dailyLogs[today]?.dailyChecklist?.[item]);
+    store.toggleCareCheck(today, item, done);
+    return mutate(ctx, `${item}: ${done ? 'done' : 'pending'}`, `${item}: ${prev ? 'done' : 'pending'}`, () => store.toggleCareCheck(today, item, prev));
+  },
+  log_shampoo: (ctx) => {
+    const { a, store, today } = ctx;
+    const date = isIsoDate(a.date) ? String(a.date) : today;
+    store.logShampooWash(date);
+    return mutate(ctx, 'Logged shampoo wash', 'Removed the shampoo wash', () => store.removeShampooWash(date));
+  },
+  log_book_pages: (ctx) => {
+    const { a, store, today, data } = ctx;
+    const pages = num(a.pages);
+    if (pages === undefined) return invalid(ctx.name, 'How many pages did you read?');
+    const logged = Math.round(clamp(pages, 1, 2000, 10));
+    const books = data.books || [];
+    const needle = text(a.bookTitle, 80).toLowerCase();
+    const target = (needle ? books.find((b) => b.title.toLowerCase().includes(needle)) : undefined) || books.find((b) => !b.completed) || books[0];
+    const prevPagesRead = data.dailyLogs[today]?.pagesRead ?? 0;
+    const prevBook: BookEntry | undefined = target ? { ...target, logs: target.logs.map((l) => ({ ...l })) } : undefined;
+    const bookId = target?.id;
+    if (target) store.logBookPages(target.id, logged, today);
+    else store.updateDailyMetrics(today, { pagesRead: prevPagesRead + logged });
+    return mutate(ctx, target ? `+${logged} pages in ${target.title}` : `+${logged} pages read`, 'Removed the reading log', () =>
+      patchData(store, (prev) => {
+        const day = prev.dailyLogs[today] || emptyDailyMetrics();
+        return {
+          ...prev,
+          books: prevBook ? (prev.books || []).map((b) => (b.id === bookId ? prevBook : b)) : prev.books || [],
+          dailyLogs: { ...prev.dailyLogs, [today]: { ...day, pagesRead: Math.max(0, (day.pagesRead ?? 0) - logged) } },
+        };
+      })
+    );
+  },
+  log_expense: (ctx) => {
+    const { a, store, today } = ctx;
+    const amount = num(a.amount);
+    if (amount === undefined || amount <= 0) return invalid(ctx.name, 'How much was spent?');
+    const label = text(a.label, 80) || 'Expense';
+    const catRaw = String(a.category || 'Other');
+    store.addExpense({ date: today, amount: round1(clamp(amount, 0.01, 1e6, 0)), label, category: (EXPENSE_CATEGORIES.includes(catRaw) ? catRaw : 'Other') as 'Food' | 'Needs' | 'Impulse' | 'Bills' | 'Other' });
+    const box = { id: '' };
+    readBack(store, (prev) => {
+      const e = prev.expenses?.[0];
+      if (e && e.date === today && e.label === label) box.id = e.id;
+    });
+    return mutate(ctx, `Spent ${round1(amount)}: ${label}`, `Removed expense "${label}"`, () => {
+      notReadyUnless(box.id);
+      store.deleteExpense(box.id);
+    });
+  },
+  toggle_no_spend: (ctx) => {
+    const { store, today } = ctx;
+    store.toggleNoSpendDay(today);
+    return mutate(ctx, 'Toggled No-Spend day', 'Restored No-Spend day', () => store.toggleNoSpendDay(today));
+  },
+  log_fast: (ctx) => {
+    const { a, store, today, data } = ctx;
+    const hours = num(a.hours);
+    if (hours === undefined) return invalid(ctx.name, 'How many hours was the fast?');
+    const logged = Math.round(clamp(hours, 4, 48, 16) * 10) / 10;
+    const prev = data.fastLogs?.[today];
+    store.logFast(logged);
+    return mutate(ctx, `Fast: ${logged}h`, 'Removed the fast', () =>
+      patchData(store, (p) => {
+        const fastLogs = { ...(p.fastLogs || {}) };
+        if (prev) fastLogs[today] = prev;
+        else delete fastLogs[today];
+        return { ...p, fastLogs };
+      })
+    );
+  },
+
+  // ---- habits ----
+  add_habit: (ctx) => {
+    const { a, store } = ctx;
+    const title = text(a.title, 80);
+    if (!title) return invalid(ctx.name, 'What is the habit?');
+    const type = a.type === 'target' ? 'target' : 'boolean';
+    const freq = (HABIT_FREQUENCIES.has(String(a.frequency) as HabitFrequency) && String(a.frequency) !== 'daily' ? String(a.frequency) : 'daily') as HabitFrequency;
+    store.addHabit({
+      title,
+      category: (HABIT_CATEGORIES.has(String(a.category) as HabitCategory) ? String(a.category) : 'Health') as HabitCategory,
+      type,
+      target: type === 'target' ? Math.max(1, clamp(a.target, 1, 10000, 10)) : freq === 'daily' ? 1 : Math.max(1, clamp(a.target, 1, 30, 3)),
+      unit: type === 'target' ? text(a.unit, 20) || 'min' : 'done',
+      frequency: freq,
+    });
+    const box = { id: '' };
+    readBack(store, (prev) => {
+      const h = prev.habits[prev.habits.length - 1];
+      if (h && h.title === title) box.id = h.id;
+    });
+    return mutate(ctx, `Added ${freq} habit: ${title}`, `Removed habit: ${title}`, () => {
+      notReadyUnless(box.id);
+      store.deleteHabit(box.id);
+    });
+  },
+  update_habit: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.habits, (h) => h.title, a.titleMatch, 'habit');
+    if ('failure' in picked) return picked.failure;
+    const h = picked.item;
+    const patch: Partial<Habit> = {};
+    const changes: string[] = [];
+    const newTitle = text(a.newTitle, 80);
+    if (newTitle && newTitle !== h.title) {
+      patch.title = newTitle;
+      changes.push(`title → "${newTitle}"`);
+    }
+    if (a.category !== undefined && HABIT_CATEGORIES.has(String(a.category) as HabitCategory) && String(a.category) !== h.category) {
+      patch.category = String(a.category) as HabitCategory;
+      changes.push(`category → ${patch.category}`);
+    }
+    const target = num(a.target);
+    const unit = a.unit !== undefined && a.unit !== null ? text(a.unit, 20) : '';
+    // A target above 1 or a real unit turns a yes/no habit into a measurable one.
+    if (h.type === 'boolean' && ((target !== undefined && target > 1) || (unit && unit !== 'done'))) {
+      patch.type = 'target';
+      changes.push('now measured');
+    }
+    if (target !== undefined && target >= 1 && target !== h.target) {
+      patch.target = Math.round(clamp(target, 1, 10000, h.target));
+      changes.push(`target → ${patch.target} ${unit || h.unit}`);
+    }
+    if (unit && unit !== h.unit && (patch.type === 'target' || h.type === 'target')) {
+      patch.unit = unit;
+      changes.push(`unit → ${unit}`);
+    }
+    if (a.frequency !== undefined && HABIT_FREQUENCIES.has(String(a.frequency) as HabitFrequency) && String(a.frequency) !== (h.frequency || 'daily')) {
+      patch.frequency = String(a.frequency) as HabitFrequency;
+      changes.push(`frequency → ${patch.frequency}`);
+    }
+    if (!changes.length) return invalid(ctx.name, `Nothing to change on "${h.title}" — give a new title, category, target, unit or frequency.`);
+    const prev: Habit = { ...h };
+    store.updateHabit(h.id, patch);
+    return mutate(ctx, `Updated habit "${h.title}": ${changes.join(', ')}`, `Restored habit "${h.title}"`, () =>
+      patchData(store, (p) => ({ ...p, habits: p.habits.map((x) => (x.id === h.id ? prev : x)) }))
+    );
+  },
+  set_habit_frequency: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.habits, (h) => h.title, a.titleMatch, 'habit');
+    if ('failure' in picked) return picked.failure;
+    const h = picked.item;
+    const freq = (['weekly', 'monthly'].includes(String(a.frequency)) ? String(a.frequency) : 'daily') as HabitFrequency;
+    const target = freq === 'daily' ? (h.type === 'boolean' ? 1 : h.target) : Math.max(1, clamp(a.target, 1, 30, h.type === 'boolean' ? 3 : h.target));
+    const prev: Habit = { ...h };
+    store.updateHabit(h.id, { frequency: freq, target });
+    return mutate(
+      ctx,
+      `${h.title} is now ${freq}${freq === 'daily' ? '' : ` · ${target} per ${freq === 'weekly' ? 'week' : 'month'}`}`,
+      `Restored ${h.title} to ${h.frequency === 'weekly' || h.frequency === 'monthly' ? `${h.target} per ${h.frequency}` : 'daily'}`,
+      () => patchData(store, (p) => ({ ...p, habits: p.habits.map((x) => (x.id === h.id ? prev : x)) }))
+    );
+  },
+  toggle_habit: (ctx) => {
+    const { a, store, today, data } = ctx;
+    const picked = pick(ctx.name, data.habits, (h) => h.title, a.titleMatch, 'habit');
+    if ('failure' in picked) return picked.failure;
+    const h = picked.item;
+    // The parameter is required; when a model forgets it the useful reading is "mark it done".
+    const done = bool(a.completed, true);
+    const prev = data.habitLogs[today]?.[h.id] ?? 0;
+    store.setHabitValue(today, h.id, done ? (h.type === 'boolean' ? 1 : h.target) : 0);
+    return mutate(ctx, `${done ? 'Completed' : 'Unchecked'}: ${h.title}`, `${done ? 'Unchecked' : 'Restored'}: ${h.title}`, () => store.setHabitValue(today, h.id, prev));
+  },
+  remove_habit: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.habits, (h) => h.title, a.titleMatch, 'habit');
+    if ('failure' in picked) return picked.failure;
+    const h = picked.item;
+    store.deleteHabit(h.id);
+    // The store keeps the habit's logs, so re-adding it with the same id restores its whole history.
+    return mutate(ctx, `Removed habit: ${h.title}`, `Restored habit: ${h.title}`, () =>
+      patchData(store, (prev) => (prev.habits.some((x) => x.id === h.id) ? prev : { ...prev, habits: [...prev.habits, h] }))
+    );
+  },
+
+  // ---- tasks ----
+  add_task: (ctx) => {
+    const { a, store, today } = ctx;
+    const title = text(a.title, 120);
+    if (!title) return invalid(ctx.name, 'What should the task be called?');
+    const due = a.dueDate === undefined || a.dueDate === null || a.dueDate === '' ? { key: today, label: 'today' } : resolveDueDate(a.dueDate, today);
+    if (!due) return invalid(ctx.name, `I couldn't understand the date "${text(a.dueDate, 40)}" — say "tomorrow", "monday" or YYYY-MM-DD.`);
+    store.addTask({ title, priority: (isPriority(a.priority) ? a.priority : 'Medium') as TaskPriority, category: text(a.category, 30) || 'Personal', dueDate: due.key });
+    const box = { id: '' };
+    readBack(store, (prev) => {
+      const t = prev.tasks[0];
+      if (t && t.title === title && !t.completed) box.id = t.id;
+    });
+    return mutate(ctx, `Added task: ${title}${due.key !== today ? ` (due ${due.label})` : ''}`, `Removed task: ${title}`, () => {
+      notReadyUnless(box.id);
+      store.deleteTask(box.id);
+    });
+  },
+  make_todo_list: (ctx) => {
+    const { a, store, today } = ctx;
+    const titles = (Array.isArray(a.items) ? a.items : []).map((t) => text(t, 120)).filter(Boolean).slice(0, 12);
+    if (!titles.length) return invalid(ctx.name, 'Nothing to add — the list looked empty.');
+    const priority = (isPriority(a.priority) ? a.priority : 'Medium') as TaskPriority;
+    const due = a.dueDate === undefined || a.dueDate === null || a.dueDate === '' ? { key: today, label: 'today' } : resolveDueDate(a.dueDate, today);
+    if (!due) return invalid(ctx.name, `I couldn't understand the date "${text(a.dueDate, 40)}" — say "tomorrow", "monday" or YYYY-MM-DD.`);
+    for (const title of titles) store.addTask({ title, priority, category: 'Personal', dueDate: due.key });
+    const box = { ids: [] as string[] };
+    readBack(store, (prev) => {
+      const wanted = new Set(titles);
+      box.ids = prev.tasks.slice(0, titles.length).filter((t) => wanted.has(t.title) && !t.completed).map((t) => t.id);
+    });
+    return mutate(ctx, `Added ${titles.length} tasks to the to-do list${due.key !== today ? ` (due ${due.label})` : ''}`, `Removed ${titles.length} tasks`, () => {
+      notReadyUnless(box.ids.join(','));
+      patchData(store, (prev) => ({ ...prev, tasks: prev.tasks.filter((t) => !box.ids.includes(t.id)) }));
+    });
+  },
+  update_task: (ctx) => {
+    const { a, store, today } = ctx;
+    const picked = pick(ctx.name, ctx.data.tasks, (t) => t.title, a.titleMatch, 'task');
+    if ('failure' in picked) return picked.failure;
+    const t = picked.item;
+    const patch: Partial<Task> = {};
+    const changes: string[] = [];
+    const newTitle = text(a.newTitle, 120);
+    if (newTitle && newTitle !== t.title) {
+      patch.title = newTitle;
+      changes.push(`title → "${newTitle}"`);
+    }
+    if (a.priority !== undefined && isPriority(a.priority) && a.priority !== t.priority) {
+      patch.priority = a.priority;
+      changes.push(`priority → ${a.priority}`);
+    }
+    if (a.dueDate !== undefined && a.dueDate !== null && a.dueDate !== '') {
+      const due = resolveDueDate(a.dueDate, today);
+      if (!due) return invalid(ctx.name, `I couldn't understand the date "${text(a.dueDate, 40)}" — say "tomorrow", "monday" or YYYY-MM-DD.`);
+      if (due.key !== t.dueDate) {
+        patch.dueDate = due.key;
+        changes.push(`due ${due.label}`);
       }
+    }
+    const category = text(a.category, 30);
+    if (category && category !== t.category) {
+      patch.category = category;
+      changes.push(`category → ${category}`);
+    }
+    if (a.completed !== undefined && a.completed !== null && a.completed !== '') {
+      const completed = bool(a.completed, !t.completed);
+      if (completed !== t.completed) {
+        patch.completed = completed;
+        patch.completedAt = completed ? new Date().toISOString() : undefined;
+        changes.push(completed ? 'done' : 'reopened');
+      }
+    }
+    if (!changes.length) return invalid(ctx.name, `Nothing to change on "${t.title}" — give a new title, priority, due date, category or completed.`);
+    const prev: Task = { ...t };
+    patchData(store, (p) => ({ ...p, tasks: p.tasks.map((x) => (x.id === t.id ? { ...x, ...patch } : x)) }));
+    return mutate(ctx, `Updated task "${t.title}": ${changes.join(', ')}`, `Restored task "${t.title}"`, () =>
+      patchData(store, (p) => ({ ...p, tasks: p.tasks.map((x) => (x.id === t.id ? prev : x)) }))
+    );
+  },
+  complete_task: (ctx) => {
+    const { a, data, store } = ctx;
+    const open = data.tasks.filter((t) => !t.completed);
+    const picked = pick(ctx.name, open, (t) => t.title, a.titleMatch, 'open task');
+    if ('failure' in picked) {
+      const q = String(a.titleMatch ?? '').trim();
+      const doneHits = q ? matchAll(data.tasks.filter((t) => t.completed), (t) => t.title, q) : [];
+      if (doneHits.length === 1) return ok(ctx.name, `Already done: ${doneHits[0].title}`);
+      return picked.failure;
+    }
+    if (ctx.batch.completedTasks.has(picked.item.id)) return ok(ctx.name, `Already done: ${picked.item.title}`);
+    const t = picked.item;
+    ctx.batch.completedTasks.add(t.id);
+    store.toggleTask(t.id);
+    return mutate(ctx, `Done: ${t.title}`, `Reopened: ${t.title}`, () =>
+      patchData(store, (prev) => ({ ...prev, tasks: prev.tasks.map((x) => (x.id === t.id ? { ...x, completed: false, completedAt: undefined } : x)) }))
+    );
+  },
+  remove_task: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.tasks, (t) => t.title, a.titleMatch, 'task');
+    if ('failure' in picked) return picked.failure;
+    const t = picked.item;
+    store.deleteTask(t.id);
+    return mutate(ctx, `Removed task: ${t.title}`, `Restored task: ${t.title}`, () =>
+      patchData(store, (prev) => (prev.tasks.some((x) => x.id === t.id) ? prev : { ...prev, tasks: [t, ...prev.tasks] }))
+    );
+  },
+
+  // ---- counters ----
+  add_counter: (ctx) => {
+    const { a, store } = ctx;
+    const title = text(a.title, 80);
+    if (!title) return invalid(ctx.name, 'What should the counter be called?');
+    store.addCounter({ title, unit: text(a.unit, 20) || (a.type === 'streak' ? 'days' : 'times'), step: Math.max(1, clamp(a.step, 1, 1000, 1)), value: 0, goal: num(a.goal) !== undefined ? clamp(a.goal, 1, 1e9, 10) : undefined, kind: a.type === 'streak' ? 'streak' : 'count' });
+    const box = { id: '' };
+    readBack(store, (prev) => {
+      const c = prev.counters[0];
+      if (c && c.title === title) box.id = c.id;
+    });
+    return mutate(ctx, `Added counter: ${title}`, `Removed counter: ${title}`, () => {
+      notReadyUnless(box.id);
+      store.deleteCounter(box.id);
+    });
+  },
+  update_counter: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.counters, (c) => c.title, a.titleMatch, 'counter');
+    if ('failure' in picked) return picked.failure;
+    const c = picked.item;
+    const delta = num(a.delta);
+    if (delta === undefined) return invalid(ctx.name, `${c.title}: by how much?`);
+    const d = clamp(delta, -100000, 100000, 1);
+    if (!d) return invalid(ctx.name, `${c.title}: the change must not be zero.`);
+    store.stepCounter(c.id, d);
+    const prevValue = c.value;
+    return mutate(ctx, `${c.title}: ${d > 0 ? `+${d}` : d}`, `Restored ${c.title} to ${prevValue}`, () =>
+      patchData(store, (prev) => ({ ...prev, counters: prev.counters.map((x) => (x.id === c.id ? { ...x, value: prevValue } : x)) }))
+    );
+  },
+
+  // ---- reminders ----
+  add_reminder: (ctx) => {
+    const { a, store } = ctx;
+    const title = text(a.title, 100);
+    const time = toHhmm(a.time) || '09:00';
+    const catRaw = String(a.category || 'General');
+    const cat = (REMINDER_CATEGORIES.has(catRaw as ReminderCategory) ? catRaw : 'General') as ReminderCategory;
+    if (!title) return invalid(ctx.name, 'What should the reminder be called?');
+    if (ctx.data.reminders.length >= 60) return invalid(ctx.name, 'Reminder limit reached (60) — delete one first.');
+    // The store honours a caller-chosen id, which makes the undo exact.
+    const id = createId('rem');
+    const repeat = weekdayList(a.repeatDays);
+    store.addReminder({
+      id,
+      title,
+      category: cat,
+      time,
+      intervalMinutes: Math.round(clamp(a.intervalMinutes, 0, 720, 0)),
+      enabled: true,
+      strict: ['Water', 'Breathing', 'Gym', 'Sleep', 'Wake', 'Room', 'Medicine', 'Activity'].includes(cat),
+      speakAI: true,
+      repeatDays: repeat,
+      oneOffDate: isIsoDate(a.oneOffDate) ? String(a.oneOffDate) : undefined,
+      dayOfMonth: Math.round(clamp(a.dayOfMonth, 1, 28, 1)),
+      frequency: (['weekly', 'monthly', 'once'].includes(String(a.frequency)) ? String(a.frequency) : repeat ? 'weekly' : 'daily') as ReminderFrequency,
+      aiNote: text(a.aiNote, 160) || undefined,
+      createdByAi: true,
+    });
+    return mutate(ctx, `Reminder "${title}" at ${time}`, `Removed reminder: ${title}`, () => store.deleteReminder(id));
+  },
+  update_reminder: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.reminders, (r) => r.title, a.titleMatch, 'reminder');
+    if ('failure' in picked) return picked.failure;
+    const r = picked.item;
+    const patch: Partial<Reminder> = {};
+    const changes: string[] = [];
+    const newTitle = text(a.newTitle, 100);
+    if (newTitle && newTitle !== r.title) {
+      patch.title = newTitle;
+      changes.push(`title → "${newTitle}"`);
+    }
+    if (a.time !== undefined && a.time !== null && a.time !== '') {
+      const time = toHhmm(a.time);
+      if (!time) return invalid(ctx.name, `I couldn't understand the time "${text(a.time, 20)}" — say "7pm" or "19:00".`);
+      if (time !== r.time) {
+        patch.time = time;
+        changes.push(`time → ${time}`);
+      }
+    }
+    if (a.repeatDays !== undefined && a.repeatDays !== null) {
+      const days = weekdayList(a.repeatDays);
+      if (JSON.stringify(days) !== JSON.stringify(r.repeatDays)) {
+        patch.repeatDays = days;
+        // The store keeps an already-set frequency, so spell out what the new days mean.
+        patch.frequency = days ? 'weekly' : r.oneOffDate ? 'once' : 'daily';
+        changes.push(`days → ${daysLabel(days)}`);
+      }
+    }
+    if (a.enabled !== undefined && a.enabled !== null && a.enabled !== '') {
+      const enabled = bool(a.enabled, !r.enabled);
+      if (enabled !== r.enabled) {
+        patch.enabled = enabled;
+        changes.push(enabled ? 'on' : 'off');
+      }
+    }
+    if (a.category !== undefined && REMINDER_CATEGORIES.has(String(a.category) as ReminderCategory) && String(a.category) !== r.category) {
+      patch.category = String(a.category) as ReminderCategory;
+      changes.push(`category → ${patch.category}`);
+    }
+    if (a.aiNote !== undefined && a.aiNote !== null) {
+      const note = text(a.aiNote, 160);
+      if (note !== (r.aiNote || '')) {
+        patch.aiNote = note || undefined;
+        changes.push('coaching note updated');
+      }
+    }
+    if (a.intervalMinutes !== undefined && a.intervalMinutes !== null && a.intervalMinutes !== '') {
+      const interval = Math.round(clamp(a.intervalMinutes, 0, 720, 0));
+      if (interval !== r.intervalMinutes) {
+        patch.intervalMinutes = interval;
+        changes.push(interval ? `every ${interval} min` : 'once a day');
+      }
+    }
+    if (!changes.length) return invalid(ctx.name, `Nothing to change on "${r.title}" — give a new title, time, days, on/off, category, note or interval.`);
+    const prev = defined<Reminder>({ ...r, repeatDays: r.repeatDays ? [...r.repeatDays] : undefined });
+    store.updateReminder(r.id, patch);
+    return mutate(ctx, `Updated reminder "${r.title}": ${changes.join(', ')}`, `Restored reminder "${r.title}"`, () =>
+      patchData(store, (p) => ({ ...p, reminders: p.reminders.map((x) => (x.id === r.id ? prev : x)) }))
+    );
+  },
+  log_reminder_done: (ctx) => {
+    const { a, store, today, data } = ctx;
+    const picked = pick(ctx.name, data.reminders, (r) => r.title, a.titleMatch, 'reminder');
+    if ('failure' in picked) return picked.failure;
+    const r = picked.item;
+    const status = String(a.status || '').toLowerCase() === 'skipped' ? 'skipped' : 'done';
+    const prev = data.reminderLogs?.[today]?.[r.id];
+    store.logReminderOutcome(r.id, status, 'manual');
+    return mutate(ctx, `${status === 'done' ? 'Done' : 'Skipped'}: ${r.title}`, `Cleared "${r.title}" for today`, () =>
+      patchData(store, (p) => {
+        const day = { ...(p.reminderLogs?.[today] || {}) };
+        if (prev) day[r.id] = prev;
+        else delete day[r.id];
+        const reminderLogs = { ...(p.reminderLogs || {}) };
+        if (Object.keys(day).length) reminderLogs[today] = day;
+        else delete reminderLogs[today];
+        return { ...p, reminderLogs };
+      })
+    );
+  },
+  remove_reminder: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.reminders, (r) => r.title, a.titleMatch, 'reminder');
+    if ('failure' in picked) return picked.failure;
+    const r = picked.item;
+    store.deleteReminder(r.id);
+    return mutate(ctx, `Removed reminder: ${r.title}`, `Restored reminder: ${r.title}`, () => store.addReminder({ ...r }));
+  },
+
+  // ---- routines, alarms ----
+  build_routine: (ctx) => {
+    const { a, store } = ctx;
+    const period = String(a.period).toLowerCase().includes('evening') ? 'Evening' : 'Morning';
+    const steps = (Array.isArray(a.steps) ? a.steps : [])
+      .map((st) => {
+        const str = String(st ?? '').trim();
+        const m = /^(.*?):\s*(\d{1,2})$/.exec(str);
+        return m ? { title: m[1].slice(0, 80), minutes: Math.max(1, Math.min(90, Number(m[2]))) } : { title: str.slice(0, 80), minutes: 5 };
+      })
+      .filter((st) => st.title)
+      .slice(0, 10)
+      .map((st, i) => ({ id: `st_${Date.now()}_${i}`, title: st.title, minutes: st.minutes, done: false }));
+    if (!steps.length) return invalid(ctx.name, 'No steps were given for the routine.');
+    const title = `${period} flow`;
+    store.addRoutine({ title, period, steps });
+    const box = { id: '' };
+    readBack(store, (prev) => {
+      const r = prev.routines[prev.routines.length - 1];
+      if (r && r.title === title && r.steps.length === steps.length) box.id = r.id;
+    });
+    return mutate(ctx, `Built a ${period} routine with ${steps.length} steps`, `Removed the ${period.toLowerCase()} routine`, () => {
+      notReadyUnless(box.id);
+      patchData(store, (prev) => ({ ...prev, routines: prev.routines.filter((r) => r.id !== box.id) }));
+    });
+  },
+  add_routine_step: (ctx) => {
+    const { a, store, data } = ctx;
+    const period = a.period === 'Evening' ? 'Evening' : 'Morning';
+    const title = text(a.title, 100);
+    if (!title) return invalid(ctx.name, 'What is the new step?');
+    const rtn = data.routines.find((r) => r.period === period) || data.routines[0];
+    if (!rtn) return fail(ctx.name, 'not_found', `No routine found matching "${period.toLowerCase()}"`);
+    store.addRoutineStep(rtn.id, title, Math.round(clamp(a.minutes, 1, 240, 5)));
+    const box = { id: '' };
+    readBack(store, (prev) => {
+      const r = prev.routines.find((x) => x.id === rtn.id);
+      const last = r?.steps[r.steps.length - 1];
+      if (last && last.title === title) box.id = last.id;
+    });
+    return mutate(ctx, `${period} routine + "${title}"`, `Removed "${title}" from the ${period.toLowerCase()} routine`, () => {
+      notReadyUnless(box.id);
+      store.deleteRoutineStep(rtn.id, box.id);
+    });
+  },
+  add_custom_alarm: (ctx) => {
+    const { a, store, data } = ctx;
+    const time = toHhmm(a.time);
+    if (!time) return invalid(ctx.name, `I couldn't understand the time "${text(a.time, 20)}" — say "6:30am" or "06:30".`);
+    const label = text(a.label, 80) || 'Alarm';
+    store.addCustomAlarm({ label, time, enabled: true, soundId: data.settings.alarmSoundId, soundName: data.settings.alarmSoundName, boostGain: clamp(a.boostGain, 1, 2.8, 2.4), hardUnlock: a.hardUnlock === undefined ? true : bool(a.hardUnlock, true) });
+    const box = { id: '' };
+    readBack(store, (prev) => {
+      const al = prev.customAlarms?.[prev.customAlarms.length - 1];
+      if (al && al.label === label && al.time === time) box.id = al.id;
+    });
+    return mutate(ctx, `Alarm "${label}" at ${time}`, `Removed alarm "${label}"`, () => {
+      notReadyUnless(box.id);
+      store.deleteCustomAlarm(box.id);
+    });
+  },
+  set_alarm: (ctx) => {
+    const { a, store, data } = ctx;
+    const patch: Partial<UserSettings> = {};
+    const prev: Partial<UserSettings> = {};
+    const changes: string[] = [];
+    const t = a.time === undefined ? '' : toHhmm(a.time);
+    if (a.time !== undefined && a.time !== null && a.time !== '') {
+      if (!t) return invalid(ctx.name, `I couldn't understand the time "${text(a.time, 20)}".`);
+      patch.wakeTime = t;
+      changes.push(`wake time → ${t}`);
+    }
+    if (a.enabled !== undefined && a.enabled !== null && a.enabled !== '') {
+      patch.alarmEnabled = bool(a.enabled, true);
+      changes.push(patch.alarmEnabled ? 'on' : 'off');
+    }
+    if (a.label !== undefined && a.label !== null && a.label !== '') {
+      patch.alarmLabel = text(a.label, 80);
+      changes.push(`label → "${patch.alarmLabel}"`);
+    }
+    if (!changes.length) return invalid(ctx.name, 'Nothing to change — give a time, enabled or label.');
+    const before = data.settings as unknown as Record<string, unknown>;
+    for (const key of Object.keys(patch)) (prev as unknown as Record<string, unknown>)[key] = before[key];
+    store.updateSettings(patch);
+    return mutate(ctx, `Wake alarm: ${changes.join(', ')}`, 'Restored the wake alarm', () => store.updateSettings(prev));
+  },
+  set_bedtime: (ctx) => {
+    const { a, store, data } = ctx;
+    const t = toHhmm(a.time) || toHhmm(a.bedtime);
+    if (!t) return invalid(ctx.name, `I couldn't understand the time "${text(a.time ?? a.bedtime, 20)}" — say "10:30pm" or "22:30".`);
+    const prev = data.settings.bedTime;
+    store.updateSettings({ bedTime: t });
+    return mutate(ctx, `Bedtime → ${t}`, `Bedtime → ${prev}`, () => store.updateSettings({ bedTime: prev }));
+  },
+
+  // ---- journal ----
+  add_journal: (ctx) => {
+    const { a, store, today } = ctx;
+    const fields = { win: text(a.win, 500), lesson: text(a.lesson, 500), gratitude: text(a.gratitude, 500), note: text(a.note, 2000) };
+    const mood = num(a.mood);
+    if (!fields.win && !fields.lesson && !fields.gratitude && !fields.note && mood === undefined) return invalid(ctx.name, 'Nothing to journal — give a win, lesson, gratitude, note or mood.');
+    store.addJournalEntry({ date: today, mood: Math.round(clamp(mood, 1, 5, 4)), ...fields });
+    const box = { id: '' };
+    readBack(store, (prev) => {
+      const j = prev.journal[0];
+      if (j && j.date === today) box.id = j.id;
+    });
+    return mutate(ctx, 'Saved journal entry', 'Removed the journal entry', () => {
+      notReadyUnless(box.id);
+      store.deleteJournalEntry(box.id);
+    });
+  },
+  update_journal: (ctx) => {
+    const { a, store, today, data } = ctx;
+    const entry = todayJournal(ctx);
+    if (!entry) {
+      const created = HANDLERS.add_journal(ctx);
+      return created.ok ? { ...created, name: ctx.name, label: `No entry yet today — ${created.label.toLowerCase()}` } : { ...created, name: ctx.name };
+    }
+    const patch: Partial<JournalEntry> = {};
+    const changes: string[] = [];
+    for (const key of ['win', 'lesson', 'gratitude', 'note'] as const) {
+      if (a[key] !== undefined && a[key] !== null && a[key] !== '') {
+        const value = text(a[key], key === 'note' ? 2000 : 500);
+        if (value !== entry[key]) {
+          patch[key] = value;
+          changes.push(key);
+        }
+      }
+    }
+    const mood = num(a.mood);
+    if (mood !== undefined) {
+      const value = Math.round(clamp(mood, 1, 5, entry.mood));
+      if (value !== entry.mood) {
+        patch.mood = value;
+        changes.push(`mood → ${value}/5`);
+      }
+    }
+    if (!changes.length) return invalid(ctx.name, "Today's entry already says exactly that — nothing to change.");
+    const prev: JournalEntry = { ...entry };
+    patchData(store, (p) => ({ ...p, journal: p.journal.map((j) => (j.id === entry.id ? { ...j, ...patch } : j)) }));
+    return mutate(ctx, `Updated today's journal: ${changes.join(', ')}`, "Restored today's journal entry", () =>
+      patchData(store, (p) => ({ ...p, journal: p.journal.map((j) => (j.id === entry.id ? prev : j)) }))
+    );
+  },
+
+  // ---- meals (edit) ----
+  edit_meal: (ctx) => {
+    const { a, store, today, data } = ctx;
+    const meals = data.meals.filter((m) => m.date === today);
+    if (!meals.length) return fail(ctx.name, 'not_found', 'No meals logged today');
+    const q = text(a.mealMatch, 80);
+    let meal: MealEntry;
+    if (!q) meal = meals[0];
+    else {
+      const picked = pick(ctx.name, meals, (m) => m.description, q, 'meal');
+      if ('failure' in picked) return picked.failure;
+      meal = picked.item;
+    }
+    const patch: Partial<MealEntry> = {};
+    const changes: string[] = [];
+    const description = text(a.description, 200);
+    if (a.description !== undefined && a.description !== null && a.description !== '' && description !== meal.description) {
+      patch.description = description;
+      changes.push(`description → "${description.slice(0, 40)}"`);
+    }
+    for (const key of ['calories', 'proteinGrams', 'carbsGrams', 'fatGrams'] as const) {
+      const value = num(a[key]);
+      if (value !== undefined && value !== meal[key]) {
+        patch[key] = round1(clamp(value, 0, key === 'calories' ? 20000 : key === 'proteinGrams' ? 1000 : key === 'carbsGrams' ? 2000 : 500, 0));
+        changes.push(`${key === 'calories' ? 'kcal' : key === 'proteinGrams' ? 'protein' : key === 'carbsGrams' ? 'carbs' : 'fat'} → ${patch[key]}`);
+      }
+    }
+    if (a.type !== undefined && MEAL_TYPES.has(String(a.type) as MealType) && String(a.type) !== meal.type) {
+      patch.type = String(a.type) as MealType;
+      changes.push(`type → ${patch.type}`);
+    }
+    if (!changes.length) return invalid(ctx.name, `Nothing to change on "${meal.description.slice(0, 40)}" — give a description, calories, macros or type.`);
+    const prev: MealEntry = { ...meal };
+    patchData(store, (p) => ({ ...p, meals: p.meals.map((m) => (m.id === meal.id ? { ...m, ...patch } : m)) }));
+    return mutate(ctx, `Updated ${meal.type}: ${changes.join(', ')}`, 'Restored the meal', () =>
+      patchData(store, (p) => ({ ...p, meals: p.meals.map((m) => (m.id === meal.id ? prev : m)) }))
+    );
+  },
+
+  // ---- goals, measurements, counters ----
+  update_goal: (ctx) => {
+    const { a, store, data } = ctx;
+    const picked = pick(ctx.name, data.goals || [], (g) => g.title, a.goalMatch, 'goal');
+    if ('failure' in picked) return picked.failure;
+    const g = picked.item;
+    const patch: Partial<Goal> = {};
+    const changes: string[] = [];
+    const title = text(a.title, 120);
+    if (title && title !== g.title) {
+      patch.title = title;
+      changes.push(`title → "${title}"`);
+    }
+    const target = num(a.target);
+    if (target !== undefined && target >= 1 && target !== g.target) {
+      patch.target = round1(clamp(target, 1, 1e9, g.target));
+      changes.push(`target → ${patch.target} ${g.unit}`);
+    }
+    const current = num(a.current);
+    if (current !== undefined && current >= 0 && current !== g.current) {
+      patch.current = round1(clamp(current, 0, patch.target ?? g.target, g.current));
+      changes.push(`progress → ${patch.current}/${patch.target ?? g.target}`);
+    }
+    if (!changes.length) return invalid(ctx.name, `Nothing to change on "${g.title}" — give a title, target or current progress.`);
+    const prev: Goal = { ...g, milestones: g.milestones.map((m) => ({ ...m })) };
+    if (patch.title === undefined && patch.target === undefined) store.updateGoalProgress(g.id, patch.current ?? g.current);
+    else patchData(store, (p) => ({ ...p, goals: p.goals.map((x) => (x.id === g.id ? { ...x, ...patch } : x)) }));
+    return mutate(ctx, `Updated goal "${g.title}": ${changes.join(', ')}`, `Restored goal "${g.title}"`, () =>
+      patchData(store, (p) => ({ ...p, goals: p.goals.map((x) => (x.id === g.id ? prev : x)) }))
+    );
+  },
+  add_measurement: (ctx) => {
+    const { a, store, today } = ctx;
+    const weight = num(a.weightKg);
+    if (weight === undefined || weight < 20 || weight > 400) return invalid(ctx.name, 'What is your weight (in kg)?');
+    store.addMeasurement({ date: today, weightKg: round1(weight), waistCm: num(a.waistCm) !== undefined ? clamp(a.waistCm, 30, 250, NaN) : undefined, chestCm: num(a.chestCm) !== undefined ? clamp(a.chestCm, 30, 250, NaN) : undefined, armsCm: num(a.armsCm) !== undefined ? clamp(a.armsCm, 10, 80, NaN) : undefined });
+    const box = { id: '' };
+    readBack(store, (prev) => {
+      const m = prev.measurements?.[0];
+      if (m && m.date === today && m.weightKg === round1(weight)) box.id = m.id;
+    });
+    return mutate(ctx, `Weight ${round1(weight)}kg`, 'Removed the measurement', () => {
+      notReadyUnless(box.id);
+      store.deleteMeasurement(box.id);
+    });
+  },
+
+  // ---- medicines ----
+  add_medicine: (ctx) => {
+    const { a, store, today } = ctx;
+    const name = text(a.name, 80);
+    const times = normalizeHhmmList(Array.isArray(a.times) ? a.times.map(String) : []);
+    if (!name) return invalid(ctx.name, 'Which medicine?');
+    if (!times.length) return invalid(ctx.name, `At what time${/\b\d\b/.test(name) || /twice|two|three|thrice/i.test(name) ? 's' : ''} is ${name} taken? (e.g. ["08:00", "20:00"])`);
+    const foodRaw = String(a.foodTiming || 'any');
+    const foodTiming: FoodTiming = ['before', 'after', 'with', 'any'].includes(foodRaw) ? (foodRaw as FoodTiming) : 'any';
+    const id = store.addMedicine({
+      name,
+      dose: text(a.dose, 60) || '1 dose',
+      purpose: text(a.purpose, 160) || undefined,
+      times,
+      foodTiming,
+      foodOffsetMinutes: Math.round(clamp(a.foodOffsetMinutes, 0, 180, 30)),
+      weekdays: weekdayList(a.weekdays),
+      startDate: today,
+      stock: num(a.stock) !== undefined ? Math.round(clamp(a.stock, 0, 100000, 0)) : undefined,
+      stockPerDose: 1,
+      notes: text(a.notes, 300) || undefined,
+      enabled: true,
+    });
+    return mutate(ctx, `Medicine "${name}" · ${times.length} dose${times.length > 1 ? 's' : ''}/day, ${foodTiming} food`, `Removed ${name}`, () => store.deleteMedicine(id));
+  },
+  log_medicine: (ctx) => {
+    const { a, store, today, data } = ctx;
+    const meds = data.medicines || [];
+    const needle = text(a.nameMatch, 80).toLowerCase();
+    let med: Medicine | undefined;
+    if (!needle) med = meds.find((m) => m.enabled);
+    else {
+      const picked = pick(ctx.name, meds, (m) => m.name, needle, 'medicine');
+      if ('failure' in picked) return picked.failure;
+      med = picked.item;
+    }
+    if (!med) return fail(ctx.name, 'not_found', needle ? `No medicine found matching "${needle}"` : 'No medicines scheduled yet');
+    const times = normalizeHhmmList(med.times);
+    if (!times.length) return fail(ctx.name, 'invalid', `${med.name} has no dose times`);
+    const requested = toHhmm(a.time);
+    const date = isIsoDate(a.date) ? String(a.date) : today;
+    const logged = data.medicationLogs?.[date] || {};
+    const time = (requested && times.includes(requested) ? requested : times.find((t) => !logged[`${med.id}@${t}`])) || times[0];
+    const status = String(a.status || '').toLowerCase() === 'skipped' ? 'skipped' : 'taken';
+    const key = `${med.id}@${time}`;
+    const prevStatus = logged[key];
+    const prevStock = med.stock;
+    store.logDose(date, med.id, time, status);
+    return mutate(ctx, `${med.name} ${time}: ${status}`, `${med.name} ${time}: ${prevStatus || 'not logged'}`, () =>
+      patchData(store, (p) => {
+        const day = { ...(p.medicationLogs?.[date] || {}) };
+        if (prevStatus) day[key] = prevStatus;
+        else delete day[key];
+        const medicationLogs = { ...(p.medicationLogs || {}) };
+        if (Object.keys(day).length) medicationLogs[date] = day;
+        else delete medicationLogs[date];
+        return { ...p, medicationLogs, medicines: (p.medicines || []).map((m) => (m.id === med.id ? { ...m, stock: prevStock } : m)) };
+      })
+    );
+  },
+  update_medicine: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.medicines || [], (m) => m.name, a.nameMatch, 'medicine');
+    if ('failure' in picked) return picked.failure;
+    const med = picked.item;
+    const patch: Partial<Medicine> = {};
+    const changes: string[] = [];
+    if (Array.isArray(a.times)) {
+      const times = normalizeHhmmList(a.times.map(String));
+      if (!times.length) return invalid(ctx.name, 'Those dose times did not parse — use 24-hour "HH:MM".');
+      if (times.join(',') !== med.times.join(',')) {
+        patch.times = times;
+        changes.push(`times → ${times.join(', ')}`);
+      }
+    }
+    if (['before', 'after', 'with', 'any'].includes(String(a.foodTiming || '')) && String(a.foodTiming) !== med.foodTiming) {
+      patch.foodTiming = a.foodTiming as FoodTiming;
+      changes.push(`food rule → ${a.foodTiming}`);
+    }
+    const stock = num(a.stock);
+    if (stock !== undefined && stock !== med.stock) {
+      patch.stock = Math.round(clamp(stock, 0, 100000, 0));
+      changes.push(`stock → ${patch.stock}`);
+    }
+    if (a.enabled !== undefined && a.enabled !== null && a.enabled !== '') {
+      const enabled = bool(a.enabled, !med.enabled);
+      if (enabled !== med.enabled) {
+        patch.enabled = enabled;
+        changes.push(enabled ? 'on' : 'off');
+      }
+    }
+    if (a.notes !== undefined && a.notes !== null) {
+      const notes = text(a.notes, 300);
+      if (notes !== (med.notes || '')) {
+        patch.notes = notes || undefined;
+        changes.push('notes updated');
+      }
+    }
+    if (a.date !== undefined && a.date !== null && a.date !== '') {
+      if (!isIsoDate(a.date)) return invalid(ctx.name, `I couldn't understand the end date "${text(a.date, 20)}" — use YYYY-MM-DD.`);
+      if (String(a.date) !== med.endDate) {
+        patch.endDate = String(a.date);
+        changes.push(`ends ${a.date}`);
+      }
+    }
+    if (!changes.length) return invalid(ctx.name, `Nothing to change on ${med.name} — give times, food rule, stock, enabled, notes or an end date.`);
+    const prev: Medicine = { ...med, times: [...med.times] };
+    store.updateMedicine(med.id, patch);
+    return mutate(ctx, `Updated ${med.name}: ${changes.join(', ')}`, `Restored ${med.name}`, () =>
+      patchData(store, (p) => ({ ...p, medicines: (p.medicines || []).map((m) => (m.id === med.id ? prev : m)) }))
+    );
+  },
+  remove_medicine: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.medicines || [], (m) => m.name, a.nameMatch, 'medicine');
+    if ('failure' in picked) return picked.failure;
+    const med = picked.item;
+    // Deleting a medicine also deletes the dose reminders the store created for it.
+    const reminders = ctx.data.reminders.filter((r) => r.medicineId === med.id);
+    store.deleteMedicine(med.id);
+    return mutate(ctx, `Removed ${med.name}`, `Restored ${med.name}`, () =>
+      patchData(store, (prev) => ({
+        ...prev,
+        medicines: (prev.medicines || []).some((m) => m.id === med.id) ? prev.medicines : [med, ...(prev.medicines || [])],
+        reminders: [...prev.reminders, ...reminders.filter((r) => !prev.reminders.some((x) => x.id === r.id))],
+      }))
+    );
+  },
+
+  // ---- activity, check-ins, music, scripts ----
+  log_activity: (ctx) => {
+    const { a, store, today } = ctx;
+    const activity = text(a.activity, 200);
+    if (!activity) return invalid(ctx.name, 'What are you doing right now?');
+    const now = new Date();
+    const v = String(a.verdict || '');
+    const id = store.addActivitySample({ at: now.toISOString(), date: today, hour: now.getHours(), activity, verdict: (['good', 'neutral', 'bad', 'unclear'].includes(v) ? v : 'neutral') as ActivityVerdict, note: text(a.note, 300) || undefined, source: 'user' });
+    return mutate(ctx, `Logged: ${activity.slice(0, 40)}`, 'Removed the activity log', () => store.deleteActivitySample(id));
+  },
+  ask_check_in: (ctx) => {
+    const prompt = text(ctx.a.prompt, 200);
+    emit('openCheckIn', { prompt: prompt || undefined });
+    return ok(ctx.name, 'Asked: what are you doing right now?');
+  },
+  play_music: (ctx) => {
+    const { a, data } = ctx;
+    const scopeRaw = String(a.scope || '');
+    const procRaw = String(a.procedural || '');
+    const scope = (['workout', 'meditation', 'focus', 'sleep', 'general'] as const).find((s) => s === scopeRaw);
+    const procedural = (['epic', 'calm', 'focus', 'sleep'] as const).find((k) => k === procRaw);
+    const label = playByRequest({ scope, trackName: text(a.trackName, 80), procedural }, data.musicTracks);
+    emit('musicChanged', {});
+    return label.startsWith('No music found') ? fail(ctx.name, 'not_found', label) : ok(ctx.name, label);
+  },
+  stop_music: (ctx) => {
+    stopMusic();
+    emit('musicChanged', {});
+    return ok(ctx.name, 'Music stopped');
+  },
+  save_script: (ctx) => {
+    const { a, store } = ctx;
+    const title = text(a.title, 100) || 'Coach Script';
+    const sections = Array.isArray(a.sections)
+      ? (a.sections as Array<{ label?: string; text?: string }>).map((s) => ({ label: text(s?.label, 60), text: text(s?.text, 1500), pauseAfterSec: 2 })).filter((s) => s.text)
+      : [];
+    const body = text(a.text, 12000) || sections.map((s) => s.text).join('\n\n');
+    if (!body) return invalid(ctx.name, 'The script is empty — give the text to save.');
+    const kindRaw = String(a.kind || 'motivation') as ScriptKind;
+    const id = store.addScript({ title, kind: SCRIPT_KINDS.has(kindRaw) ? kindRaw : 'custom', text: body, sections: sections.length ? sections : undefined, voiceStyle: text(a.voiceStyle, 80) || undefined, durationMin: Math.max(1, Math.round(body.split(/\s+/).length / 140)), source: 'ai' });
+    return mutate(ctx, `Saved script "${title}"`, `Removed script "${title}"`, () => store.deleteScript(id));
+  },
+  speak_text: (ctx) => {
+    const { a } = ctx;
+    const body = text(a.text, 400);
+    if (!body) return invalid(ctx.name, 'There is nothing to say — give the line.');
+    emit('speakNow', { text: body, style: text(a.style, 20) });
+    return ok(ctx.name, 'Coach speaking now');
+  },
+  play_script: (ctx) => {
+    const { a, data } = ctx;
+    const scripts = data.scripts || [];
+    const q = text(a.titleMatch, 80);
+    let script = scripts[0];
+    if (q) {
+      const picked = pick(ctx.name, scripts, (s) => s.title, q, 'script');
+      if ('failure' in picked) return picked.failure;
+      script = picked.item;
+    }
+    if (!script) return fail(ctx.name, 'not_found', q ? `No script found matching "${q}"` : 'No saved scripts yet');
+    emit('playScript', { scriptId: script.id });
+    return ok(ctx.name, `Playing "${script.title}"`);
+  },
+
+  // ---- studios & navigation ----
+  start_workout: (ctx) => {
+    const { a } = ctx;
+    const needle = text(a.exercise, 60).toLowerCase();
+    const sets = num(a.sets) !== undefined ? Math.round(clamp(a.sets, 1, 10, 3)) : undefined;
+    const reps = num(a.reps) !== undefined ? Math.round(clamp(a.reps, 1, 500, 15)) : undefined;
+    emit('navigate', { tab: 'gym' });
+    // The exercise catalogue is a lazy chunk so the agent module stays small.
+    void import('../data/exercises').then(({ EXERCISES }) => {
+      const ex = needle ? EXERCISES.find((e) => e.id.replace(/_/g, ' ').includes(needle) || e.name.toLowerCase().includes(needle) || needle.includes(e.name.toLowerCase())) : undefined;
+      emit('gymLaunch', { exerciseId: ex?.id || null, sets, reps });
+    });
+    return ok(ctx.name, `Opened workout${needle ? `: ${needle}` : ''}`);
+  },
+  start_breathing: (ctx) => {
+    const { a } = ctx;
+    const needle = text(a.pattern, 40).toLowerCase();
+    const hit = needle ? BREATHING_PATTERNS.find((p) => p.re.test(needle)) : undefined;
+    emit('breathingLaunch', { patternIdx: hit ? hit.idx : 0, cycles: num(a.cycles) !== undefined ? Math.round(clamp(a.cycles, 1, 30, 6)) : undefined });
+    emit('navigate', { tab: 'breathing' });
+    return ok(ctx.name, 'Opened breathing');
+  },
+  start_focus: (ctx) => {
+    const { a } = ctx;
+    const minutes = Math.round(clamp(a.minutes, 5, 180, 25));
+    focusActions.startCustom(minutes, text(a.taskTitle, 120));
+    return ok(ctx.name, `Focus timer: ${minutes}m`);
+  },
+  start_nap: (ctx) => {
+    const minutes = Number(ctx.a.minutes) === 90 ? 90 : 20;
+    emit('navigate', { tab: 'timers' });
+    emit('napLaunch', { minutes });
+    return ok(ctx.name, `Nap timer: ${minutes}m`);
+  },
+  navigate_tab: (ctx) => {
+    const raw = String(ctx.a.tab || '').trim();
+    const target = resolvePage(raw);
+    if (!target) return invalid(ctx.name, `Unknown page "${text(ctx.a.tab, 30)}". Try: ${[...VALID_TABS].join(', ')}.`);
+    emit('navigate', { tab: target });
+    return ok(ctx.name, `Opened ${PAGE_NAMES[target]}`);
+  },
+  navigate_to: (ctx) => {
+    const raw = text(ctx.a.page, 60);
+    const target = resolvePage(raw);
+    if (!target) return fail(ctx.name, 'not_found', `Unknown page "${raw}". Try: ${[...VALID_TABS].join(', ')}.`);
+    emit('navigate', { tab: target });
+    return ok(ctx.name, `Opened ${PAGE_NAMES[target]}`);
+  },
+  open_modal: (ctx) => {
+    const modal = text(ctx.a.modal, 20).toLowerCase();
+    if (modal === 'checkin') {
+      emit('openCheckIn', { prompt: text(ctx.a.prompt, 200) || undefined });
+      return ok(ctx.name, 'Opened the check-in');
+    }
+    if (modal === 'panic') {
+      emit('openPanic', {});
+      return ok(ctx.name, 'Opened 90s Panic Reset');
+    }
+    if (modal === 'alarm_test') {
+      emit('alarmTest', {});
+      return ok(ctx.name, 'Testing the wake alarm');
+    }
+    return invalid(ctx.name, `Unknown dialog "${text(ctx.a.modal, 20)}". Try: checkin, panic, alarm_test.`);
+  },
+  open_panic_reset: (ctx) => {
+    emit('openPanic', {});
+    return ok(ctx.name, 'Opened 90s Panic Reset');
+  },
+  log_bed_escape: (ctx) => {
+    const action = String(ctx.a.action || 'open_mission');
+    if (action === 'out_of_bed') {
+      ctx.store.recordBedEscape(ctx.today);
+      return ok(ctx.name, 'Marked OUT of bed (+1 win)');
+    }
+    if (action === 'in_bed') {
+      ctx.store.setBedStatus(true);
+      return ok(ctx.name, 'Marked IN bed');
+    }
+    emit('openBedEscape', {});
+    return ok(ctx.name, 'Launched 60s Bed Escape');
+  },
+
+  // ---- settings ----
+  set_goal: (ctx) => {
+    const { a, store, data } = ctx;
+    const key = String(a.goal || '');
+    const setting = GOAL_SETTINGS[key];
+    const value = num(a.value);
+    if (!setting) return invalid(ctx.name, `Unknown goal "${text(a.goal, 30)}". Try: ${Object.keys(GOAL_SETTINGS).join(', ')}.`);
+    if (value === undefined) return invalid(ctx.name, `${key}: what value?`);
+    const prev = data.settings[setting];
+    store.updateSettings({ [setting]: value } as Partial<UserSettings>);
+    return mutate(ctx, `${key} goal → ${value}`, `${key} goal → ${prev}`, () => store.updateSettings({ [setting]: prev } as Partial<UserSettings>));
+  },
+  set_place: (ctx) => {
+    const place = String(ctx.a.place || '');
+    if (!(PLACES as readonly string[]).includes(place)) return invalid(ctx.name, `Unknown place "${text(ctx.a.place, 20)}". Try: ${PLACES.join(', ')}.`);
+    const prev = ctx.data.settings.placeMode || 'Home';
+    ctx.store.updateSettings({ placeMode: place as (typeof PLACES)[number] });
+    return mutate(ctx, `Place → ${place}`, `Place → ${prev}`, () => ctx.store.updateSettings({ placeMode: prev as UserSettings['placeMode'] }));
+  },
+  set_strictness: (ctx) => {
+    const level = String(ctx.a.level || '') as Strictness;
+    if (!STRICTNESS_LEVELS.includes(level)) return invalid(ctx.name, `Unknown strictness "${text(ctx.a.level, 20)}". Try: relaxed, normal, hard, extreme.`);
+    const prev = ctx.data.settings.strictness || 'normal';
+    ctx.store.updateSettings({ strictness: level });
+    return mutate(ctx, `Strictness: ${level}`, `Strictness: ${prev}`, () => ctx.store.updateSettings({ strictness: prev }));
+  },
+  set_fasting: (ctx) => {
+    const { a, store, data } = ctx;
+    const start = toHhmm(a.start);
+    const end = toHhmm(a.end);
+    if (!start || !end) return invalid(ctx.name, 'Set the eating window with a start and an end time, e.g. 12:00 and 20:00.');
+    const prev: FastingState = { ...(data.fasting || { enabled: false, windowStart: '12:00', windowEnd: '20:00', targetHours: 16 }) };
+    store.setFasting({ enabled: true, windowStart: start, windowEnd: end, targetHours: Math.round(clamp(a.targetHours, 12, 36, 16)) });
+    return mutate(ctx, `Eating window ${start}–${end}`, 'Restored the eating window', () => store.setFasting(prev));
+  },
+  set_nudge_cadence: (ctx) => {
+    const raw = Math.round(Number(ctx.a.nudgeMinutes));
+    const minutes = [0, 60, 120, 180].includes(raw) ? raw : 0;
+    const prev = ctx.data.settings.nudgeEveryMinutes ?? 0;
+    ctx.store.updateSettings({ nudgeEveryMinutes: minutes });
+    return mutate(ctx, minutes ? `Nudges every ${minutes}m` : 'Nudges off', `Nudges every ${prev}m`, () => ctx.store.updateSettings({ nudgeEveryMinutes: prev }));
+  },
+  set_app_limit: (ctx) => {
+    const { a, store, data } = ctx;
+    const app = text(a.appName, 60);
+    if (!app) return invalid(ctx.name, 'Which app?');
+    const minutes = Math.round(clamp(a.minutesPerDay, 1, 1440, 30));
+    const prev = { ...(data.settings.phoneRealityPerAppLimits || {}) };
+    store.updateSettings({ phoneRealityPerAppLimits: { ...prev, [app]: minutes } });
+    return mutate(ctx, `${app} limit: ${minutes}m/day`, `Removed the ${app} limit`, () => store.updateSettings({ phoneRealityPerAppLimits: prev }));
+  },
+  log_app_usage: (ctx) => {
+    const { a, store, today, data } = ctx;
+    const app = text(a.appName, 60);
+    const minutes = num(a.minutes);
+    if (!app) return invalid(ctx.name, 'Which app?');
+    if (minutes === undefined || minutes <= 0) return invalid(ctx.name, `${app}: how many minutes?`);
+    const prev = data.appUsage?.[today]?.[app];
+    store.logAppUsage(today, app, clamp(minutes, 1, 1440, 0));
+    return mutate(ctx, `${app}: +${Math.round(minutes)}m`, `Restored ${app} usage`, () =>
+      patchData(store, (p) => {
+        const day = { ...(p.appUsage?.[today] || {}) };
+        if (prev !== undefined) day[app] = prev;
+        else delete day[app];
+        const appUsage = { ...(p.appUsage || {}) };
+        if (Object.keys(day).length) appUsage[today] = day;
+        else delete appUsage[today];
+        return { ...p, appUsage };
+      })
+    );
+  },
+
+  // ---- discipline ----
+  lock_morning_contract: (ctx) => {
+    const { a, store, today, data } = ctx;
+    const wins = (Array.isArray(a.wins) ? a.wins : []).map((w) => text(w, 120)).filter(Boolean);
+    if (!wins.length) return invalid(ctx.name, 'Nothing to lock — give up to 3 Must-Wins.');
+    const prev = data.contracts?.[today];
+    store.saveMorningContract(today, wins.slice(0, 3), true);
+    return mutate(ctx, `Locked ${Math.min(3, wins.length)} Must-Wins`, 'Restored the morning contract', () =>
+      patchData(store, (p) => {
+        const contracts = { ...(p.contracts || {}) };
+        if (prev) contracts[today] = prev;
+        else delete contracts[today];
+        return { ...p, contracts };
+      })
+    );
+  },
+  add_stake: (ctx) => {
+    const { a, store } = ctx;
+    const rule = text(a.rule, 160);
+    const penalty = text(a.penalty, 160);
+    if (!rule) return invalid(ctx.name, 'What is the rule?');
+    if (!penalty) return invalid(ctx.name, `What happens if "${rule}" is broken?`);
+    const id = store.addStake(rule, penalty, (STAKE_CATEGORIES.includes(a.category as Stake['category']) ? a.category : 'Habit') as Stake['category']);
+    return mutate(ctx, `Stake: ${rule}`, `Removed stake: ${rule}`, () => store.deleteStake(id));
+  },
+  remove_stake: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.stakes || [], (s) => s.rule, a.match, 'stake');
+    if ('failure' in picked) return picked.failure;
+    const s = picked.item;
+    store.deleteStake(s.id);
+    // Stake logs are keyed by stake id, so the same id must come back.
+    return mutate(ctx, `Removed stake: ${s.rule}`, `Restored stake: ${s.rule}`, () =>
+      patchData(store, (prev) => (prev.stakes?.some((x) => x.id === s.id) ? prev : { ...prev, stakes: [s, ...(prev.stakes || [])] }))
+    );
+  },
+  log_stake: (ctx) => {
+    const { a, store, today, data } = ctx;
+    const picked = pick(ctx.name, data.stakes || [], (s) => s.rule, a.match, 'stake');
+    if ('failure' in picked) return picked.failure;
+    const s = picked.item;
+    const broke = String(a.result || '').toLowerCase() === 'broke';
+    const prevVerdict = data.stakeLogs?.[today]?.[s.id];
+    const prevMisses = s.misses;
+    store.setStakeVerdict(s.id, broke ? 'broke' : 'kept');
+    return mutate(ctx, `${broke ? 'Broke' : 'Kept'}: ${s.rule}`, `Cleared "${s.rule}" for today`, () =>
+      patchData(store, (p) => {
+        const day = { ...(p.stakeLogs?.[today] || {}) };
+        if (prevVerdict) day[s.id] = prevVerdict;
+        else delete day[s.id];
+        const stakeLogs = { ...(p.stakeLogs || {}) };
+        if (Object.keys(day).length) stakeLogs[today] = day;
+        else delete stakeLogs[today];
+        return { ...p, stakeLogs, stakes: (p.stakes || []).map((x) => (x.id === s.id ? { ...x, misses: prevMisses } : x)) };
+      })
+    );
+  },
+  add_reward: (ctx) => {
+    const { a, store } = ctx;
+    const title = text(a.title, 120);
+    if (!title) return invalid(ctx.name, 'What is the reward?');
+    const type = (REWARD_TYPES.includes(a.requirementType as RewardRequirement) ? a.requirementType : 'streak') as RewardRequirement;
+    const id = store.addReward(title, type, clamp(a.requirementValue, 1, 3650, 7), text(a.subject, 120));
+    return mutate(ctx, `Reward: ${title}`, `Removed reward: ${title}`, () => store.deleteReward(id));
+  },
+  claim_reward: (ctx) => {
+    const { a, data, store } = ctx;
+    const unclaimed = (data.rewards || []).filter((r) => !r.claimed);
+    const picked = pick(ctx.name, unclaimed, (r) => r.title, a.titleMatch, 'unclaimed reward');
+    if ('failure' in picked) {
+      const q = String(a.titleMatch ?? '').trim();
+      const claimed = q ? matchAll((data.rewards || []).filter((r) => r.claimed), (r) => r.title, q) : [];
+      if (claimed.length === 1) return ok(ctx.name, `Already claimed: ${claimed[0].title}`);
+      return picked.failure;
+    }
+    const r = picked.item;
+    store.claimReward(r.id);
+    return mutate(ctx, `Claimed: ${r.title}`, `Unclaimed: ${r.title}`, () =>
+      patchData(store, (prev) => ({ ...prev, rewards: (prev.rewards || []).map((x) => (x.id === r.id ? { ...x, claimed: false, claimedAt: undefined } : x)) }))
+    );
+  },
+  remember_fact: (ctx) => {
+    const { a, store, data } = ctx;
+    const fact = text(a.fact, 200);
+    if (fact.length < 4) return invalid(ctx.name, 'What should I remember?');
+    const prevMemory = data.agentMemory || [];
+    store.rememberFact(fact, (MEMORY_CATEGORIES.includes(a.category as AgentMemoryCategory) ? a.category : 'other') as AgentMemoryCategory, 'ai', 60);
+    return mutate(ctx, 'Remembered for next time', 'Forgotten again', () => patchData(store, (p) => ({ ...p, agentMemory: prevMemory })));
+  },
+  forget_fact: (ctx) => {
+    const { a, store, data } = ctx;
+    const q = text(a.factMatch, 200);
+    if (q.length < 3) return invalid(ctx.name, 'Which fact should I forget?');
+    // A tiny query ("a", "to") would wipe the whole memory — require a real phrase.
+    const memory = data.agentMemory || [];
+    const hits = memory.filter((e) => e.id === q || e.fact.toLowerCase().includes(q.toLowerCase()));
+    if (!hits.length) return fail(ctx.name, 'not_found', `No remembered fact found matching "${q}"`);
+    if (hits.length > 1) return fail(ctx.name, 'ambiguous', `Which one did you mean: ${hits.slice(0, 6).map((e) => e.fact).join(', ')}?`, { candidates: hits.slice(0, 8).map((e) => e.fact) });
+    store.forgetFact(hits[0].id);
+    return mutate(ctx, 'Forgotten a fact', 'Restored the fact', () => patchData(store, (p) => { const memory = p.agentMemory || []; return { ...p, agentMemory: memory.some((e) => e.id === hits[0].id) ? memory : [...memory, hits[0]] }; }));
+  },
+
+  // ---- quit track & boosters ----
+  log_quit_craving: (ctx) => {
+    const { a, store, data } = ctx;
+    const picked = pick(ctx.name, data.quitHabits || [], (h) => `${h.title} ${h.category}`, a.habitMatch, 'quit habit');
+    if ('failure' in picked) return picked.failure;
+    const q = picked.item;
+    if (String(a.outcome || '').toLowerCase() === 'reset') {
+      store.resetQuitHabit(q.id);
+      return mutate(ctx, `Reset clock: ${q.title}`, `Restored the ${q.title} clock`, () => store.updateQuitHabit(q.id, { startedAt: q.startedAt, resets: q.resets }));
+    }
+    store.recordCravingDefeated(q.id);
+    return mutate(ctx, `Urge beaten: ${q.title} (+1)`, `Removed the ${q.title} urge log`, () =>
+      patchData(store, (prev) => ({ ...prev, quitHabits: (prev.quitHabits || []).map((h) => (h.id === q.id ? { ...h, cravingsDefeated: q.cravingsDefeated } : h)) }))
+    );
+  },
+  set_quit_plan: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.quitHabits || [], (h) => `${h.title} ${h.category}`, a.habitMatch, 'quit habit');
+    if ('failure' in picked) return picked.failure;
+    const q = picked.item;
+    const plan: Parameters<StoreApi['setQuitPlan']>[1] = {};
+    if (Array.isArray(a.protocol)) {
+      const steps = a.protocol.map((s) => text(s, 160)).filter(Boolean).slice(0, 8);
+      if (!steps.length) return invalid(ctx.name, 'The urge protocol was empty.');
+      plan.protocol = steps;
+    }
+    if (a.commitment !== undefined && a.commitment !== null && a.commitment !== '') {
+      plan.commitment = text(a.commitment, 240);
+    }
+    if (a.recoveryPlan !== undefined && a.recoveryPlan !== null && a.recoveryPlan !== '') {
+      plan.recoveryPlan = text(a.recoveryPlan, 400);
+    }
+    if (a.dailyLimitMinutes !== undefined && a.dailyLimitMinutes !== null && a.dailyLimitMinutes !== '') {
+      plan.dailyLimitMinutes = Math.round(clamp(a.dailyLimitMinutes, 0, 1440, 0));
+    }
+    if (!Object.keys(plan).length) return invalid(ctx.name, `Nothing to change on ${q.title} — give protocol steps, a commitment, a recovery plan or a daily limit.`);
+    const prev = defined<QuitHabit>({ ...q, protocol: q.protocol ? [...q.protocol] : undefined });
+    store.setQuitPlan(q.id, plan);
+    return mutate(ctx, `Quit plan for ${q.title}`, `Restored the ${q.title} plan`, () =>
+      patchData(store, (p) => ({ ...p, quitHabits: (p.quitHabits || []).map((h) => (h.id === q.id ? prev : h)) }))
+    );
+  },
+  log_booster: (ctx) => {
+    const { a, store, today, data } = ctx;
+    const picked = pick(ctx.name, data.healthBoosters || [], (b) => b.title, a.titleMatch, 'booster');
+    if ('failure' in picked) return picked.failure;
+    const b = picked.item;
+    const done = bool(a.done, true);
+    const prev = Boolean(data.boosterLogs?.[today]?.[b.id]);
+    store.toggleBooster(today, b.id, done);
+    return mutate(ctx, `${b.title}: ${done ? 'taken' : 'pending'}`, `${b.title}: ${prev ? 'taken' : 'pending'}`, () => store.toggleBooster(today, b.id, prev));
+  },
+
+  // ---- challenges ----
+  challenge_checkin: (ctx) => {
+    const { a, store, today, data } = ctx;
+    const active = activeChallenges(data.challenges);
+    const q = text(a.challengeMatch, 80);
+    let match: Challenge | undefined;
+    if (!q) match = active[0];
+    else {
+      const picked = pick(ctx.name, active, (c) => c.title, q, 'active challenge');
+      if ('failure' in picked) return picked.failure;
+      match = picked.item;
+    }
+    if (!match) return fail(ctx.name, 'not_found', q ? `No active challenge found matching "${q}"` : 'No active challenge right now');
+    const rest = bool(a.rest, false) && match.mode === 'flexible';
+    const before: Challenge = { ...match, log: { ...match.log } };
+    if (rest) store.restChallengeDay(match.id, today);
+    else store.checkInChallengeDay(match.id, today);
+    const p = evaluateChallenge({ ...match, log: { ...match.log, [today]: rest ? 'rest' : 'done' }, status: 'active' }, today);
+    return mutate(ctx, `${match.title}: ${rest ? 'rest day' : `day ${p.daysDone} of ${match.days} checked in`}${p.completed ? ' — COMPLETE' : ''}`, `Undid today's ${match.title} check-in`, () =>
+      patchData(store, (prev) => ({ ...prev, challenges: (prev.challenges || []).map((c) => (c.id === match.id ? before : c)) }))
+    );
+  },
+  start_challenge: (ctx) => {
+    const { a, store, data } = ctx;
+    const wanted = text(a.template, 60).toLowerCase();
+    const tpl = templateById(wanted) || CHALLENGE_TEMPLATES.find((t) => t.title.toLowerCase().includes(wanted));
+    const customTitle = text(a.title, 80);
+    if (!tpl && !customTitle) return invalid(ctx.name, `Unknown challenge "${text(a.template, 40)}". Try: ${CHALLENGE_TEMPLATES.map((t) => t.title).join(', ')} — or give a custom title.`);
+    if (activeChallenges(data.challenges).length >= MAX_ACTIVE_CHALLENGES) return invalid(ctx.name, `Too many active challenges (max ${MAX_ACTIVE_CHALLENGES}) — finish one first.`);
+    let title: string;
+    let id: string;
+    if (tpl) {
+      id = store.startChallenge({ title: tpl.title, days: tpl.days, rules: tpl.rules, mode: tpl.mode, category: tpl.category, templateId: tpl.id });
+      title = tpl.title;
+    } else {
+      id = store.startChallenge({ title: customTitle, days: Math.round(Number(a.days) || 30), rules: text(a.rules, 600).split(/\n|;/).map((x) => x.trim()).filter(Boolean), mode: 'flexible', category: 'custom' });
+      title = customTitle;
+    }
+    return mutate(ctx, `${title} started — timer running`, `Removed challenge ${title}`, () => store.deleteChallenge(id));
+  },
+
+  // ---- planning, review, reading ----
+  plan_day: (ctx) => {
+    emit('openPlanner', {});
+    return ok(ctx.name, 'Opening day planner');
+  },
+  break_down_goal: (ctx) => {
+    const { a, data } = ctx;
+    const goals = data.goals || [];
+    const q = text(a.goalMatch, 80);
+    let goal: Goal | undefined;
+    if (!q) goal = goals.find((g) => g.current < g.target);
+    else {
+      const picked = pick(ctx.name, goals, (g) => g.title, q, 'goal');
+      if ('failure' in picked) return picked.failure;
+      goal = picked.item;
+    }
+    if (!goal) return fail(ctx.name, 'not_found', q ? `No goal found matching "${q}"` : 'No open goals yet — add a goal first');
+    emit('planGoal', { goalId: goal.id });
+    return ok(ctx.name, `Breaking down: ${goal.title}`);
+  },
+  build_workout_plan: (ctx) => {
+    const { a } = ctx;
+    emit('planWorkout', {
+      goal: ['strength', 'fatloss', 'flexibility', 'endurance'].includes(String(a.planGoal)) ? String(a.planGoal) : 'strength',
+      level: ['beginner', 'intermediate', 'advanced'].includes(String(a.planLevel)) ? String(a.planLevel) : 'beginner',
+    });
+    return ok(ctx.name, 'Building a 7-day plan');
+  },
+  weekly_review: (ctx) => {
+    emit('openReview', {});
+    return ok(ctx.name, 'Opening weekly review');
+  },
+  motivate_me: (ctx) => {
+    const focus = text(ctx.a.focus, 60) || 'discipline';
+    const q = getRandomStoicQuote();
+    return ok(ctx.name, `“${q.text}” — ${q.author}. Applied to ${focus} right now.`);
+  },
+  review_missed: (ctx) => {
+    const { a, today, data } = ctx;
+    const range = ['week', 'month'].includes(String(a.range)) ? (String(a.range) as 'week' | 'month') : 'today';
+    const from = range === 'today' ? today : range === 'week' ? weekStartKey(today) : `${today.slice(0, 7)}-01`;
+    const stats = outcomeStats(data.reminderLogs, from, today);
+    const missedReminders: string[] = [];
+    for (let k = from; k <= today; k = addDays(k, 1)) {
+      const day = data.reminderLogs?.[k] || {};
+      for (const [id, o] of Object.entries(day)) {
+        if (o.status !== 'missed') continue;
+        const rem = data.reminders.find((r) => r.id === id);
+        if (rem) missedReminders.push(`${rem.title} (${k})`);
+      }
+    }
+    const missedHabits = (data.habits || [])
+      .map((h) => ({ h, n: range === 'today' ? (habitMissedPeriods(h, data.habitLogs, today, 1)[0]?.key === addDays(today, -1) && !data.habitLogs[today]?.[h.id] ? 1 : 0) : habitMissedPeriods(h, data.habitLogs, today, 60).filter((p) => p.endKey >= from).length }))
+      .filter((x) => x.n > 0)
+      .map((x) => `${x.h.title} (${x.n} ${x.h.frequency === 'weekly' ? 'week' : x.h.frequency === 'monthly' ? 'month' : 'day'}${x.n === 1 ? '' : 's'})`);
+    const scope = range === 'today' ? 'today' : range === 'week' ? 'this week' : 'this month';
+    if (!missedReminders.length && !missedHabits.length) return ok(ctx.name, `Nothing missed ${scope}: ${stats.done} reminder${stats.done === 1 ? '' : 's'} done, 0 missed.`);
+    return ok(
+      ctx.name,
+      `Missed ${scope}: ${missedReminders.length ? `${missedReminders.length} reminder${missedReminders.length === 1 ? '' : 's'} (${missedReminders.slice(0, 4).join('; ')}${missedReminders.length > 4 ? ', …' : ''})` : 'no reminders'}; ${missedHabits.length ? `${missedHabits.length} habit${missedHabits.length === 1 ? '' : 's'} (${missedHabits.slice(0, 4).join('; ')})` : 'no habits'}.`
+    );
+  },
+  get_today_summary: (ctx) => {
+    const output = todaySummary(ctx);
+    const day = ctx.data.dailyLogs[ctx.today] || emptyDailyMetrics();
+    const openTasks = ctx.data.tasks.filter((t) => !t.completed).length;
+    const habits = ctx.data.habits || [];
+    const doneHabits = habits.filter((h) => isHabitCompleteOn(h, ctx.data.habitLogs, ctx.today)).length;
+    return ok(ctx.name, `Today: ${doneHabits}/${habits.length} habits, ${Math.round(day.waterMl)} ml water, ${openTasks} open task${openTasks === 1 ? '' : 's'}`, { output });
+  },
+  list_tasks: (ctx) => {
+    const { a, today, data } = ctx;
+    const includeCompleted = bool(a.includeCompleted, false);
+    const limit = Math.round(clamp(a.limit, 1, 50, 20));
+    const tasks = data.tasks.filter((t) => includeCompleted || !t.completed);
+    if (!tasks.length) return ok(ctx.name, includeCompleted ? 'No tasks yet.' : 'No open tasks.', { output: includeCompleted ? 'No tasks yet.' : 'No open tasks.' });
+    const priorityOrder: Record<TaskPriority, number> = { High: 0, Medium: 1, Low: 2 };
+    const sorted = [...tasks].sort((x, y) => priorityOrder[x.priority] - priorityOrder[y.priority] || x.dueDate.localeCompare(y.dueDate));
+    const lines = sorted.slice(0, limit).map((t) => `• ${t.title} — ${t.priority}, due ${dueLabel(t.dueDate, today)}, ${t.completed ? 'done' : 'open'}${t.category && t.category !== 'Personal' ? `, ${t.category}` : ''}`);
+    const output = lines.join('\n') + (sorted.length > limit ? `\n… and ${sorted.length - limit} more` : '');
+    return ok(ctx.name, `${tasks.length} task${tasks.length === 1 ? '' : 's'}${includeCompleted ? '' : ' open'}`, { output });
+  },
+  list_habits: (ctx) => {
+    const { a, today, data } = ctx;
+    const includeDone = bool(a.includeDoneToday, true);
+    const habits = (data.habits || []).filter((h) => includeDone || !isHabitCompleteOn(h, data.habitLogs, today));
+    if (!habits.length) {
+      const empty = includeDone ? 'No habits yet.' : 'Every habit is done for today.';
+      return ok(ctx.name, empty, { output: empty });
+    }
+    const lines = habits.map((h) => {
+      const value = data.habitLogs[today]?.[h.id] || 0;
+      const freq = h.frequency || 'daily';
+      const progress = h.type === 'boolean' ? (value ? 'done' : 'pending') : `${value}/${h.target} ${h.unit}`;
+      return `• ${h.title} — ${h.category}, ${progress}${freq !== 'daily' ? ` (${freq})` : ''}`;
+    });
+    return ok(ctx.name, `${habits.length} habit${habits.length === 1 ? '' : 's'}`, { output: lines.join('\n') });
+  },
+  list_reminders: (ctx) => {
+    const { a, data } = ctx;
+    const onlyEnabled = bool(a.onlyEnabled, false);
+    const category = text(a.category, 30).toLowerCase();
+    const reminders = data.reminders.filter((r) => (!onlyEnabled || r.enabled) && (!category || r.category.toLowerCase() === category));
+    if (!reminders.length) {
+      const empty = category ? `No ${category} reminders.` : 'No reminders yet.';
+      return ok(ctx.name, empty, { output: empty });
+    }
+    const lines = [...reminders]
+      .sort((x, y) => x.time.localeCompare(y.time))
+      .map((r) => `• ${r.title} — ${r.time}${r.intervalMinutes > 0 ? ` every ${r.intervalMinutes} min` : ''}, ${daysLabel(r.repeatDays)}, ${r.category}${r.enabled ? '' : ', off'}`);
+    return ok(ctx.name, `${reminders.length} reminder${reminders.length === 1 ? '' : 's'}`, { output: lines.join('\n') });
+  },
+
+  // ---- shopping ----
+  add_shopping: (ctx) => {
+    const { a, store, data } = ctx;
+    const item = text(a.item, 120);
+    if (!item) return invalid(ctx.name, 'What should go on the list?');
+    if ((data.shopping || []).some((x) => x.toLowerCase() === item.toLowerCase())) return ok(ctx.name, `Already on the list: ${item}`);
+    store.addShoppingItem(item);
+    return mutate(ctx, `Shopping: ${item}`, `Removed ${item} from the list`, () => store.removeShoppingItem(item));
+  },
+  remove_shopping: (ctx) => {
+    const { a, store } = ctx;
+    const q = text(a.match, 120);
+    if (!q) return invalid(ctx.name, 'Which item should come off the list?');
+    const hits = matchAll(ctx.data.shopping || [], (x) => x, q);
+    if (!hits.length) return fail(ctx.name, 'not_found', `No shopping item found matching "${q}"`);
+    if (hits.length > 1 && new Set(hits.map((x) => x.toLowerCase())).size > 1) return fail(ctx.name, 'ambiguous', `Which one did you mean: ${hits.slice(0, 6).join(', ')}?`, { candidates: hits.slice(0, 8) });
+    const hit = hits[0];
+    store.removeShoppingItem(hit);
+    return mutate(ctx, `Removed: ${hit}`, `Restored ${hit} on the list`, () => store.addShoppingItem(hit));
+  },
+
+  // ---- undo ----
+  undo_last_action: (ctx) => {
+    const r = undoLastAction();
+    return r || fail(ctx.name, 'not_found', 'Nothing to undo');
+  },
+};
+
+/** Every tool the executor handles — kept equal to `AGENT_TOOL_NAMES` by tests/v6-agent-tools.test.ts. */
+export const HANDLED_TOOLS: Set<string> = new Set(Object.keys(HANDLERS));
+
+/** "Thu 2026-01-01 · 14:05"-style header weekday. */
+function dayName(date: Date): string {
+  return ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][date.getDay()];
+}
+
+function sum(meals: MealEntry[], key: 'calories' | 'proteinGrams'): number {
+  return meals.reduce((n, m) => n + (m[key] || 0), 0);
+}
+
+/** Compact multi-line picture of today — the text `get_today_summary` hands to the model. */
+function todaySummary(ctx: Ctx): string {
+  const { data, today } = ctx;
+  const s = data.settings;
+  const day = data.dailyLogs[today] || emptyDailyMetrics();
+  const lines: string[] = [`${dayName(new Date())} ${today} · ${hhmmNow()}`];
+
+  const habits = data.habits || [];
+  const doneHabits = habits.filter((h) => isHabitCompleteOn(h, data.habitLogs, today));
+  const pendingHabits = habits.filter((h) => !doneHabits.includes(h));
+  lines.push(
+    !habits.length
+      ? 'Habits: none tracked'
+      : `Habits: ${doneHabits.length}/${habits.length} done${pendingHabits.length ? ` · pending: ${pendingHabits.map((h) => h.title).slice(0, 6).join(', ')}${pendingHabits.length > 6 ? '…' : ''}` : ''}`
+  );
+
+  const waterGoal = s.waterGoalMl || 2500;
+  lines.push(`Water: ${Math.round(day.waterMl)} / ${waterGoal} ml${waterGoal ? ` (${Math.round((day.waterMl / waterGoal) * 100)}%)` : ''}`);
+
+  lines.push(day.sleepHours ? `Sleep: ${round1(day.sleepHours)} h${day.sleepQuality ? ` · quality ${day.sleepQuality}/5` : ''} (goal ${s.sleepGoalHours} h)` : 'Sleep: not logged yet');
+  lines.push(day.mood || day.energy ? `Mood: ${day.mood || '–'}/5 · Energy: ${day.energy || '–'}/5` : 'Mood/energy: not logged yet');
+  lines.push(`Focus: ${Math.round(day.focusMinutes)} min (goal ${s.focusGoalMinutes}) · Workout: ${Math.round(day.workoutMinutes)} min (goal ${s.workoutGoalMinutes})${day.workoutType ? ` ${day.workoutType}` : ''}`);
+
+  const meals = (data.meals || []).filter((m) => m.date === today);
+  lines.push(
+    !meals.length
+      ? 'Meals: none logged yet'
+      : `Meals: ${meals.length} · ${Math.round(sum(meals, 'calories'))} kcal (goal ${s.calorieGoal ?? 2200}) · protein ${Math.round(sum(meals, 'proteinGrams'))} g (goal ${s.proteinGoalGrams ?? 130})`
+  );
+
+  const open = data.tasks.filter((t) => !t.completed);
+  const dueToday = open.filter((t) => t.dueDate <= today);
+  lines.push(
+    !open.length
+      ? 'Tasks: nothing open'
+      : `Tasks: ${open.length} open${dueToday.length ? `, ${dueToday.length} due today` : ''}: ${open.slice(0, 6).map((t) => t.title).join('; ')}${open.length > 6 ? '…' : ''}`
+  );
+
+  const due = data.reminders.filter((r) => r.enabled && isReminderDueOn(r, today));
+  const outcomes = data.reminderLogs?.[today] || {};
+  const stats = outcomeStats(data.reminderLogs, today, today, due.map((r) => r.id));
+  const pendingReminders = due.filter((r) => !outcomes[r.id]);
+  lines.push(
+    !due.length
+      ? 'Reminders today: none due'
+      : `Reminders today: ${stats.done} done · ${stats.missed} missed · ${pendingReminders.length} pending${pendingReminders.length ? ` (${pendingReminders.slice(0, 5).map((r) => `${r.title} ${r.time}`).join(', ')}${pendingReminders.length > 5 ? '…' : ''})` : ''}`
+  );
+
+  const medicines = data.medicines || [];
+  const doses = dosesForDate(medicines, data.medicationLogs, today);
+  const nextDose = doses.find((d) => !d.status);
+  const lowStock = medicines.filter((m) => {
+    const days = stockDaysLeft(m);
+    return days !== null && days <= 5;
+  });
+  lines.push(
+    !doses.length && !medicines.length
+      ? 'Medicines: none'
+      : `Medicines: ${doses.filter((d) => d.status === 'taken').length} taken · ${doses.filter((d) => !d.status).length} due${nextDose ? ` (next: ${nextDose.medicine.name} ${nextDose.time})` : ''}${doses.length ? ` · 7-day adherence ${adherence(medicines, data.medicationLogs, today, 7).percent}%` : ''}${lowStock.length ? ` · low stock: ${lowStock.map((m) => `${m.name} (${m.stock} left)`).join(', ')}` : ''}`
+  );
+
+  const missedReminders = due.filter((r) => outcomes[r.id]?.status === 'missed');
+  const missedHabits = habits
+    .filter((h) => habitMissedPeriods(h, data.habitLogs, today, 1)[0]?.key === addDays(today, -1) && !data.habitLogs[today]?.[h.id])
+    .map((h) => h.title);
+  lines.push(
+    !missedReminders.length && !missedHabits.length
+      ? 'Missed: nothing outstanding'
+      : `Missed (not reviewed): ${[...missedReminders.map((r) => `reminder ${r.title}`), ...missedHabits.map((h) => `habit ${h} (yesterday)`)].join(', ')}`
+  );
+  return lines.join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// Execution
+// ---------------------------------------------------------------------------
+
+/**
+ * Runs a batch of tool calls and reports what each one really did, in the order it was given.
+ *
+ * Matching and reading use the `data` snapshot the batch started from; writes go through store
+ * actions or `patchData`, so a later action in the same batch can never undo an earlier one.
+ *
+ * Bulk removals (see `needsConfirmation`) are held back unless `confirmToken === 'confirmed'`:
+ * they come back as `pending_confirmation` and the `confirmActions` bus event carries exactly those
+ * actions, so the UI can re-run them with the token once the user agrees.
+ */
+export function executeAgentActionsDetailed(actions: AgentAction[], data: CoreData, store: StoreApi, opts?: { confirmToken?: string }): AgentActionResult[] {
+  const list = Array.isArray(actions) ? actions : [];
+  const today = toDateKey();
+  const hold = needsConfirmation(list) && opts?.confirmToken !== 'confirmed';
+  const results: AgentActionResult[] = new Array(list.length);
+  const inverses: Array<{ order: number; entry: UndoEntry }> = [];
+  const held: Array<{ index: number; action: AgentAction }> = [];
+  const batch = { completedTasks: new Set<string>() };
+
+  list.forEach((action, index) => {
+    const name = action?.name;
+    if (!action || typeof action !== 'object' || !AGENT_TOOL_NAMES.has(name)) {
+      results[index] = invalid(String(name ?? ''), `There is no tool called "${String(name ?? '')}".`);
+      return;
+    }
+    if (hold && isRemoval(name)) {
+      held.push({ index, action });
+      return;
+    }
+    const ctx: Ctx = {
+      name: name as AgentToolName,
+      a: action.args && typeof action.args === 'object' ? action.args : {},
+      data,
+      batch,
+      store,
+      today,
+      undo: (label, run) => {
+        const id = `undo_${++undoSeq}`;
+        inverses.push({ order: index, entry: { id, label, at: Date.now(), run } });
+        return id;
+      },
+    };
+    try {
+      results[index] = HANDLERS[ctx.name](ctx);
     } catch {
       // One bad action must never abort the rest.
+      results[index] = fail(name, 'failed', `${labelFor(name)} failed — nothing was changed`);
     }
+  });
+
+  if (held.length) {
+    const removals = held.map((h) => h.action);
+    for (const h of held) results[h.index] = fail(h.action.name, 'pending_confirmation', pendingLabel(removals));
+    emit('confirmActions', { actions: removals, summary: removalSummary(removals) });
   }
-  return labels;
+
+  // Inverses are pushed in action order so the last action is the first one undone.
+  inverses.sort((a, b) => a.order - b.order).forEach((x) => pushUndo(x.entry));
+  return results;
+}
+
+function labelFor(name: string): string {
+  return name.replace(/_/g, ' ');
+}
+
+/**
+ * Legacy wrapper: the labels of everything that worked, with "⚠ " in front of everything that did
+ * not (held, not found, ambiguous, invalid or failed) so a failed action is never silently dropped.
+ * Read tools contribute their short label; use `executeAgentActionsDetailed` for their text.
+ */
+export function executeAgentActions(actions: AgentAction[], data: CoreData, store: StoreApi): string[] {
+  return executeAgentActionsDetailed(actions, data, store).map((r) => (r.ok ? r.label : `⚠ ${r.label}`));
 }

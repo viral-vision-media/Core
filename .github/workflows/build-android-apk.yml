@@ -134,6 +134,13 @@ jobs:
             echo "### Changes in this build"
             git log -n 20 --pretty='- %s (`%h`)'
             echo
+            echo "### v6.0 — voice that follows you everywhere, a Live coach that controls Core"
+            echo "**Voice stays on when you change pages** — the Live session, Voice Talk, microphone and playback live at the app root; a floating mini voice bar follows you on every other page (status, mic level, live subtitle, pause mic, interrupt, switch mode, undo, stop). The Gym's Live Mic joins the same session. Reconnects with backoff, resumes on tab return, and Pause Mic keeps the session open."
+            echo "**The Live coach can act** — every Core tool is available in Live voice: it adds, updates, lists, navigates and undoes, then confirms what really happened (never \"Done!\" when nothing matched; asks which item when two match; bulk removals wait for a tap-to-confirm). It knows what page you are on, so \"mark this one done\" works. Action log with Undo."
+            echo "**Truthful chat** — the app runs the model's tools and shows each result under the reply (✓ / ⚠); the coach phrases the real outcome."
+            echo "**New tools** — update_task, update_habit, update_reminder, update_journal, edit_meal, update_goal, get_today_summary, list_tasks, list_habits, list_reminders, navigate_to, open_modal, undo_last_action."
+            echo "**Server and models** — Live relay ready-after-connect, heartbeat and tool round-trip; withRetry; expanded health; the 11 missing endpoints; current Gemini model ids with auto-migration; TTS metadata and safe WAV/MP3 detection; microphone and camera frame permissions."
+            echo
             echo "### v5.6 — the voice pool, a coach that talks at the right moments, the Journey page"
             echo "**Voice that never runs out, measured** — every reply counts what each voice key billed this month (500,000 free characters a month per key; two built-in keys). The coach starts from the key with more left and an exhausted key rests for hours. Settings shows the voice pool meter."
             echo "**The coach speaks at the right moments** — a challenge day held, the evening review, streak milestones (3, 7, 14, 21, 30, 50, 66, 100, 365 days) and the comeback after a missed day: never miss twice."

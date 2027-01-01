@@ -2,6 +2,8 @@
  * Tiny typed event bus so the agent executor (plain TS, no React) can ask screens to do things
  * (open a workout, start a breathing pattern, read a script aloud, toast…).
  */
+import type { AgentAction } from '../services/agentTools';
+
 export interface AppEvents {
   navigate: { tab: string };
   openPanic: Record<string, never>;
@@ -28,6 +30,14 @@ export interface AppEvents {
   runReview: Record<string, never>;
   /** v3: draw + share the progress card (buffered until the button is mounted). */
   shareCard: Record<string, never>;
+  /**
+   * v6: a batch contains removals that were NOT executed (2+ `remove_*` tools, or one that reads
+   * like "all"). `actions` holds only the held removals, so confirming re-runs exactly those with
+   * `executeAgentActionsDetailed(actions, data, store, { confirmToken: 'confirmed' })`.
+   */
+  confirmActions: { actions: AgentAction[]; summary: string };
+  /** v6: run a test of the wake alarm (`open_modal` with `modal: 'alarm_test'`). */
+  alarmTest: Record<string, never>;
 }
 
 /** Events fired right before a lazy page mounts are buffered until a listener drains them. */

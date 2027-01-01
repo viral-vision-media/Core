@@ -1,6 +1,6 @@
 {
   "name": "Core",
   "description": "A lightweight, personal self-improvement app for habits, counters, tasks, goals, focus sessions, mood tracking, journaling, and growth charts.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone", "camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

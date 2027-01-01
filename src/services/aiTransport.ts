@@ -11,19 +11,26 @@ function loadGenai(): Promise<GenAIModule> {
   if (!genaiPromise) genaiPromise = import('@google/genai');
   return genaiPromise;
 }
-import type { AiCapability, AiProfile, Strictness } from '../types/core';
-import { buildAgentSystemPrompt } from './agentPrompt';
+import type { AiCapability, AiProfile } from '../types/core';
+import { buildAgentSystemPrompt, buildToolResultsTurn, memoryLine, toneLine } from './agentPrompt';
 import { JUDGED_CATEGORIES } from '../utils/captures';
 import type { ProofCategory } from '../types/core';
-import { toneInstruction } from '../utils/strictness';
 import { parseActions, stripActions } from './agentTools';
 import { AI_MODELS, isAllowedVoice } from './aiModels';
 import { geminiVoiceFor, speechifyVoiceFor, SPEECHIFY_API_BASE, SPEECHIFY_DEFAULT_FORMAT, SPEECHIFY_DEFAULT_MODEL, SPEECHIFY_MAX_INFLIGHT_PER_KEY } from './voices';
 import type { TokenCount } from './aiProfiles';
+import { JSON_ENDPOINTS, extractJson, num, textOf, type JsonEndpointSpec } from './jsonEndpoints';
+import { ensurePlayableAudio } from '../utils/audioFormat';
+import { countWords } from '../utils/voiceText';
 
 import { AiError, fetchWithTimeout, isOffline, type Json } from './aiCore';
 
 const DEFAULT_TIMEOUT_MS = 45000;
+/** v6: an agent reply must never be cut off by its output budget — this is the floor for any chat call. */
+export const MIN_AGENT_MAX_TOKENS = 512;
+
+/** Re-exported for the tests and the server (the helper now lives with the endpoint specs). */
+export { toHhmmText } from './jsonEndpoints';
 
 function base64ToArrayBuffer(base64: string): ArrayBuffer {
   const binary = atob(base64);
@@ -46,16 +53,7 @@ function toIsoDateKey(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-/** Reads token counts from any provider's response shape (OpenAI usage / Gemini usage). */
-function parseHmLocal(hhmm: string, fallback: number): number {
-  const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
-  if (!m) return fallback;
-  const h = Number(m[1]);
-  const min = Number(m[2]);
-  if (!Number.isFinite(h) || !Number.isFinite(min) || h > 23 || min > 59) return fallback;
-  return h * 60 + min;
-}
-
+/** Reads token counts from any provider's response shape (OpenAI usage / Gemini usage / Interactions usage). */
 function readTokens(raw: unknown): TokenCount {
   const r = (raw ?? {}) as Record<string, unknown>;
   const u = ((r.usage ?? r.usageMetadata ?? r.usage_metadata ?? {}) as Record<string, unknown>) || {};
@@ -72,22 +70,6 @@ function readTokens(raw: unknown): TokenCount {
   return { input: total, output: 0 };
 }
 
-
-function extractJson<T>(raw: string, open: '{' | '[' = '{', close: '}' | ']' = '}'): T | null {
-  const start = raw.indexOf(open);
-  const end = raw.lastIndexOf(close);
-  if (start === -1 || end === -1 || end < start) return null;
-  try {
-    return JSON.parse(raw.slice(start, end + 1)) as T;
-  } catch {
-    try {
-      // Tolerate trailing commas.
-      return JSON.parse(raw.slice(start, end + 1).replace(/,\s*([\]}])/g, '$1')) as T;
-    } catch {
-      return null;
-    }
-  }
-}
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   let timer = 0;
@@ -196,11 +178,24 @@ async function geminiChat(profile: AiProfile, chat: ChatInput, onDelta?: (partia
     const parts: Array<Record<string, unknown>> = [];
     const input = chat.input as Array<Record<string, unknown>> | string;
     if (typeof input === 'string') parts.push({ text: input });
-    else for (const part of input) parts.push(typeof part === 'string' ? { text: part } : { text: String(part?.text || '') });
+    else {
+      // v6: a vision turn arrives as Interactions-style parts ({ type: 'image', data, mime_type }).
+      // generateContent wants `inlineData` — the old code flattened every part to text and the photo never reached the model.
+      for (const part of input) {
+        if (part && typeof part === 'object' && part.type === 'image' && typeof part.data === 'string') {
+          parts.push({ inlineData: { data: part.data, mimeType: String(part.mime_type || part.mimeType || 'image/jpeg').split(';')[0] } });
+        } else if (typeof part === 'string') {
+          parts.push({ text: part });
+        } else {
+          parts.push({ text: String((part as { text?: string } | null)?.text || '') });
+        }
+      }
+    }
     const config = {
       ...(chat.system ? { systemInstruction: chat.system } : {}),
       ...(chat.search ? { tools: [{ googleSearch: {} }] } : {}),
-      maxOutputTokens: chat.maxTokens,
+      // v6: never let a reply be cut off — 512 tokens is the floor for every chat call.
+      maxOutputTokens: Math.max(MIN_AGENT_MAX_TOKENS, Math.round(chat.maxTokens) || 0),
     };
     if (!onDelta) {
       const response = (await withTimeout(
@@ -356,20 +351,42 @@ async function openAiStt(profile: AiProfile, audioBase64: string, mimeType: stri
 }
 
 /**
- * v5.2: speaks with the real Gemini TTS API — `models.generateContent` with
- * `responseModalities: ['AUDIO']` and a prebuilt voice (Charon / Fenrir / Puck are genuine Gemini
- * voice names). The API returns raw PCM (audio/L16 at 24 kHz), which we wrap in a WAV header so
- * any browser can play it. The speaking style is steered with a natural-language lead-in.
+ * v6: speaks with Gemini TTS through the v1beta Interactions API — `ai.interactions.create` with an
+ * audio `response_format` (the SDK types: `AudioResponseFormat { type: 'audio', mime_type, sample_rate }`)
+ * and the voice in `generation_config.speech_config`. The response carries `output_audio`
+ * (`{ data, mime_type, sample_rate, type: 'audio' }`), which is already a WAV container when the API
+ * honours the request — so the payload is inspected and a WAV header is added ONLY for raw PCM.
  */
-async function geminiTtsOnce(ai: GeminiClient, model: string, text: string, voice: string, style: string): Promise<{ audioBase64: string; mimeType: string }> {
-  const safeVoice = isAllowedVoice(voice) ? voice : 'Charon';
+async function geminiTtsInteractions(ai: GeminiClient, model: string, text: string, voice: string, style: string): Promise<{ audioBase64: string; mimeType: string; tokens?: TokenCount }> {
+  const interaction = await withTimeout(
+    ai.interactions.create({
+      model,
+      input: `Say exactly the following words out loud, in a ${style}. Do not add anything else:\n${text}`,
+      generation_config: { speech_config: [{ voice }] },
+      response_format: { type: 'audio', mime_type: 'audio/wav', sample_rate: 24000 },
+      store: false,
+    }),
+    DEFAULT_TIMEOUT_MS,
+    'Voice generation'
+  );
+  const audio = interaction.output_audio;
+  if (!audio?.data) throw new AiError('The voice model returned no audio.', 'parse', 502);
+  const clip = ensurePlayableAudio(audio.data, audio.mime_type, audio.sample_rate || 24000);
+  return { audioBase64: clip.audioBase64, mimeType: clip.mimeType, tokens: readTokens(interaction) };
+}
+
+/**
+ * The proven `models.generateContent` path (raw PCM at 24 kHz) — used when the Interactions API
+ * rejects the audio request shape or returns no audio for this model.
+ */
+async function geminiTtsGenerateContent(ai: GeminiClient, model: string, text: string, voice: string, style: string): Promise<{ audioBase64: string; mimeType: string }> {
   const response = (await withTimeout(
     ai.models.generateContent({
       model,
       contents: [{ text: `Say exactly the following words out loud, in a ${style}. Do not add anything else:\n${text}` }],
       config: {
         responseModalities: ['AUDIO'],
-        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: safeVoice } } },
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
       },
     } as never),
     DEFAULT_TIMEOUT_MS,
@@ -379,16 +396,34 @@ async function geminiTtsOnce(ai: GeminiClient, model: string, text: string, voic
   };
   const inline = response.candidates?.[0]?.content?.parts?.find((pt) => pt.inlineData?.data)?.inlineData;
   if (!inline?.data) throw new AiError('The voice model returned no audio.', 'parse', 502);
-  // Raw PCM → a playable WAV. The mime carries the sample rate, e.g. "audio/L16;codec=pcm;rate=24000".
-  const rate = Number(/rate=(\d+)/.exec(inline.mimeType || '')?.[1]) || 24000;
-  const wav = pcmBase64ToWavBase64(inline.data, rate);
-  return { audioBase64: wav, mimeType: 'audio/wav' };
+  // Raw PCM → a playable WAV; a container that slipped through (RIFF/WAVE, MP3) passes untouched.
+  return ensurePlayableAudio(inline.data, inline.mimeType, 24000);
 }
 
-async function geminiTts(profile: AiProfile, text: string, voice: string, style: string): Promise<{ audioBase64: string; mimeType: string }> {
+/** True when an error means "this request shape is not accepted here" (so the older path may still work). */
+function isRequestShapeError(err: unknown): boolean {
+  const e = err as { status?: number; message?: string } | null;
+  const status = Number(e?.status) || 0;
+  if (status === 400 || status === 404 || status === 415 || status === 422) return true;
+  return /unknown (field|argument)|unrecognized|unsupported|not supported|invalid argument|no such (model|field)/i.test(String(e?.message || ''));
+}
+
+async function geminiTtsOnce(ai: GeminiClient, model: string, text: string, voice: string, style: string): Promise<{ audioBase64: string; mimeType: string; tokens?: TokenCount }> {
+  const safeVoice = isAllowedVoice(voice) ? voice : 'Charon';
+  try {
+    return await geminiTtsInteractions(ai, model, text, safeVoice, style);
+  } catch (err) {
+    // Only a request-shape problem is worth a second attempt on generateContent — quota / key /
+    // network errors are reported as they are (the router already handles them).
+    if (err instanceof AiError ? err.code !== 'parse' : !isRequestShapeError(err)) throw err;
+    return geminiTtsGenerateContent(ai, model, text, safeVoice, style);
+  }
+}
+
+async function geminiTts(profile: AiProfile, text: string, voice: string, style: string): Promise<{ audioBase64: string; mimeType: string; tokens?: TokenCount }> {
   const model = profile.ttsModel || AI_MODELS.tts;
   const ai = await geminiClient(profile.apiKey);
-  // Full-quality voice first; the lighter model when the first is unavailable or over quota.
+  // Full-quality voice first; the other TTS model when the first is unavailable or over quota.
   try {
     return await geminiTtsOnce(ai, model, text, voice, style);
   } catch (err) {
@@ -404,22 +439,50 @@ async function geminiTts(profile: AiProfile, text: string, voice: string, style:
   }
 }
 
+/**
+ * v6: transcribes through the Interactions API — the recording is an audio content part
+ * (`{ type: 'audio', data, mime_type }`, see `Interactions.AudioContent`) next to the instruction,
+ * and the transcript is `output_text`.
+ */
 async function geminiStt(profile: AiProfile, audioBase64: string, mimeType: string): Promise<string> {
   const ai = await geminiClient(profile.apiKey);
-  try {
+  const model = profile.sttModel || AI_MODELS.transcribe;
+  const mime = (mimeType || 'audio/webm').split(';')[0];
+  const instruction = 'Transcribe this spoken audio. Reply with the exact words only — no commentary, no quotes.';
+  const transcribe = async (): Promise<string> => {
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model,
+        input: [
+          { type: 'audio', data: audioBase64, mime_type: mime },
+          { type: 'text', text: instruction },
+        ],
+        store: false,
+      }),
+      DEFAULT_TIMEOUT_MS,
+      'Transcription'
+    );
+    return (interaction.output_text || '').trim();
+  };
+  const transcribeLegacy = async (): Promise<string> => {
     const response = (await withTimeout(
       ai.models.generateContent({
-        model: profile.sttModel || AI_MODELS.transcribe,
-        contents: [
-          { inlineData: { data: audioBase64, mimeType: (mimeType || 'audio/webm').split(';')[0] } },
-          { text: 'Transcribe this spoken audio. Reply with the exact words only — no commentary, no quotes.' },
-        ],
+        model,
+        contents: [{ inlineData: { data: audioBase64, mimeType: mime } }, { text: instruction }],
       } as never),
       DEFAULT_TIMEOUT_MS,
       'Transcription'
     )) as unknown as { text?: string; candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
     const text = response.text ?? (response.candidates || []).map((c) => (c.content?.parts || []).map((pt) => pt?.text || '').join('')).join('');
     return (text || '').trim();
+  };
+  try {
+    try {
+      return await transcribe();
+    } catch (err) {
+      if (isRequestShapeError(err)) return await transcribeLegacy();
+      throw err;
+    }
   } catch (err) {
     if (err instanceof AiError) throw err;
     throw formatGeminiError(err, profile.label);
@@ -567,40 +630,6 @@ async function speechifyTts(profile: AiProfile, text: string, voiceId: string): 
   }
 }
 
-/** Wraps raw 16-bit little-endian mono PCM (base64) in a WAV container (base64). */
-function pcmBase64ToWavBase64(pcmB64: string, sampleRate: number): string {
-  const bytes = base64ToArrayBuffer(pcmB64);
-  const header = new ArrayBuffer(44);
-  const view = new DataView(header);
-  const ascii = (off: number, str: string) => {
-    for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i));
-  };
-  const dataLen = bytes.byteLength;
-  ascii(0, 'RIFF');
-  view.setUint32(4, 36 + dataLen, true);
-  ascii(8, 'WAVE');
-  ascii(12, 'fmt ');
-  view.setUint32(16, 16, true); // PCM chunk size
-  view.setUint16(20, 1, true); // PCM format
-  view.setUint16(22, 1, true); // mono
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true); // byte rate (16-bit mono)
-  view.setUint16(32, 2, true); // block align
-  view.setUint16(34, 16, true); // bits per sample
-  ascii(36, 'data');
-  view.setUint32(40, dataLen, true);
-  const out = new Uint8Array(44 + dataLen);
-  out.set(new Uint8Array(header), 0);
-  out.set(new Uint8Array(bytes), 44);
-  // Chunked btoa avoids call-stack limits on long audio.
-  let binary = '';
-  const CHUNK = 0x8000;
-  for (let i = 0; i < out.length; i += CHUNK) {
-    binary += String.fromCharCode(...out.subarray(i, i + CHUNK));
-  }
-  return btoa(binary);
-}
-
 // ---------------------------------------------------------------------------
 // Generic chat helpers (provider-agnostic)
 // ---------------------------------------------------------------------------
@@ -676,34 +705,8 @@ async function generateJson<T extends Json>(
 
 const DEFAULT_COACH_STYLE = 'Deep, calm, authoritative, grounded male Stoic mentor voice';
 
-/** Prompt line that makes the coach's voice follow the user's strictness level. */
-function toneLine(level: unknown): string {
-  return toneInstruction(['relaxed', 'normal', 'hard', 'extreme'].includes(String(level)) ? (String(level) as Strictness) : 'normal');
-}
-
-function memoryLine(memory: unknown): string {
-  const text = String(memory || '').trim().slice(0, 1200);
-  return text ? `What you know about the user (true — personalise with it, never invent facts about them):\n${text}` : '';
-}
-
-type InitiativeAction = 'speak' | 'ask' | 'remind' | 'none';
-const INITIATIVE_ACTIONS: InitiativeAction[] = ['speak', 'ask', 'remind', 'none'];
-const PLAN_CATEGORIES = ['Water', 'Breathing', 'Gym', 'Focus', 'Sleep', 'Stoic', 'Meal', 'Care', 'Room', 'Wake', 'Posture', 'Activity', 'Medicine', 'General'];
-const PLAN_GOALS = ['strength', 'fatloss', 'flexibility', 'endurance'];
-const PLAN_LEVELS = ['beginner', 'intermediate', 'advanced'];
-
-function textOf(v: unknown, max = 800): string {
-  return String(v ?? '').trim().slice(0, max);
-}
-
-function listOf(v: unknown, max = 6, each = 200): string[] {
-  return Array.isArray(v) ? v.map((s) => textOf(s, each)).filter(Boolean).slice(0, max) : [];
-}
-
-function num(v: unknown, fallback = 0): number {
-  const n = Number(v);
-  return Number.isFinite(n) ? n : fallback;
-}
+// toneLine / memoryLine (agentPrompt.ts) and textOf / listOf / num / toHhmmText / initiativeAction
+// (jsonEndpoints.ts) are shared with the Express server; the ones this file still uses are imported above.
 
 // ---------------------------------------------------------------------------
 // Path handlers (direct mode, provider-agnostic)
@@ -755,18 +758,36 @@ export async function handleDirect(path: string, body: Json, profile: AiProfile,
     case '/api/agent': {
       const { system, input } = buildAgentConversation(body, smart, settings);
       const talkative = body.talkative !== false;
-      const maxTokens = smart ? (talkative ? 450 : 280) : talkative ? 700 : 420;
+      // v6: a reply must never be cut off by its output budget — 512 tokens is the floor.
+      const maxTokens = Math.max(MIN_AGENT_MAX_TOKENS, smart ? (talkative ? 450 : 280) : talkative ? 700 : 420);
       // v3: a photo (meal, proof, anything) goes to a vision-capable profile as a multimodal turn.
       const photoData = String(body.imageBase64 || '').trim();
       const photo = photoData ? { data: photoData, mimeType: String(body.mimeType || 'image/jpeg').split(';')[0] } : undefined;
+      const photoSystem = `${system}\n\nThe user attached a photo. Look at it carefully, say in one sentence what you see, then answer their message about it.`;
+
+      // v6 truthful tool loop: the app executed the actions of the previous turn and reports what really
+      // happened. No new actions are parsed — the model gets the real outcomes and writes the final answer.
+      if (Array.isArray(body.actionResults)) {
+        const followUp = `${input}\n\n${buildToolResultsTurn(body.actionResults)}`;
+        const out = await chatAny(
+          profile,
+          {
+            system: `${photo ? photoSystem : system}\n\nThis turn only asks for the final spoken answer about the tool results below — do not emit another action block.`,
+            input: photo ? ([{ type: 'text', text: followUp }] as never) : followUp,
+            maxTokens,
+          },
+          photo,
+          60000,
+          stream.onDelta
+        );
+        const reply = stripActions(out.text) || 'Done — that is what changed in Core.';
+        return { reply, actions: [], provider: profile.label, tokens: out.tokens };
+      }
+
       const out = await chatAny(
         profile,
         photo
-          ? {
-              system: `${system}\n\nThe user attached a photo. Look at it carefully, say in one sentence what you see, then answer their message about it.`,
-              input: [{ type: 'text', text: input }],
-              maxTokens: Math.max(maxTokens, 520),
-            }
+          ? { system: photoSystem, input: [{ type: 'text', text: input }] as never, maxTokens: Math.max(maxTokens, 520) }
           : { system, input, maxTokens },
         photo,
         60000,
@@ -789,11 +810,12 @@ export async function handleDirect(path: string, body: Json, profile: AiProfile,
         // A Speechify voice id on the Gemini fallback maps to the matching deep Gemini voice.
         const voice = geminiVoiceFor(String(body.voice));
         const res = await geminiTts(profile, text, voice, String(body.style || DEFAULT_COACH_STYLE));
-        return { audioBase64: res.audioBase64, mimeType: res.mimeType, words: [], chars: text.length, voice, provider: profile.label };
+        // v6: `words` is the WORD COUNT of the input text (Gemini has no speech marks); `chars` the billed length.
+        return { audioBase64: res.audioBase64, mimeType: res.mimeType, words: countWords(text), chars: text.length, voice, provider: profile.label, ...(res.tokens ? { tokens: res.tokens } : {}) };
       }
       // OpenAI-compatible voices do not take a style; strip punctuation that causes long pauses.
       const res = await openAiTts(profile, text.replace(/\*/g, ''));
-      return { audioBase64: res.audioBase64, mimeType: res.mimeType, words: [], chars: text.length, voice: profile.ttsVoice || '', provider: profile.label };
+      return { audioBase64: res.audioBase64, mimeType: res.mimeType, words: countWords(text), chars: text.length, voice: profile.ttsVoice || '', provider: profile.label };
     }
     case '/api/voice/transcribe': {
       const audioBase64 = String(body.audioBase64 || '').trim();
@@ -1028,249 +1050,24 @@ export async function handleDirect(path: string, body: Json, profile: AiProfile,
         : [];
       return { items: list, updatedAt: new Date().toISOString(), provider: profile.label };
     }
-    // ---- v2 endpoints (direct only) ----
-    case '/api/coach/checkin': {
-      const name = String(body.name || 'friend').trim();
-      const activity = String(body.activity || '').trim();
-      if (!activity) throw new AiError('Activity text is required.', 'server', 400);
-      const prompt = [
-        `User ${name} was asked "What are you doing right now?" and answered: "${activity.slice(0, 300)}"`,
-        `Time: ${String(body.timeText || '')}. Place: ${String(body.place || 'unknown')}.`,
-        'Classify the activity and answer like a grounded male coach. Output strict JSON only: {"verdict": "good"|"neutral"|"bad"|"unclear", "category": string (one word: training, sleep, work, study, food, rest, scroll, entertainment, hygiene, other), "reply": string (1-2 spoken sentences, max 40 words, honest and encouraging or firmly redirecting), "nudge": string or null (a concrete next action when verdict is bad/neutral)}.',
-      ].join('\n');
-      const parsed = await generateJson<Json>(profile, prompt, 'You are Core Coach. Return only valid JSON.', 220);
-      if (!parsed) throw new AiError('Could not read that answer.', 'parse', 502);
-      const verdict = ['good', 'neutral', 'bad', 'unclear'].includes(String(parsed.verdict)) ? String(parsed.verdict) : 'unclear';
-      return { verdict, category: textOf(parsed.category, 30), reply: textOf(parsed.reply, 300), nudge: parsed.nudge ? textOf(parsed.nudge, 120) : null, provider: profile.label };
-    }
-    case '/api/medicine/analyze': {
-      const medicines = String(body.medicines || '').trim();
-      const adherence = String(body.adherence || '').trim();
-      if (!medicines) throw new AiError('No medicines to analyse.', 'server', 400);
-      const prompt = [
-        'Analyse this medicine / supplement schedule honestly and in depth.',
-        `Schedule:\n${medicines.slice(0, 3000)}`,
-        adherence ? `Adherence:\n${adherence.slice(0, 1500)}` : '',
-        'Cover: what each medicine is typically used for, why the before/after-food timing matters for it, common timing mistakes in this schedule, well-known food or supplement interactions and duplication, what adherence patterns suggest, and what to ask the doctor or pharmacist. Never change doses.',
-        'Return strict JSON only: {"summary": string (2-3 sentences), "insights": string[] (4-7 specific points, one sentence each), "warnings": string[] (0-4 red flags in plain language, empty array when none), "scheduleTips": string[] (2-4 practical timing tips), "disclaimer": string}.',
-      ]
-        .filter(Boolean)
-        .join('\n');
-      const parsed = await generateJson<Json>(profile, prompt, 'You are a careful health educator. Return only valid JSON, never medical advice beyond general education.', 900);
-      if (!parsed) throw new AiError('Could not analyse the medicines.', 'parse', 502);
-      const arr = (v: unknown) => (Array.isArray(v) ? v.map((s) => textOf(s, 300)).filter(Boolean) : []);
-      return {
-        summary: textOf(parsed.summary, 600),
-        insights: arr(parsed.insights),
-        warnings: arr(parsed.warnings),
-        scheduleTips: arr(parsed.scheduleTips),
-        disclaimer: textOf(parsed.disclaimer, 300) || 'General education only — confirm with your doctor or pharmacist.',
-        provider: profile.label,
-      };
-    }
-    case '/api/script/generate': {
-      const title = String(body.title || '').trim();
-      const kind = String(body.kind || 'motivation').trim();
-      const brief = String(body.brief || '').trim();
-      const name = String(body.name || 'friend').trim();
-      const prompt = [
-        `Write a powerful spoken script titled "${title || kind + ' script'}" of kind "${kind}" for ${name}.`,
-        brief ? `What the user asked for: "${brief.slice(0, 500)}"` : '',
-        'Rules: written to be READ ALOUD by a calm, deep male coach voice. Natural spoken English, short sentences, second person, no markdown, no stage directions in brackets, no emojis. Break it into 4-8 sections, each 60-140 words, with a short section label.',
-        'Return strict JSON only: {"title": string, "kind": "' + kind + '", "voiceStyle": string (e.g. "calm bedtime narrator"), "sections": [{"label": string, "text": string}]}',
-      ]
-        .filter(Boolean)
-        .join('\n');
-      const parsed = await generateJson<Json>(profile, prompt, 'You are a master motivational writer. Return only valid JSON.', 2400);
-      if (!parsed || !Array.isArray(parsed.sections)) throw new AiError('Could not generate that script. Try again.', 'parse', 502);
-      const sections = (parsed.sections as Json[])
-        .map((s) => ({ label: textOf(s.label, 60), text: textOf(s.text, 1200), pauseAfterSec: 2 }))
-        .filter((s) => s.text);
-      if (!sections.length) throw new AiError('The script came back empty. Try again.', 'parse', 502);
-      const text = sections.map((s) => (s.label ? `${s.label}: ` : '') + s.text).join('\n\n');
-      return { title: textOf(parsed.title, 100) || title || 'Coach Script', kind, voiceStyle: textOf(parsed.voiceStyle, 80), sections, text, provider: profile.label };
-    }
-    case '/api/coach/plan-day': {
-      const name = String(body.name || 'friend').trim();
-      const prompt = [
-        `Plan today for ${name}.`,
-        `Context:\n${String(body.snapshot || '').slice(0, 1800)}`,
-        `Already scheduled:\n${String(body.existing || 'nothing').slice(0, 1200)}`,
-        `Current local time: ${String(body.timeText || '').trim()}. The user sleeps from ${String(body.bedTime || '23:00')} to ${String(body.wakeTime || '06:00')} — NEVER plan anything during those hours; it is night, not exercise time.`,
-        'Create a realistic schedule from now until bedtime using reminders. Avoid duplicates with what already exists. Each item needs a time, a short title, a category (Water, Breathing, Gym, Focus, Sleep, Stoic, Meal, Care, Room, Wake, Posture, Activity, General) and an aiNote coaching line (max 14 words) the coach will say at that moment. No item later than bedtime.',
-        'Return strict JSON only: {"items": [{"time": "HH:MM 24h", "title": string, "category": string, "aiNote": string}]} — 4 to 9 items.',
-      ].join('\n');
-      const parsed = await generateJson<Json>(profile, prompt, 'You are Core Coach planning a disciplined day. Return only valid JSON.', 900);
-      const items = Array.isArray(parsed?.items) ? (parsed.items as Json[]) : [];
-      const nowMin = Number(body.nowMinutes || 0);
-      // v5.2: hard sleep-window guard — a plan item during the user's night is dropped, whatever the model said.
-      const bedMin = parseHmLocal(String(body.bedTime || '23:00'), 23 * 60);
-      const wakeMin = parseHmLocal(String(body.wakeTime || '06:00'), 6 * 60);
-      const inSleep = (min: number) => (bedMin > wakeMin ? min >= bedMin || min < wakeMin : min >= bedMin && min < wakeMin);
-      const plan = items
-        .map((it) => {
-          const time = /^([01]?\d|2[0-3]):[0-5]\d$/.test(String(it.time)) ? String(it.time).padStart(5, '0') : '';
-          const [h, m] = time ? time.split(':').map(Number) : [NaN, NaN];
-          const minutes = Number.isFinite(h) ? h * 60 + m : -1;
-          const category = String(it.category || 'General');
-          const allowed = ['Water', 'Breathing', 'Gym', 'Focus', 'Sleep', 'Stoic', 'Meal', 'Care', 'Room', 'Wake', 'Posture', 'Activity', 'Medicine', 'General'];
-          const sleepSafe = minutes < 0 || !inSleep(minutes) || category === 'Sleep';
-          return {
-            time,
-            title: textOf(it.title, 80),
-            category: allowed.includes(category) ? category : 'General',
-            aiNote: textOf(it.aiNote, 120),
-            valid: Boolean(time && minutes >= nowMin && it.title && sleepSafe),
-          };
-        })
-        .filter((p) => p.valid)
-        .sort((a, b) => a.time.localeCompare(b.time))
-        .slice(0, 9)
-        .map(({ valid: _valid, ...rest }) => rest);
-      return { items: plan, provider: profile.label };
-    }
-    case '/api/coach/quit-review': {
-      const prompt = [
-        'Review this quit / addiction progress as a firm, warm coach.',
-        `Quit clocks & history:\n${String(body.summary || '').slice(0, 2500)}`,
-        'Identify the risky hours and triggers, praise real progress, and design a concrete plan. Return strict JSON only: {"summary": string (2 sentences), "riskTimes": string[] (e.g. "23:00–01:00"), "advice": string[] (3-5 specific lines), "protocol": string[] (4-6 short imperative steps to follow when an urge hits), "commitment": string (a daily "I will not … because …" sentence in the user\'s voice)}.',
-      ].join('\n');
-      const parsed = await generateJson<Json>(profile, prompt, 'You are Core Coach, an addiction-recovery mentor. Return only valid JSON.', 700);
-      if (!parsed) throw new AiError('Could not review that habit.', 'parse', 502);
-      const arr = (v: unknown) => (Array.isArray(v) ? v.map((s) => textOf(s, 240)).filter(Boolean) : []);
-      return {
-        summary: textOf(parsed.summary, 500),
-        riskTimes: arr(parsed.riskTimes),
-        advice: arr(parsed.advice),
-        protocol: arr(parsed.protocol),
-        commitment: textOf(parsed.commitment, 200),
-        provider: profile.label,
-      };
-    }
-    case '/api/coach/phone-review': {
-      const prompt = [
-        'Review this phone usage report as a discipline coach.',
-        `Report:\n${String(body.report || '').slice(0, 1800)}`,
-        'Return strict JSON only: {"summary": string (2 sentences), "worstApps": string[] (0-3 app names), "advice": string[] (2-4 practical lines)}.',
-      ].join('\n');
-      const parsed = await generateJson<Json>(profile, prompt, 'You are Core Coach reviewing screen time. Return only valid JSON.', 400);
-      const arr = (v: unknown) => (Array.isArray(v) ? v.map((s) => textOf(s, 240)).filter(Boolean) : []);
-      return { summary: textOf(parsed?.summary, 500), worstApps: arr(parsed?.worstApps), advice: arr(parsed?.advice), provider: profile.label };
-    }
-    case '/api/coach/lines-batch': {
-      const keys = Array.isArray(body.keys) ? (body.keys as string[]).map((k) => String(k)).slice(0, 12) : [];
-      if (!keys.length) throw new AiError('Nothing to generate.', 'server', 400);
-      const prompt = [
-        `Write fresh spoken coaching lines for ${String(body.name || 'friend')} for tomorrow's schedule. Time: ${String(body.timeText || '')}. Weather: ${String(body.weather || 'unknown')}.`,
-        `Today snapshot: ${String(body.snapshot || '').slice(0, 900)}`,
-        'Return strict JSON only: an object whose keys are exactly the request keys below and whose values are 1-2 spoken sentences (max 32 words), each tailored to that moment, no markdown.',
-        `Request keys: ${JSON.stringify(keys)}`,
-        `Moment hints: ${String(body.hints || '{}').slice(0, 1500)}`,
-      ].join('\n');
-      const parsed = await generateJson<Json>(profile, prompt, 'You are Core Coach writing tomorrow\'s spoken nudges in one go. Return only valid JSON.', 1300);
-      const lines: Record<string, string> = {};
-      keys.forEach((k) => {
-        const v = textOf(parsed?.[k], 220);
-        if (v && !/^\s*\{/.test(v)) lines[k] = v;
-      });
-      return { lines, provider: profile.label };
-    }
-    // ---- v3 ----
-    case '/api/coach/initiative': {
-      const name = String(body.name || 'friend').trim();
-      const prompt = [
-        `You are the always-on discipline coach inside the Core app. It is check-in time for ${name} (the app checks in every ${Math.round(Number(body.intervalMinutes) || 60)} minutes while it is open).`,
-        `Local time: ${String(body.timeText || '')}.`,
-        `Live snapshot:\n${String(body.snapshot || '').slice(0, 1600)}`,
-        memoryLine(body.memory),
-        toneLine(body.tone),
-        `Coach decides next. Rules: "speak" = one short out-loud nudge when something is clearly off track; "ask" = open the "what are you doing right now?" card when the activity is unknown or vague; "remind" = create ONE concrete reminder only when something specific and time-sensitive is still unscheduled (max 1 a day, never a duplicate of what exists); "none" = stay quiet when the day is on track or the user is focused. Prefer none or speak over ask unless you truly do not know what they are doing.`,
-        'Return strict JSON only: {"action": "speak"|"ask"|"remind"|"none", "text": string (the spoken line for speak, max 35 words, plain text, empty otherwise), "question": string (optional short check-in question for ask), "reminder": {"title": string, "time": "HH:MM 24h", "category": string}}.',
-      ]
-        .filter(Boolean)
-        .join('\n');
-      const parsed = await generateJson<Json>(profile, prompt, 'You are Core Coach deciding your next move. Return only valid JSON.', 260);
-      if (!parsed) throw new AiError('The coach had nothing to say.', 'parse', 502);
-      const action = initiativeAction(parsed.action);
-      const rawReminder = (parsed.reminder && typeof parsed.reminder === 'object' ? parsed.reminder : null) as Json | null;
-      const time = rawReminder ? toHhmmText(rawReminder.time) : '';
-      const category = rawReminder ? String(rawReminder.category || '') : '';
-      const reminder = rawReminder && time && PLAN_CATEGORIES.includes(category) ? { title: textOf(rawReminder.title, 80) || 'Coach reminder', time, category } : null;
-      return {
-        action,
-        text: action === 'speak' ? textOf(parsed.text, 240) || 'Eyes up. Back to the plan.' : '',
-        question: action === 'ask' ? textOf(parsed.question, 120) : '',
-        reminder,
-        provider: profile.label,
-      };
-    }
-    case '/api/coach/weekly-review': {
-      const name = String(body.name || 'friend').trim();
-      const prompt = [
-        `Write the weekly review for ${name} as Core Coach, a grounded male mentor.`,
-        toneLine(body.tone),
-        memoryLine(body.memory),
-        `Week in numbers:\n${String(body.assessment || '').slice(0, 2400)}`,
-        String(body.context || '').trim() ? `Extra context:\n${String(body.context).slice(0, 900)}` : '',
-        'Return strict JSON only: {"title": string (max 8 words), "summary": string (3-5 honest sentences spoken to the user in second person, plain text, no flattery), "wins": string[] (2-4 short lines), "misses": string[] (2-4 short lines, blame-free), "plan": string[] (3-5 concrete actions for next week, one line each), "score": number 0-100}.',
-      ]
-        .filter(Boolean)
-        .join('\n');
-      const parsed = await generateJson<Json>(profile, prompt, 'You are Core Coach writing a weekly review. Return only valid JSON.', 800);
-      if (!parsed || !textOf(parsed.summary)) throw new AiError('The weekly review came back empty.', 'parse', 502);
-      return {
-        title: textOf(parsed.title, 80) || 'Weekly review',
-        summary: textOf(parsed.summary, 900),
-        wins: listOf(parsed.wins, 5, 200),
-        misses: listOf(parsed.misses, 5, 200),
-        plan: listOf(parsed.plan, 6, 220),
-        score: Math.max(0, Math.min(100, Math.round(Number(parsed.score) || 0))),
-        provider: profile.label,
-      };
-    }
-    case '/api/workout/plan': {
-      const goal = PLAN_GOALS.includes(String(body.goal)) ? String(body.goal) : 'strength';
-      const level = PLAN_LEVELS.includes(String(body.level)) ? String(body.level) : 'beginner';
-      const prompt = [
-        `Design a 7-day workout plan for ${String(body.name || 'the user')}. Goal: ${goal}. Level: ${level}.`,
-        `Minutes available per session: ${Math.round(Number(body.minutes) || 30)}. Rest days wanted: ${Math.round(Number(body.restDays) || 2)}.`,
-        `Constraints / notes: ${String(body.notes || 'none').slice(0, 400)}`,
-        `Exercises the app can run (use these ids exactly):\n${String(body.catalog || '').slice(0, 1800)}`,
-        'Return strict JSON only: {"days": {"1": {"title": string, "exerciseIds": string[], "sets": number, "reps": number}}, "notes": string}. Keys are "0" to "6" (0 = Sunday); leave rest days out. 3 to 5 training days, balanced across Upper / Lower / Core / Cardio, realistic for the level. notes = two sentences of guidance.',
-      ].join('\n');
-      const parsed = await generateJson<Json>(profile, prompt, 'You are Core Coach, a careful strength coach. Return only valid JSON.', 800);
-      const days = parsed && parsed.days && typeof parsed.days === 'object' ? (parsed.days as Json) : {};
-      if (!Object.keys(days).length) throw new AiError('No usable plan came back.', 'parse', 502);
-      return { days, notes: textOf(parsed?.notes, 400), provider: profile.label };
-    }
+    // ---- v2/v3 JSON endpoints: prompt + parser live in jsonEndpoints.ts, shared with the Express server ----
+    case '/api/coach/checkin':
+    case '/api/medicine/analyze':
+    case '/api/script/generate':
+    case '/api/coach/plan-day':
+    case '/api/coach/quit-review':
+    case '/api/coach/phone-review':
+    case '/api/coach/lines-batch':
+    case '/api/coach/initiative':
+    case '/api/coach/weekly-review':
+    case '/api/workout/plan':
     case '/api/goal/breakdown': {
-      const prompt = [
-        `Break this goal into concrete doable tasks for ${String(body.name || 'the user')}.`,
-        `Goal: "${String(body.goalTitle || '').slice(0, 160)}" — ${Number(body.current) || 0}/${Number(body.target) || '?'} ${String(body.unit || '')}, deadline ${String(body.deadline || 'none')}.`,
-        `Notes: ${String(body.notes || 'none').slice(0, 400)}`,
-        'Return strict JSON only: {"tasks": string[]} — 4 to 8 short imperative tasks, each starting with a verb, max 12 words, ordered first to last.',
-      ].join('\n');
-      const parsed = await generateJson<Json>(profile, prompt, 'You are Core Coach planning next steps. Return only valid JSON.', 400);
-      const tasks = listOf(parsed?.tasks, 8, 140);
-      if (!tasks.length) throw new AiError('No tasks came back for that goal.', 'parse', 502);
-      return { tasks, provider: profile.label };
+      const spec = JSON_ENDPOINTS[path] as JsonEndpointSpec<Json>;
+      const parsed = await generateJson<Json>(profile, spec.buildPrompt(body), spec.system, spec.maxTokens);
+      return { ...spec.parse(parsed, body), provider: profile.label };
     }
     default:
       throw new AiError(`Unknown AI request: ${path}`, 'server', 404);
   }
 }
 
-function initiativeAction(raw: unknown): InitiativeAction {
-  const action = String(raw || '').toLowerCase();
-  return (INITIATIVE_ACTIONS as string[]).includes(action) ? (action as InitiativeAction) : 'none';
-}
-
-/** "9:5", "09:30", "21:00" → "HH:MM" or ''. */
-export function toHhmmText(raw: unknown): string {
-  const m = /^(\d{1,2}):(\d{1,2})$/.exec(String(raw ?? '').trim());
-  if (!m) return '';
-  const h = Number(m[1]);
-  const min = Number(m[2]);
-  if (h < 0 || h > 23 || min < 0 || min > 59) return '';
-  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
-}

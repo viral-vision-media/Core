@@ -6,6 +6,13 @@ import { cacheGet, cachePut, clipCacheKey } from './ttsCache';
 import { duckMusic } from './music';
 import { ScriptSection, TTSEngine, UserSettings, VoiceName } from '../types/core';
 
+/**
+ * v6: re-exported from the voice module. `duckMusic(on)` lives in music.ts — it is idempotent (a
+ * no-op when the ducking state is already `on`) and restores the exact previous gain, because the
+ * played gain is always derived from the untouched `volume` (`ducked ? volume * 0.22 : volume`).
+ */
+export { duckMusic };
+
 // ---------------------------------------------------------------------------
 // v5.3: central registry of every sound the APP itself is playing (coach voice, rep counts,
 // script narration). Voice Talk consults it so the microphone never listens to our own voice —
@@ -1132,12 +1139,22 @@ async function loadClip(text: string, voice: string, style: string): Promise<Loa
     rememberClip(key, clip);
     return clip;
   }
-  const res = await aiRequest<{ audioBase64: string; mimeType?: string; words?: TimedWord[]; voice?: string; provider?: string }>('/api/voice/speak', { text, voice, style });
+  const res = await aiRequest<{ audioBase64: string; mimeType?: string; words?: TimedWord[] | number; voice?: string; provider?: string }>('/api/voice/speak', { text, voice, style });
   const mime = res.mimeType || 'audio/mpeg';
-  const clip: LoadedClip = { dataUrl: `data:${mime};base64,${res.audioBase64}`, words: Array.isArray(res.words) ? res.words : [], fromCache: false, provider: res.provider, voice: res.voice };
-  rememberClip(key, clip);
-  if (!res.voice || res.voice === voice) {
-    void cachePut({ key, audio: res.audioBase64, mime, words: clip.words, chars: text.length, savedAt: Date.now(), usedAt: Date.now() });
+  // v6: `words` is a word-count number on engines without speech marks (Gemini, OpenAI voices) and an array of timings where there are marks.
+  const marks: TimedWord[] = Array.isArray(res.words) ? res.words : [];
+  const clip: LoadedClip = { dataUrl: `data:${mime};base64,${res.audioBase64}`, words: marks, fromCache: false, provider: res.provider, voice: res.voice };
+  // v6: a clip is remembered under the voice (and provider) that ACTUALLY spoke it. A fallback voice
+  // used to be cached under the requested voice's key, so it kept playing after the primary quota
+  // renewed. Voice ids are provider-specific (rob = Speechify, Charon = Gemini, onyx = OpenAI),
+  // so the producing voice's key carries the provider.
+  const producedVoice = res.voice && res.voice !== voice ? res.voice : voice;
+  const producedKey = clipCacheKey(producedVoice, isSpeechifyVoice(producedVoice) ? '' : style, text);
+  rememberClip(producedKey, clip);
+  // Only a clip the requested voice spoke itself is persisted (same rule as before); a fallback
+  // clip lives in memory under its own voice so a later request for THAT voice can reuse it.
+  if (producedVoice === voice) {
+    void cachePut({ key: producedKey, audio: res.audioBase64, mime, words: marks, chars: text.length, savedAt: Date.now(), usedAt: Date.now() });
   }
   return clip;
 }
@@ -1352,6 +1369,14 @@ export function startStreamSpeech(settings: Partial<UserSettings>, style: string
   let release: (() => void) | null = null;
   let wordOffset = 0;
   let done: Promise<void> | null = null;
+  // v6: `onEnd` fires exactly once per stream — when the last unit was spoken, when playback was
+  // stopped from outside, or when nothing could be synthesized — never more, never less.
+  let ended = false;
+  const end = () => {
+    if (ended) return;
+    ended = true;
+    opts.onEnd?.();
+  };
 
   const consume = async (): Promise<void> => {
     try {
@@ -1380,6 +1405,7 @@ export function startStreamSpeech(settings: Partial<UserSettings>, style: string
       }
     } finally {
       if (release) release();
+      end();
     }
   };
   const ensure = () => {

@@ -1,0 +1,112 @@
+import type { CoreData } from '../types/core';
+import type { WeatherState } from '../hooks/useWeather';
+import { addDays, emptyDailyMetrics, formatHHMM12h, formatTime12h, getLastNDays, isHabitComplete, toDateKey } from '../utils/date';
+import { medicinesToText } from '../utils/medicines';
+import { activityToText } from '../utils/activity';
+import { v3ContextLines } from '../utils/aiSnapshot';
+import { wall } from '../utils/clock';
+
+/**
+ * The coach's live snapshot of the user's day — shared by text chat (/api/agent `contextSummary`)
+ * and the Live voice system instruction (v6: moved out of AgentView so both live in the coach provider).
+ */
+export function buildCoachSnapshot(data: CoreData, weather: WeatherState): string {
+  const today = toDateKey();
+  const yesterday = addDays(today, -1);
+  const metrics = data.dailyLogs[today] || emptyDailyMetrics();
+  const yMetrics = data.dailyLogs[yesterday] || emptyDailyMetrics();
+  const hLog = data.habitLogs[today] || {};
+  const yLog = data.habitLogs[yesterday] || {};
+  const doneHabits = data.habits.filter((h) => isHabitComplete(h, hLog[h.id])).length;
+  const missedYesterday = data.habits.filter((h) => !isHabitComplete(h, yLog[h.id])).map((h) => h.title);
+  const openTasks = data.tasks.filter((t) => !t.completed).slice(0, 6).map((t) => t.title);
+  const yMissedTasks = data.tasks.filter((t) => !t.completed && t.dueDate === yesterday).map((t) => t.title);
+  const todayMealEntries = (data.meals || []).filter((m) => m.date === today);
+  const todayCalories = todayMealEntries.reduce((s, m) => s + (m.calories || 0), 0);
+  const todayProtein = todayMealEntries.reduce((s, m) => s + (m.proteinGrams || 0), 0);
+  const todayMeals = todayMealEntries.map(
+    (m) => `${m.type}: ${m.description}${m.calories ? ` (${m.calories} kcal` : ''}${m.proteinGrams ? `, ${m.proteinGrams}g P)` : m.calories ? ')' : ''}`
+  );
+  const care = metrics.dailyChecklist || {};
+  const habitTitles = data.habits.map((h) => `${h.title} (${isHabitComplete(h, hLog[h.id]) ? 'done' : 'pending'})`);
+
+  const last7 = getLastNDays(today, 7);
+  const avg7Pct = data.habits.length
+    ? Math.round(
+        last7.reduce((sum, key) => {
+          const l = data.habitLogs[key] || {};
+          const d = data.habits.filter((h) => isHabitComplete(h, l[h.id])).length;
+          return sum + (d / data.habits.length) * 100;
+        }, 0) / last7.length
+      )
+    : 0;
+  const last30 = getLastNDays(today, 30);
+  const avg30Water = Math.round(last30.reduce((sum, key) => sum + (data.dailyLogs[key]?.waterMl || 0), 0) / last30.length);
+
+  const weatherLine = weather.tempC !== null ? `${weather.tempC}°C / ${weather.tempF}°F, ${weather.condition}, Humidity ${weather.humidity}%` : 'unavailable';
+
+  const calGoal = data.settings.calorieGoal || 2200;
+  const protGoal = data.settings.proteinGoalGrams || 140;
+  const screenLimit = data.settings.screenTimeLimitHours || 3;
+  const quitList = (data.quitHabits || []).map((q) => {
+    const days = ((Date.now() - new Date(q.startedAt).getTime()) / 86400000).toFixed(1);
+    const saved = (Number(days) * (q.dailyCost || 0)).toFixed(2);
+    return `${q.title}: ${days}d clean, ${q.cravingsDefeated} urges beaten, $${saved} saved`;
+  });
+  const boosterLogs = data.boosterLogs?.[today] || {};
+  const boosterSummary = (data.healthBoosters || []).map((b) => `${b.title} (${boosterLogs[b.id] ? 'done' : 'pending'})`).join(', ');
+  const bed = data.bedEscape;
+  const bedLine = bed
+    ? `Bed-Loop Breaker: ${bed.inBedNow ? 'CURRENTLY IN BED' : 'OUT of bed'} | Escapes today: ${bed.escapesToday?.[today] || 0} | Out-of-bed mins: ${bed.minutesOutToday?.[today] || 0}m | Streak: ${bed.bedEscapeStreak}d`
+    : 'Bed-Loop Breaker: not initialized';
+
+  const logs = data.workoutLogs || [];
+  const tenDaysAgo = addDays(today, -10);
+  const isPush = (id: string, nm: string) => id === 'pushups' || id === 'incline_pushups' || id === 'decline_pushups' || nm.toLowerCase().includes('push');
+  const pushToday = logs.filter((w) => w.date === today && isPush(w.exerciseId, w.exerciseName)).reduce((s, w) => s + w.amount, 0);
+  const pushYesterday = logs.filter((w) => w.date === yesterday && isPush(w.exerciseId, w.exerciseName)).reduce((s, w) => s + w.amount, 0);
+  const push10Ago = logs.filter((w) => w.date === tenDaysAgo && isPush(w.exerciseId, w.exerciseName)).reduce((s, w) => s + w.amount, 0);
+
+  const shampoo = data.shampoo || { washDates: [], targetEveryDays: 3 };
+  const lastWash = shampoo.washDates[0] || '';
+  const washesLast7d = shampoo.washDates.filter((d) => d >= addDays(today, -6)).length;
+  const nextWashDue = lastWash ? addDays(lastWash, shampoo.targetEveryDays) : today;
+
+  const books = data.books || [];
+  const activeBook = books.find((b) => !b.completed) || books[0];
+  const bookSummary = activeBook ? `${activeBook.title} (${activeBook.currentPage}/${activeBook.totalPages} pages), Today read: ${metrics.pagesRead || 0}p` : `Today read: ${metrics.pagesRead || 0}p`;
+
+  const proofs = data.proofs || [];
+  const verifiedProofs = proofs.filter((p) => p.aiVerified).length;
+
+  const musicLine = (data.musicTracks || []).length
+    ? `Music library: ${(data.musicTracks || []).map((t) => `"${t.name}" (${t.scope})`).join(', ')} | procedural mixes: epic (workout), calm (meditation), focus, sleep`
+    : 'Music library: no uploads yet | procedural mixes available: epic, calm, focus, sleep';
+  const scriptLine = (data.scripts || []).length ? `Scripts saved: ${(data.scripts || []).map((x) => `"${x.title}"`).join(', ')}` : 'Scripts saved: none yet (use save_script to write one)';
+
+  return [
+    `Time now: ${formatTime12h(wall())} | Date: ${today} | User: ${data.settings.name}${data.settings.placeMode ? ` | Place: ${data.settings.placeMode}` : ''}`,
+    `Live weather: ${weatherLine}`,
+    `Alarms: Primary ${data.settings.alarmEnabled ? `ON at ${formatHHMM12h(data.settings.wakeTime)}` : 'OFF'} | Extra alarms: ${(data.customAlarms || []).filter((a) => a.enabled).length} active | Bedtime: ${formatHHMM12h(data.settings.bedTime)}`,
+    `Today habits: ${doneHabits}/${data.habits.length} [${habitTitles.join(', ')}]`,
+    `Today body: Water ${Math.min(6000, metrics.waterMl)}/${Math.min(6000, data.settings.waterGoalMl)}ml (HARD 6.0L SAFETY CAP), Sleep ${metrics.sleepHours}h, Mood ${metrics.mood}/5, Energy ${metrics.energy}/5, Workout ${metrics.workoutMinutes}m`,
+    `10-Day Push-Ups & Workout Archive: Push-Ups today=${pushToday}, yesterday=${pushYesterday}, 10 days ago=${push10Ago} (delta ${pushToday - push10Ago >= 0 ? '+' : ''}${pushToday - push10Ago}) | Total saved sets: ${logs.length}`,
+    `Nutrition today: ${todayCalories}/${calGoal} kcal, Protein ${todayProtein}g/${protGoal}g | Meals: [${todayMeals.length > 0 ? todayMeals.join('; ') : 'none logged yet'}]`,
+    `Screen time today: ${metrics.screenTimeHours || 0}h logged vs ${screenLimit}h limit (${metrics.screenTimeHours >= screenLimit ? 'OVER LIMIT' : 'within target'})`,
+    `Room & Hygiene today: MakeBed=${care.makeBed ? 'done' : 'pending'}, OpenWindows=${care.openWindows ? 'done' : 'pending'}, CleanRoom=${care.cleanRoom ? 'done' : 'pending'}, Shower=${care.bath ? 'done' : 'pending'} | Brush Teeth AM=${care.brushAm ? 'done' : 'pending'}, Eve=${care.brushEve ? 'done' : 'pending'}, Night=${care.brushNight ? 'done' : 'pending'} | Face Wash AM=${care.faceWashAm ? 'done' : 'pending'}, Eve=${care.faceWashEve ? 'done' : 'pending'}, Night=${care.faceWashNight ? 'done' : 'pending'}`,
+    `Weekly Shampoo: ${washesLast7d} washes in 7 days (every ${shampoo.targetEveryDays}d) | Last wash: ${lastWash || 'none'} | Next due: ${nextWashDue <= today ? 'TODAY' : nextWashDue}`,
+    `Book & Reading: ${bookSummary}`,
+    `100-Day Photo Proof Vault: ${proofs.length} stored (${verifiedProofs} AI-verified)`,
+    `Quit Addictions: [${quitList.length > 0 ? quitList.join(' | ') : 'none yet'}]`,
+    `Natural Boosters today: [${boosterSummary || 'none yet'}]`,
+    bedLine,
+    `Yesterday (${yesterday}) missed habits: [${missedYesterday.length > 0 ? missedYesterday.join(', ') : 'none!'}] | Yesterday water: ${yMetrics.waterMl}ml | Yesterday missed tasks: [${yMissedTasks.join(', ') || 'none'}]`,
+    `7-day habit average: ${avg7Pct}% | 30-day average water: ${avg30Water}ml`,
+    `Open tasks: [${openTasks.join('; ')}]`,
+    medicinesToText(data.medicines || [], data.medicationLogs, new Date(), today),
+    activityToText(data.activitySamples, today),
+    musicLine,
+    scriptLine,
+    ...v3ContextLines(data),
+  ].join('\n');
+}

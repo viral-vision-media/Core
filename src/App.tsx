@@ -124,6 +124,10 @@ import { alarmGainFor, auditsPerDay, effectiveCheckinMinutes, effectiveFrictionS
 import { proteinGoalFor } from './utils/smartTargets';
 import type { WeeklyReview } from './types/core';
 import { on as busOn, emitWhenReady } from './utils/appBus';
+// v6: the always-on coach (Live voice + Voice Talk survive page changes) and its floating mini-bar
+import { CoachProvider } from './coach/CoachProvider';
+import { FloatingVoiceBar } from './coach/FloatingVoiceBar';
+import { getCoachBridge } from './coach/bridge';
 import { isReminderDueOn } from './utils/recurrence';
 import { installSfxTaps, playSfx, setSfxEnabled, setSfxVolume, unlockSfx } from './utils/sfx';
 import { pickProactiveNudge, type ProactiveReason } from './utils/proactiveCoach';
@@ -721,6 +725,16 @@ export default function App() {
   // Speak naturally via configured lightweight local male TTS, Hybrid, or cloud TTS
   const speakText = useCallback(
     async (text: string) => {
+      // v6: while a Live voice session is open the coach is already talking through it — hand the
+      // line to the live model instead of playing a second TTS voice on top of the conversation.
+      const bridge = getCoachBridge();
+      if (bridge?.isLive()) {
+        bridge.cue(`[reminder] Tell the user now, in one short natural sentence: "${text}".`);
+        lastCoachLineRef.current = Date.now();
+        return;
+      }
+      // Voice Talk is listening: keep it from transcribing this line as a command.
+      bridge?.announceSpokenLine(text);
       setSpeakingStoic(true);
       lastCoachLineRef.current = Date.now();
       try {
@@ -1601,6 +1615,12 @@ export default function App() {
         void speakCoachSpeech(text, dataRef.current.settings, styleMap[style || ''] || 'Deep, calm, authoritative, grounded male Stoic mentor voice', { isCue: false });
       }),
       busOn('toast', ({ text, kind }) => showToast(text, kind || 'info')),
+      // v6: the coach's open_modal(alarm_test) — a 3-second sample of the wake alarm.
+      busOn('alarmTest', () => {
+        startAlarmSound();
+        window.setTimeout(() => stopAlarmSound(), 3000);
+        showToast('Alarm test — this is your wake-up sound', 'info');
+      }),
     ];
     return () => offs.forEach((off) => off());
   }, [navigate, showToast]);
@@ -1767,6 +1787,7 @@ export default function App() {
   }, [data, isInstallable, isInstalled, isIOS, navigate, showToast, store]);
 
   return (
+    <CoachProvider data={data} store={store} weather={weather} activeTab={activeTab} onNavigate={navigate} onToast={showToast}>
     <div className="min-h-screen bg-[#F5F7FA] dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 flex flex-col md:flex-row">
       {/* v5 desktop sidebar — collapsible (icons only ↔ full), groups fold individually */}
       <aside className={`${sidebarCollapsed ? 'md:w-[76px]' : 'md:w-[262px]'} hidden md:flex md:flex-col md:shrink-0 md:sticky md:top-0 md:h-screen bg-white dark:bg-[#0F151D] border-r border-slate-200 dark:border-slate-800/90 px-3 py-5 justify-between transition-[width] duration-200`}>
@@ -2013,7 +2034,7 @@ export default function App() {
             {activeTab === 'music' && <MusicPage data={data} onAddTrack={store.addMusicTrack} onDeleteTrack={store.deleteMusicTrack} onUpdateTrack={store.updateMusicTrack} />}
             {activeTab === 'scripts' && <ScriptsPage data={data} settings={data.settings} onAdd={store.addScript} onDelete={store.deleteScript} onUpdate={store.updateScript} onRecordPlayed={store.recordScriptPlayed} />}
             {activeTab === 'ai' && (
-              <AgentView data={data} weather={weather} onExecuteActions={executeAgentActions} onChangeVoice={(voiceName) => store.updateSettings({ voiceName, voicePicked: true })} onUpdateSettings={store.updateSettings} onToggleAutoSpeak={() => store.updateSettings({ autoSpeak: !data.settings.autoSpeak })} onToggleTalkative={() => store.updateSettings({ talkativeCoach: !(data.settings.talkativeCoach ?? true) })} onOpenCheckIn={(prompt) => setCheckInOpen({ prompt })} onRemember={store.rememberFact} onForget={store.forgetFact} onToast={showToast} />
+              <AgentView data={data} weather={weather} onChangeVoice={(voiceName) => store.updateSettings({ voiceName, voicePicked: true })} onUpdateSettings={store.updateSettings} onToggleAutoSpeak={() => store.updateSettings({ autoSpeak: !data.settings.autoSpeak })} onToggleTalkative={() => store.updateSettings({ talkativeCoach: !(data.settings.talkativeCoach ?? true) })} onOpenCheckIn={(prompt) => setCheckInOpen({ prompt })} onRemember={store.rememberFact} onForget={store.forgetFact} onToast={showToast} />
             )}
             {activeTab === 'charts' && <ChartsView data={data} showTimeline />}
             {activeTab === 'focus' && <MoreView {...memoMore.focus} />}
@@ -2184,7 +2205,10 @@ export default function App() {
         onUpdateProofVerification={store.updateProofVerification}
         onToast={showToast}
       />
+      {/* v6: the voice coach keeps running on every other page — this bar follows it */}
+      {activeTab !== 'ai' && <FloatingVoiceBar onOpenCoach={() => navigate('ai')} />}
     </div>
+    </CoachProvider>
 
   );
 }
