@@ -38,6 +38,16 @@ export const CaptureSheet: React.FC<CaptureSheetProps> = ({ open, onClose, data,
   const camRef = useRef<HTMLInputElement>(null);
   const galleryRef = useRef<HTMLInputElement>(null);
 
+  // v5.6: Escape closes the sheet (desktop keyboards)
+  React.useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   React.useEffect(() => {
     if (open) {
       setCategory(initialCategory || 'Memory');

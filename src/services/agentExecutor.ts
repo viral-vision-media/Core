@@ -19,7 +19,7 @@ export type StoreApi = ReturnType<typeof useCoreStore>;
 
 const VALID_TABS = new Set<NavTab>([
   'today', 'discipline', 'quit', 'habits', 'counters', 'tasks', 'routines', 'goals', 'water', 'breathing', 'gym',
-  'sleep', 'meals', 'timers', 'reminders', 'ai', 'charts', 'focus', 'journal', 'settings', 'medicines', 'music', 'scripts',
+  'sleep', 'meals', 'timers', 'reminders', 'ai', 'charts', 'focus', 'journal', 'journey', 'settings', 'medicines', 'music', 'scripts',
 ]);
 export { VALID_TABS };
 

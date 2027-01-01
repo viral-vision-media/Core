@@ -47,6 +47,7 @@ import { CaptureLink, CoreData, DailyChecklist, DailyMetrics, Habit, HabitComple
 import { HomeInsightsGrid } from '../components/v5/HomeInsightsGrid';
 import { HabitDetailSheet } from '../components/HabitDetailSheet';
 import { identityVotes, intentionSentence } from '../utils/habitIntent';
+import { habitCueLine, requestCoachCue } from '../utils/coachCue';
 import { proofById } from '../utils/captures';
 import { speakCoachSpeech, stopActiveSpeech } from '../utils/audio';
 import { playSfx } from '../utils/sfx';
@@ -946,7 +947,17 @@ export const TodayView: React.FC<TodayViewProps> = ({
                         <li key={habit.id} className="flex items-center justify-between gap-3 py-2.5">
                           <button
                             type="button"
-                            onClick={() => onToggleHabit(selectedDate, habit)}
+                            onClick={() => {
+                              onToggleHabit(selectedDate, habit);
+                              // v5.6: the coach marks a streak milestone or the comeback after a missed day (today only)
+                              if (!done && selectedDate === todayKey) {
+                                const target = habit.type === 'boolean' ? 1 : Math.max(1, habit.target);
+                                const nextLogs = { ...data.habitLogs, [todayKey]: { ...(data.habitLogs[todayKey] || {}), [habit.id]: target } };
+                                const yesterdayKey = addDays(todayKey, -1);
+                                const yesterdayMissed = (habit.frequency || 'daily') === 'daily' && Boolean(habit.createdAt) && habit.createdAt <= yesterdayKey && (data.habitLogs[yesterdayKey]?.[habit.id] || 0) < target;
+                                requestCoachCue(habitCueLine({ title: habit.title, streak: getHabitStreak(habit, nextLogs, todayKey).current, yesterdayMissed, total: identityVotes(habit, nextLogs) }));
+                              }
+                            }}
                             className="flex items-center gap-3.5 flex-1 min-w-0 text-left min-h-[44px]"
                           >
                             <span

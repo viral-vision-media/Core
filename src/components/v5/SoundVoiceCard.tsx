@@ -5,6 +5,7 @@ import { COACH_VOICES, DEFAULT_VOICE_ID, isCoachVoice, voiceById } from '../../s
 import { paceLabel } from '../../utils/voiceText';
 import { playSfx } from '../../utils/sfx';
 import { speakCoachSpeech, stopActiveSpeech } from '../../utils/audio';
+import { useAiProfiles, voicePool } from '../../services/aiProfiles';
 
 interface SoundVoiceCardProps {
   data: CoreData;
@@ -167,6 +168,8 @@ export const SoundVoiceCard: React.FC<SoundVoiceCardProps> = ({ data, onUpdateSe
             </button>
           ))}
         </div>
+        <VoicePoolMeter />
+
         <div className="flex items-center justify-between gap-3 pt-1">
           <div className="min-w-0">
             <p className="text-xs font-medium text-slate-800 dark:text-slate-100">Device voice as fallback</p>
@@ -178,5 +181,52 @@ export const SoundVoiceCard: React.FC<SoundVoiceCardProps> = ({ data, onUpdateSe
         </div>
       </div>
     </section>
+  );
+};
+
+/**
+ * v5.6 — the "voice pool": what each voice key billed this calendar month against its free characters.
+ * Two built-in keys = two separate pools; the router starts from the one with more left.
+ */
+const VoicePoolMeter: React.FC = () => {
+  const store = useAiProfiles();
+  const pool = React.useMemo(() => voicePool(), [store]);
+  if (!pool.length) return null;
+  const free = pool.reduce((sum, k) => sum + (k.freeChars || 0), 0);
+  const used = pool.reduce((sum, k) => sum + k.chars, 0);
+  const known = pool.some((k) => k.freeChars !== undefined);
+  return (
+    <div className="rounded-2xl border border-slate-200 dark:border-slate-700 p-3 space-y-2" aria-label="Voice pool this month">
+      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">Voice pool · this month</p>
+      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+        {pool.length === 1 ? 'Your voice key bills per character and its free characters renew every month.' : `${pool.length} keys, each with its own monthly characters. The coach starts from the key with more left, so the voice keeps going.`}
+      </p>
+      {(() => {
+        // A key whose plan is unknown gets a neutral bar scaled against the most-used key.
+        const mostUsed = Math.max(1, ...pool.map((k) => k.chars));
+        return pool.map((k, i) => {
+        const over = k.freeChars ? k.chars >= k.freeChars : false;
+        const scale = k.freeChars || mostUsed;
+        const pct = Math.min(100, Math.round((k.chars / scale) * 100));
+        return (
+          <div key={k.id} className="space-y-1">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-medium text-slate-700 dark:text-slate-200 truncate">{k.builtIn ? `Built-in key ${i + 1}` : k.label}</span>
+              <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                {k.chars.toLocaleString()}{k.freeChars ? ` / ${k.freeChars.toLocaleString()}` : ''}{k.cooling ? ' · resting' : ''}
+              </span>
+            </div>
+            <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-label={`${k.label} used this month`}>
+              <div className={`h-full rounded-full transition-all duration-500 ${!k.freeChars ? 'bg-slate-400 dark:bg-slate-500' : over ? 'bg-rose-500' : pct >= 90 ? 'bg-amber-500' : 'bg-teal-500'}`} style={{ width: `${Math.max(2, pct)}%` }} />
+            </div>
+          </div>
+        );
+        });
+      })()}
+      <p className="text-[10px] text-slate-400 dark:text-slate-500">
+        {known ? `${used.toLocaleString()} of ${free.toLocaleString()} free characters used (${free ? Math.round((used / free) * 100) : 0}%). ` : `${used.toLocaleString()} characters used. `}
+        {known ? 'A coach reply is about 100–200 characters — one key covers thousands of them.' : ''}
+      </p>
+    </div>
   );
 };

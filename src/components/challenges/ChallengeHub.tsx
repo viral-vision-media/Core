@@ -23,6 +23,7 @@ import { getProofImagesMap } from '../../utils/mediaDb';
 import { speakCoachSpeech, stopActiveSpeech } from '../../utils/audio';
 import { playSfx } from '../../utils/sfx';
 import { aiRequest, AiError } from '../../services/ai';
+import { requestCoachCue } from '../../utils/coachCue';
 
 export interface ChallengeHubProps {
   data: CoreData;
@@ -236,16 +237,16 @@ export const ChallengeHub: React.FC<ChallengeHubProps> = ({ data, onStart, onChe
                 {p.failed ? (
                   <div className="rounded-2xl bg-rose-50 dark:bg-rose-500/10 p-3 flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs text-rose-700 dark:text-rose-300">The run used more than {FLEX_GRACE_DAYS} free days. No guilt — restart today.</p>
-                    <button type="button" onClick={() => { onRestart(ch.id); onToast?.('Restarted — the timer runs again.', 'success'); }} className="h-9 px-3 rounded-xl bg-rose-600 text-white text-xs font-semibold inline-flex items-center gap-1.5"><RotateCcw className="w-3.5 h-3.5" />Restart today</button>
+                    <button type="button" onClick={() => { onRestart(ch.id); requestCoachCue(`${ch.title} restarted — the clock runs again, and day one is today.`); onToast?.('Restarted — the timer runs again.', 'success'); }} className="h-9 px-3 rounded-xl bg-rose-600 text-white text-xs font-semibold inline-flex items-center gap-1.5"><RotateCcw className="w-3.5 h-3.5" />Restart today</button>
                   </div>
                 ) : (
                   <div className="flex flex-wrap items-center gap-2">
-                    <button type="button" disabled={p.todayKept} onClick={() => onCheckIn(ch.id, today)} className={`h-11 px-4 rounded-2xl text-xs font-bold inline-flex items-center gap-2 transition ${p.todayKept ? 'bg-emerald-600 text-white cursor-default' : 'bg-slate-900 dark:bg-teal-500 text-white dark:text-slate-950 active:scale-95'}`}>
+                    <button type="button" disabled={p.todayKept} onClick={() => { onCheckIn(ch.id, today); if (!p.todayKept) requestCoachCue(challengeCoachLine(evaluateChallenge({ ...ch, status: 'active', log: { ...ch.log, [today]: 'done' } }, today), ch.title)); }} className={`h-11 px-4 rounded-2xl text-xs font-bold inline-flex items-center gap-2 transition ${p.todayKept ? 'bg-emerald-600 text-white cursor-default' : 'bg-slate-900 dark:bg-teal-500 text-white dark:text-slate-950 active:scale-95'}`}>
                       <Check className="w-4 h-4" />
                       {p.todayIsRest ? 'Rest day taken' : p.todayKept ? `Day ${p.daysDone} checked in` : `Check in day ${p.daysDone + 1}`}
                     </button>
                     <button type="button" onClick={() => { setPhotoTarget(ch.id); fileRef.current?.click(); }} className="h-11 px-4 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-200"><Camera className="w-3.5 h-3.5" />Photo of the day</button>
-                    {p.canRest && <button type="button" onClick={() => { onRest(ch.id, today); onToast?.('Rest day taken on purpose. Tomorrow you go again.'); }} className="h-11 px-4 rounded-2xl border border-sky-300 dark:border-sky-800 text-xs font-semibold text-sky-700 dark:text-sky-300">Rest day</button>}
+                    {p.canRest && <button type="button" onClick={() => { onRest(ch.id, today); requestCoachCue(challengeCoachLine(evaluateChallenge({ ...ch, status: 'active', log: { ...ch.log, [today]: 'rest' } }, today), ch.title)); onToast?.('Rest day taken on purpose. Tomorrow you go again.'); }} className="h-11 px-4 rounded-2xl border border-sky-300 dark:border-sky-800 text-xs font-semibold text-sky-700 dark:text-sky-300">Rest day</button>}
                     <button type="button" onClick={() => speak(challengeCoachLine(p, ch.title))} className="h-11 px-4 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-200"><Play className="w-3.5 h-3.5" />Hear coach</button>
                     <button type="button" onClick={() => { stopActiveSpeech(); onAbandon(ch.id); }} title="End without restarting" className="ml-auto h-9 w-9 rounded-xl text-slate-400 hover:text-rose-600 inline-flex items-center justify-center"><X className="w-4 h-4" /></button>
                   </div>

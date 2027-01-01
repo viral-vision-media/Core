@@ -94,8 +94,8 @@ export const ClockSettingsCard: React.FC<ClockSettingsCardProps> = ({ data, onUp
 
   return (
     <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3" aria-label="Clock and location">
-      <div className="flex items-start justify-between gap-3">
-        <div>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-48">
           <h2 className="text-base font-semibold text-slate-900 dark:text-white inline-flex items-center gap-2">
             <Clock className="w-4 h-4 text-teal-500" />Clock & location
           </h2>

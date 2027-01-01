@@ -301,7 +301,7 @@ async function callDirect<T>(path: string, body: Json, opts: AiRequestOptions): 
           ? err
           : new AiError(err instanceof Error ? err.message : 'Unexpected AI error.', 'server');
       e.profileId = profile.id;
-      recordAiFailure(profile.id, e.code, e.message, cooldownMsFor(e.code, e.status));
+      recordAiFailure(profile.id, e.code, e.message, cooldownMsFor(e.code, e.status, profile.provider));
       lastError = e;
       if (!isRotatable(e.code)) throw e;
       // Rotatable → try the next provider.

@@ -7,6 +7,7 @@ import {
   ScrollText,
   Bell,
   BookOpen,
+  Images,
   CheckSquare,
   Droplets,
   Dumbbell,
@@ -255,6 +256,13 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
           subtitle: `${data.journal.length} entries`,
           icon: BookOpen,
           tint: 'text-sky-500',
+        },
+        {
+          id: 'journey',
+          label: 'Journey',
+          subtitle: `${(data.proofs || []).length} photos kept`,
+          icon: Images,
+          tint: 'text-teal-600 dark:text-teal-400',
         },
         {
           id: 'settings',

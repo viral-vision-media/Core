@@ -4,6 +4,7 @@ import {
   BarChart3,
   Bell,
   BookOpen,
+  Images,
   CheckSquare,
   Droplets,
   Dumbbell,
@@ -59,6 +60,7 @@ const MODULES: Array<{ id: NavTab; label: string; icon: Icon; activeClass: strin
   { id: 'focus', label: 'Focus', icon: Zap, activeClass: 'text-teal-600 dark:text-teal-400', barClass: 'bg-teal-500' },
   { id: 'charts', label: 'Charts', icon: BarChart3, activeClass: 'text-teal-600 dark:text-teal-400', barClass: 'bg-teal-500' },
   { id: 'journal', label: 'Journal', icon: BookOpen, activeClass: 'text-sky-600 dark:text-sky-400', barClass: 'bg-sky-500' },
+  { id: 'journey', label: 'Journey', icon: Images, activeClass: 'text-teal-600 dark:text-teal-400', barClass: 'bg-teal-500' },
   { id: 'settings', label: 'Settings', icon: Settings, activeClass: 'text-slate-900 dark:text-white', barClass: 'bg-slate-900 dark:bg-teal-400' },
 ];
 

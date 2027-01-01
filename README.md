@@ -77,6 +77,17 @@ Underneath it all is a **Discipline Score (0–100)** computed daily from habits
 
 ---
 
+## 🆕 What v5.6 adds — the voice pool, a coach that talks at the right moments, the Journey page
+
+| | |
+|---|---|
+| **The voice pool is measured** | every reply counts what each voice key billed this month (Speechify Free: 500,000 characters a month per key; two built-in keys). The coach **starts from the key with more left**, an exhausted key rests for hours, and Settings shows the meter. |
+| **The coach speaks at the right moments** | a challenge day held, the evening review, streak milestones (3, 7, 14, 21, 30, 50, 66, 100, 365 days), and the **comeback** after a missed day — never on top of a reply. |
+| **Journey page** | day by day: every photo with its note and AI description, the review, what each habit felt like, the challenge days held, the journal. **Tap a day to hear it.** The coach also remembers your last days, so ask "what did I do yesterday". |
+| **Smaller** | Capture from the search palette (Ctrl K), Escape closes the sheets, a phone fix for the top bar and the Settings clock card. |
+
+Full details in [CHANGELOG.md](https://github.com/viral-vision-media/Core/blob/main/CHANGELOG.md).
+
 ## 🆕 What v5.5 adds — challenges with a clock, Capture, if-then plans, real-time voice
 
 | | |

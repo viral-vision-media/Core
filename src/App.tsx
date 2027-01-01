@@ -6,6 +6,7 @@ import {
   BatteryLow,
   Bell,
   BookOpen,
+  Images,
   CheckSquare,
   Download,
   Droplets,
@@ -78,6 +79,7 @@ import {
   playBatteryAlertTone,
   playHourlyChime,
   playReminderChime,
+  isAppAudioPlaying,
   speakCoachSpeech,
   startAlarmSound,
   stopActiveSpeech,
@@ -85,6 +87,7 @@ import {
   unlockAudio,
   onTtsFailure,
 } from './utils/audio';
+import { onCoachCue } from './utils/coachCue';
 import { installMusicVisibilityGuard } from './utils/music';
 import {
   addDays,
@@ -109,7 +112,7 @@ import { TodayView } from './views/TodayView';
 import { AppLockGate } from './components/v3/AppLockGate';
 import type { AuditRequest } from './components/v3/SurpriseAuditModal';
 import type { PlannerItem } from './components/v3/DayPlannerModal';
-import { addAiProfile } from './services/aiProfiles';
+import { addAiProfile, hasVoiceProvider } from './services/aiProfiles';
 import { auditSlots, auditTopic, dueAuditIndex } from './utils/audits';
 import { hasPin } from './utils/appLock';
 import { haptic, liteSuggestion } from './utils/haptics';
@@ -139,6 +142,7 @@ const ChartsView = lazy(() => import('./views/ChartsView').then((m) => ({ defaul
 const DisciplinePage = lazy(() => import('./views/DisciplinePage').then((m) => ({ default: m.DisciplinePage })));
 const GymPage = lazy(() => import('./views/GymPage').then((m) => ({ default: m.GymPage })));
 const MealsPage = lazy(() => import('./views/MealsPage').then((m) => ({ default: m.MealsPage })));
+const JourneyView = lazy(() => import('./views/JourneyView').then((m) => ({ default: m.JourneyView })));
 const MoreView = lazy(() => import('./views/MoreView').then((m) => ({ default: m.MoreView })));
 const MedicinesPage = lazy(() => import('./views/MedicinesPage').then((m) => ({ default: m.MedicinesPage })));
 const MusicPage = lazy(() => import('./views/MusicPage').then((m) => ({ default: m.MusicPage })));
@@ -203,6 +207,7 @@ const SIDEBAR_GROUPS: Array<{ title: string; items: SidebarItem[]; /** Start fol
       { id: 'counters', label: 'Counters', icon: Hash },
       { id: 'focus', label: 'Focus Timer', icon: Timer },
       { id: 'journal', label: 'Journal', icon: BookOpen },
+      { id: 'journey', label: 'Journey', icon: Images },
     ],
   },
   {
@@ -310,7 +315,7 @@ const SidebarNav = memo(function SidebarNav({
 
 const VALID_TABS = new Set<NavTab>([
   'today', 'discipline', 'quit', 'habits', 'counters', 'tasks', 'routines', 'goals', 'water', 'meals', 'medicines', 'breathing', 'gym',
-  'sleep', 'timers', 'reminders', 'ai', 'charts', 'focus', 'journal', 'settings', 'music', 'scripts',
+  'sleep', 'timers', 'reminders', 'ai', 'charts', 'focus', 'journal', 'journey', 'settings', 'music', 'scripts',
 ]);
 
 const PERMS_ASKED_KEY = 'core_perms_asked_v2';
@@ -625,7 +630,7 @@ export default function App() {
       tab === 'today' ? 'navHome'
         : tab === 'gym' || tab === 'timers' ? 'navTrain'
         : tab === 'sleep' || tab === 'breathing' || tab === 'medicines' ? 'navMind'
-        : tab === 'charts' || tab === 'settings' || tab === 'journal' ? 'navData'
+        : tab === 'charts' || tab === 'settings' || tab === 'journal' || tab === 'journey' ? 'navData'
         : tab === 'water' || tab === 'meals' ? 'navBody'
         : 'pop'
     );
@@ -649,6 +654,23 @@ export default function App() {
 
   // v5: when the AI voice cannot speak (offline / no key / over quota) tell the user once — never silently swap to a robotic voice.
   useEffect(() => onTtsFailure((message) => showToast(message, 'warn')), [showToast]);
+  // v5.6: short spoken coach lines at the moments that matter (a challenge day held, the evening review,
+  // a streak milestone, a comeback). One gate for all of them: the auto-voice setting, and never on top
+  // of a reply that is still playing.
+  const cueSettingsRef = useRef(data.settings);
+  cueSettingsRef.current = data.settings;
+  useEffect(
+    () =>
+      onCoachCue((line) => {
+        const settings = cueSettingsRef.current;
+        if (!(settings.autoSpeak || settings.stoicAutoVoice)) return;
+        if (isAppAudioPlaying()) return;
+        // No voice configured (and not on the device voice) — stay quiet instead of warning after every check-in.
+        if ((settings.ttsEngine || 'gemini') === 'gemini' && !hasVoiceProvider()) return;
+        void speakCoachSpeech(line, settings, undefined, { isCue: true }).catch(() => undefined);
+      }),
+    []
+  );
 
   // Unlock Web Audio cleanly on first user interaction so alarms & pours play reliably on mobile
   useEffect(() => {
@@ -1517,6 +1539,9 @@ export default function App() {
           navigate('discipline');
           emitWhenReady('shareCard', {});
           break;
+        case 'capture':
+          openCapture();
+          break;
         case 'panic':
           openPanic();
           break;
@@ -1798,7 +1823,7 @@ export default function App() {
       </aside>
 
       {/* v5 mobile top bar: ☰ opens the side drawer (hide / reopen any time) */}
-      <header className="md:hidden sticky top-0 z-30 h-[54px] pl-2 pr-3 bg-white/95 dark:bg-[#0F151D]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 pt-safe">
+      <header className="md:hidden sticky top-0 z-30 h-[54px] pl-2 pr-3 bg-white/95 dark:bg-[#0F151D]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 pt-safe overflow-hidden">
         <div className="flex items-center gap-1 min-w-0">
           <button type="button" onClick={() => setDrawerOpen(true)} aria-label="Open menu" aria-expanded={drawerOpen} className="h-10 w-10 rounded-xl flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-95 transition shrink-0">
             <Menu className="w-5 h-5" />
@@ -1811,7 +1836,7 @@ export default function App() {
             </svg>
             <span className="text-base font-bold tracking-tight font-[var(--font-display)] text-slate-900 dark:text-white">Core</span>
           </button>
-          <HeaderClock className="text-[11px] font-mono text-slate-400 tabular-nums" />
+          <HeaderClock className="text-[11px] font-mono text-slate-400 tabular-nums min-w-0 truncate" />
         </div>
         <div className="flex items-center gap-1 shrink-0">
           {focusTimer.running && (
@@ -1821,9 +1846,9 @@ export default function App() {
             </button>
           )}
           {!isInstalled && !isNativeApp() && (
-            <button type="button" onClick={handleInstallButton} className="h-9 px-3 rounded-lg bg-teal-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition">
+            <button type="button" onClick={handleInstallButton} aria-label="Install Core on your phone" title="Install Core" className="h-9 px-2.5 min-[430px]:px-3 rounded-lg bg-teal-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-95 transition">
               <Download className="w-3.5 h-3.5" />
-              Install
+              <span className="hidden min-[430px]:inline">Install</span>
             </button>
           )}
           <button type="button" onClick={() => setPaletteOpen(true)} aria-label="Search Core" className="h-9 w-9 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">
@@ -1993,6 +2018,7 @@ export default function App() {
             {activeTab === 'charts' && <ChartsView data={data} showTimeline />}
             {activeTab === 'focus' && <MoreView {...memoMore.focus} />}
             {activeTab === 'journal' && <MoreView {...memoMore.journal} />}
+            {activeTab === 'journey' && <JourneyView data={data} onOpenCapture={() => openCapture()} />}
             {activeTab === 'settings' && <MoreView {...memoMore.settings} />}
             <PageReady onReady={onPageReady} />
           </Suspense>

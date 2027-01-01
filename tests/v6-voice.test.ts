@@ -197,7 +197,7 @@ describe('v5.4 Speechify transport (stubbed endpoint)', () => {
     assert.equal(out.mimeType, 'audio/mpeg');
     assert.equal(out.voice, 'rob');
     assert.equal(out.chars, 15);
-    assert.deepEqual(out.tokens, { input: 15, output: 0 }); // characters are what the plan bills
+    assert.deepEqual(out.tokens, { input: 15, output: 0, voiceChars: 15 }); // v5.6: the monthly character count of the key // characters are what the plan bills
     assert.deepEqual(out.words, [
       { value: 'Lock', start: 0, end: 400 },
       { value: 'in.', start: 400, end: 1200 },

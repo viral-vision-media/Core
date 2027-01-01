@@ -1,17 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, Check, ChevronDown, Eye, EyeOff, KeyRound, Plus, RefreshCw, Trash2, Zap } from 'lucide-react';
 import type { AiCapability, CoreData, UserSettings } from '../types/core';
-import {
-  AI_PRESETS,
-  addAiProfile,
-  createProfileFromPreset,
-  getDailyUsage,
-  moveAiProfile,
-  removeAiProfile,
-  resetAiUsage,
-  updateAiProfile,
-  useAiProfiles,
-} from '../services/aiProfiles';
+import { AI_PRESETS, addAiProfile, createProfileFromPreset, getDailyUsage, moveAiProfile, removeAiProfile, resetAiUsage, updateAiProfile, useAiProfiles, voiceCharsThisMonth } from '../services/aiProfiles';
 import { resetAiRouteCache, testAiConnection, testAiProfile, getAiUsageSummary } from '../services/ai';
 import { toDateKey } from '../utils/date';
 import { SPEECHIFY_DEFAULT_FORMAT, SPEECHIFY_DEFAULT_MODEL, SPEECHIFY_MODELS } from '../services/voices';
@@ -288,6 +278,7 @@ export const AiProvidersPanel: React.FC<AiProvidersPanelProps> = ({ data, onUpda
                     <span>{u?.requests || 0} requests</span>
                     <span>·</span>
                     <span className="tabular-nums">{(u?.todayTokens || 0).toLocaleString()} {p.provider === 'speechify' ? 'characters' : 'tokens'} today</span>
+                    {p.provider === 'speechify' && <><span>·</span><span className="tabular-nums" title="Billed this calendar month">{voiceCharsThisMonth(u).toLocaleString()} this month</span></>}
                     <span>·</span>
                     <span>{u?.errors || 0} errors</span>
                     {u?.lastError && <span className="text-rose-600 dark:text-rose-400 truncate max-w-[260px]" title={u.lastError}>{cooling ? 'Cooling: ' : ''}{u.lastError}</span>}

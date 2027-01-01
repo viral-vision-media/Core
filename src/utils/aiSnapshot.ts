@@ -4,6 +4,7 @@
  */
 import type { CoreData } from '../types/core';
 import { activeChallenges, evaluateChallenge } from './challengeEngine';
+import { journeyDays } from './journey';
 import { intentionSentence } from './habitIntent';
 import { formatTime12h, isHabitComplete, toDateKey } from './date';
 import { memoryToText } from './agentMemory';
@@ -69,6 +70,7 @@ export function v3ContextLines(data: CoreData, now: Date = new Date()): string[]
   // v5.5: challenges, day review, habit intentions
   try {
     lines.push(...v55ContextLines(data, today));
+    lines.push(...v56ContextLines(data, today));
   } catch {
     // never block the snapshot
   }
@@ -155,3 +157,27 @@ export function plannerExistingText(data: CoreData, now: Date = new Date()): str
   const doses = (data.medicines || []).flatMap((med) => med.times.map((t) => `${t} ${med.name} dose`));
   return [...plan, ...reminders, ...doses].join('; ') || 'nothing';
 }
+
+/** v5.6: what the user kept of the last few days — so the coach can answer "what did I do yesterday" by voice. */
+export function v56ContextLines(data: CoreData, today: string, nowDays = 5): string[] {
+  const days = journeyDays(data, 14).filter((d) => d.date < today).slice(0, Math.max(1, nowDays)).reverse();
+  if (!days.length) return [];
+  const weekday = (key: string) => new Date(`${key}T12:00:00`).toLocaleDateString('en-US', { weekday: 'long' });
+  const clipText = (t: string, n: number) => {
+    const clean = t.trim().replace(/\s+/g, ' ');
+    return clean.length > n ? `${clean.slice(0, n - 1).trimEnd()}…` : clean;
+  };
+  const lines = days.map((d) => {
+    const parts: string[] = [];
+    if (d.photos.length) {
+      parts.push(`${d.photos.length} photo${d.photos.length === 1 ? '' : 's'} (${d.photos.slice(0, 4).map((p) => `${p.category}${p.caption ? `: ${clipText(p.caption, 70)}` : p.note ? `: ${clipText(p.note, 50)}` : ''}`).join('; ')})`);
+    }
+    if (d.review?.rating) parts.push(`rated ${d.review.rating}/10${d.review.win ? `, win: ${clipText(d.review.win, 80)}` : ''}`);
+    if (d.challengeDays.length) parts.push(d.challengeDays.map((c) => `${c.title}: ${c.status === 'done' ? 'kept' : 'rest day'}`).join(', '));
+    if (d.habitNotes.length) parts.push(d.habitNotes.map((h) => `${h.title}${h.detail.rating ? ` felt ${h.detail.rating}/5` : ''}${h.detail.note ? `: ${clipText(h.detail.note, 60)}` : ''}`).join('; '));
+    const j = d.journals[0];
+    if (j?.win) parts.push(`journal win: ${clipText(j.win, 80)}`);
+    return `${weekday(d.date)} ${d.date}: ${parts.join(' · ')}`;
+  });
+  return [`Recent days kept (oldest first):\n${lines.join('\n')}`];
+};

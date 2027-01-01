@@ -6,8 +6,9 @@
  * The pure routing helpers (`rankProfiles`, `cooldownMsFor`) are unit-tested.
  */
 import { useSyncExternalStore } from 'react';
-import type {
-  AiCapability,
+import {
+  SPEECHIFY_FREE_MONTH_CHARS,
+  type AiCapability,
   AiDailyUsage,
   AiProfile,
   AiProfileUsage,
@@ -461,6 +462,19 @@ function rollUsage(u: AiProfileUsage | undefined, today: string): AiProfileUsage
 export interface TokenCount {
   input: number;
   output: number;
+  /** v5.6: characters a Speechify voice key billed for this call (counted per month). */
+  voiceChars?: number;
+}
+
+/** YYYY-MM of an instant — the unit the voice pools renew on (the provider's own renewal day is not published). */
+export function monthKey(now: Date = new Date()): string {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/** Characters a voice key billed in the current calendar month (0 when none or when the month rolled). */
+export function voiceCharsThisMonth(u: AiProfileUsage | undefined, now: Date = new Date()): number {
+  if (!u || u.voiceMonth !== monthKey(now)) return 0;
+  return Math.max(0, u.voiceChars || 0);
 }
 
 export function recordAiSuccess(id: string, tokens: TokenCount): void {
@@ -472,6 +486,14 @@ export function recordAiSuccess(id: string, tokens: TokenCount): void {
   u.inputTokens += Math.max(0, tokens.input || 0);
   u.outputTokens += Math.max(0, tokens.output || 0);
   u.todayTokens = (u.todayTokens || 0) + Math.max(0, tokens.input || 0) + Math.max(0, tokens.output || 0);
+  // v5.6: a voice key's monthly character pool (Speechify bills per character)
+  if (tokens.voiceChars) {
+    if (u.voiceMonth !== monthKey()) {
+      u.voiceMonth = monthKey();
+      u.voiceChars = 0;
+    }
+    u.voiceChars = (u.voiceChars || 0) + Math.max(0, tokens.voiceChars);
+  }
   u.lastUsedAt = new Date().toISOString();
   u.cooldownUntil = undefined;
   persist({ ...store, usage: { ...store.usage, [id]: u } });
@@ -493,6 +515,32 @@ export function clearAiCooldown(id: string): void {
   const u = store.usage[id];
   if (!u) return;
   persist({ ...store, usage: { ...store.usage, [id]: { ...u, cooldownUntil: undefined, lastError: undefined } } });
+}
+
+/** v5.6: how long an exhausted Speechify key is skipped (retried at most four times a day). */
+export const SPEECHIFY_MONTH_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+
+export interface VoicePoolEntry {
+  id: string;
+  label: string;
+  chars: number;
+  /** Free characters of the month (only known for the built-in keys; undefined for a user's own key). */
+  freeChars?: number;
+  cooling: boolean;
+  builtIn: boolean;
+}
+
+/** v5.6: what the voice keys billed this month — the "voice pool" meter in Settings. */
+export function voicePool(now: Date = new Date()): VoicePoolEntry[] {
+  const store = load();
+  const presets = PRESET_SPEECHIFY_KEYS;
+  return store.profiles
+    .filter((p) => p.provider === 'speechify' && p.apiKey)
+    .map((p) => {
+      const u = store.usage[p.id];
+      const builtIn = presets.includes(p.apiKey);
+      return { id: p.id, label: p.label, chars: voiceCharsThisMonth(u, now), freeChars: builtIn ? SPEECHIFY_FREE_MONTH_CHARS : undefined, cooling: Boolean(u?.cooldownUntil && u.cooldownUntil > now.getTime()), builtIn };
+    });
 }
 
 export function resetAiUsage(): void {
@@ -591,15 +639,23 @@ export function rankProfiles(
     }
     const pr = a.priority - b.priority;
     if (pr !== 0) return pr;
+    // v5.6: with two voice keys of the same priority, start from the one that billed fewer characters
+    // this month — both free pools drain evenly and an exhausted key is never tried first.
+    if (cap === 'tts' && a.provider === 'speechify' && b.provider === 'speechify') {
+      const used = voiceCharsThisMonth(usage[a.id], options.now ? new Date(options.now) : undefined) - voiceCharsThisMonth(usage[b.id], options.now ? new Date(options.now) : undefined);
+      if (used !== 0) return used;
+    }
     return capRank(a) - capRank(b) || a.label.localeCompare(b.label);
   });
 }
 
 /** How long the router skips a profile after a failure of this kind. */
-export function cooldownMsFor(code: string, status = 0): number {
+export function cooldownMsFor(code: string, status = 0, provider?: string): number {
   if (code === 'rate-limit' || status === 429) return 10 * 60 * 1000;
   if (code === 'bad-key' || status === 401 || status === 403) return 60 * 60 * 1000;
-  if (code === 'quota' || status === 402) return 30 * 60 * 1000;
+  // v5.6: a voice key whose MONTHLY free characters are used up stays out of the way for hours,
+  // not half an hour — every earlier retry cost a failed request and a slow first sentence.
+  if (code === 'quota' || status === 402) return provider === 'speechify' ? SPEECHIFY_MONTH_COOLDOWN_MS : 30 * 60 * 1000;
   if (code === 'server' || status >= 500) return 2 * 60 * 1000;
   if (code === 'network' || code === 'offline') return 60 * 1000;
   if (code === 'model') return 30 * 60 * 1000;

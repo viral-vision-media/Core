@@ -1,5 +1,34 @@
 # Changelog
 
+## v5.6.0 — the voice pool that shows its fuel, a coach that talks at the right moments, the Journey page
+
+### Voice — "never runs out" is now measured
+- **Monthly voice accounting.** Every reply counts the characters each Speechify key billed, per calendar month. Speechify's published Free plan is 500,000 characters a month per key; the two built-in keys are two separate pools (a million characters a month — a coach reply is about 100–200 of them).
+- **The coach starts from the key with more left.** With two keys of the same priority the router now picks the one that billed fewer characters this month, so both pools drain evenly and an exhausted key is never tried first. A user's own priority order still wins.
+- **An exhausted key rests for hours, not half an hour.** The monthly-quota error used to bench a key for 30 minutes and then fail again on the next reply; it is now six hours (the per-second rate limit keeps its short cooldown).
+- **Voice pool meter** in Settings → Sound & voice: every key with what it billed this month, against its free characters (the built-in keys) or against the most-used key (your own key), "resting" while it is benched. The AI Providers panel shows "n this month" per key too.
+
+### The coach speaks at the moments that matter
+- **Challenge day held** — "Day 1 of 7-Day Morning Protocol banked. 6 to go. Same time tomorrow." (milestone lines on the milestone days), a **rest day** taken on purpose, a **restart** — from the hub and from the Home widget.
+- **The evening review** — "Solid day, Friend. You said it yourself: started a challenge and kept day 1."
+- **Habit streak milestones** at 3, 7, 14, 21, 30, 50, 66, 100 and 365 days ("66 days — it's a habit now; it runs itself") and every 25 identity votes.
+- **The comeback** — tick a habit the day after you missed it and the coach says so: "Yesterday slipped. Today you came back — that is the whole game. Never miss twice."
+- One gate for all of them: they respect the auto-voice setting, never interrupt a reply that is playing, and stay silent (no warning) when no voice is configured.
+
+### Journey — your days, kept
+- A new page (Plan & grow → Journey, also in the phone dock, the pages hub, the search palette and the AI's `navigate_tab`): day by day, **every photo with its note and AI description, the evening review, what each habit felt like, the challenge days held, the journal**. Month headers, filters by photo kind, a photo lightbox with arrow keys, Escape to close.
+- **Tap a day to hear it**: "January 15th. Two moments: a memory and a reading. You rated it 7 of 10 — solid. Your win: started a challenge and kept day 1." "Hear this moment" speaks the photo's description and the coach's comment.
+- **The coach remembers**: the last five days you kept something are part of what the AI sees, so "what did I do yesterday?" is answered from your own record.
+
+### Smaller
+- **Capture from the search palette** (Ctrl K → "Capture a photo"), on top of the Home header and the Journey card.
+- Escape closes the Capture sheet and the habit details sheet.
+- **Phone fix**: the top bar's Install button and the Clock card on Settings pushed the page wider than a 390 px screen (a sideways scroll); both fit now.
+
+### Also
+- `utils/coachCue.ts` (the cue bus + milestone rules), `utils/journey.ts` (the day model, spoken summaries), `views/JourneyView.tsx`.
+- Tests: 268 (was 252) — least-used-first voice routing, monthly roll-over, the long bench, the voice pool list, cue delivery, milestone / comeback lines, Journey grouping, stats and spoken summaries, the AI's recent-days context.
+
 ## v5.5.0 — challenges with a live clock, a photo for everything, if-then plans, real-time voice, soundscapes
 
 ### Challenges — start one today and the clock starts today

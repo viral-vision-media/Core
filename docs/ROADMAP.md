@@ -1,8 +1,15 @@
 # Core — Roadmap
 
-The upgrade list for v3 and beyond. Items under **✅ v5.5**, **✅ v5.4**, **✅ v5.0**, **✅ v4.0** and **✅ v3.0** have shipped; the rest are queued in priority order.
+The upgrade list for v3 and beyond. Items under **✅ v5.6**, **✅ v5.5**, **✅ v5.4**, **✅ v5.0**, **✅ v4.0** and **✅ v3.0** have shipped; the rest are queued in priority order.
 
 ---
+
+## ✅ Shipping in v5.6
+
+1. **Voice pool** — monthly character accounting per voice key, least-used-key-first routing, a six-hour rest for an exhausted key, the meter in Sound & voice and in AI Providers.
+2. **Spoken coach cues** — challenge day held / rest / restart, the evening review, streak milestones, the comeback after a missed day; one gate (auto-voice, never on top of a reply, silent without a voice).
+3. **Journey page** — the day-by-day memory (photos, review, habit notes, challenge days, journal) with spoken day summaries and a photo lightbox; the AI sees the last five days kept.
+4. **Smaller** — Capture in the search palette, Escape on the sheets, phone top bar / clock card overflow fix.
 
 ## ✅ Shipping in v5.5
 

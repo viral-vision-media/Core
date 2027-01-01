@@ -43,11 +43,13 @@ export const PAGE_LABELS: Array<{ tab: NavTab; label: string; keywords: string }
   { tab: 'focus', label: 'Focus', keywords: 'pomodoro deep work timer' },
   { tab: 'charts', label: 'Charts', keywords: 'stats growth timeline graph' },
   { tab: 'journal', label: 'Journal', keywords: 'notes diary review' },
+  { tab: 'journey', label: 'Journey', keywords: 'photos memories timeline captures gallery proof life' },
   { tab: 'settings', label: 'Settings', keywords: 'options providers backup' },
 ];
 
 export const QUICK_ACTIONS: Array<{ action: string; title: string; subtitle: string }> = [
   { action: 'checkin', title: 'Check in now', subtitle: 'Tell the coach what you are doing' },
+  { action: 'capture', title: 'Capture a photo', subtitle: 'Memory, meal, workout, journal, habit…' },
   { action: 'water', title: 'Log a glass of water', subtitle: '+250 ml' },
   { action: 'focus', title: 'Start a focus block', subtitle: '25-minute timer' },
   { action: 'plan', title: 'Plan my day', subtitle: 'AI proposes a schedule' },

@@ -65,6 +65,11 @@ What it did not have, measured against the evidence above:
 | Sound | **10 synthesized soundscapes**, 11 new SFX (49 total). |
 | No desktop look | **Insights bento grid** on Home: heatmap, challenge widget, journey gallery, identity, day review, focus. |
 
+### Follow-up in v5.6
+
+- "Something that notices": the coach now speaks at the moments that matter (day held, review saved, streak milestone, comeback) and its memory includes the last five days, so a memory question ("what did I do yesterday") is answered from the user's own record.
+- The voice budget is measured (characters per key per month) and routed so the pool drains evenly — the "never finishes" promise is now a number on screen.
+
 ## 5. What is still open (roadmap)
 
 - **Accountability partner / sharing** — the "someone who notices" gap. Solo coaching is not the same as a person.

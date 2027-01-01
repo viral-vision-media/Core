@@ -783,7 +783,7 @@ export async function handleDirect(path: string, body: Json, profile: AiProfile,
       if (!text) throw new AiError('Text is required for speech.', 'server', 400);
       if (profile.provider === 'speechify') {
         const clip = await speechifyTts(profile, text, speechifyVoiceFor(String(body.voice)));
-        return { audioBase64: clip.audioBase64, mimeType: clip.mimeType, words: clip.words, chars: clip.chars, voice: clip.voice, provider: profile.label, tokens: { input: clip.chars, output: 0 } };
+        return { audioBase64: clip.audioBase64, mimeType: clip.mimeType, words: clip.words, chars: clip.chars, voice: clip.voice, provider: profile.label, tokens: { input: clip.chars, output: 0, voiceChars: clip.chars } };
       }
       if (profile.provider === 'gemini') {
         // A Speechify voice id on the Gemini fallback maps to the matching deep Gemini voice.

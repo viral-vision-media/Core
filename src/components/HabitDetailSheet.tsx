@@ -27,6 +27,14 @@ export const HabitDetailSheet: React.FC<HabitDetailSheetProps> = ({ habit, dateK
   const [photoId, setPhotoId] = useState(detail?.photoId);
   const [newPhoto, setNewPhoto] = useState('');
 
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
   const save = () => {
     playSfx('pop');
     onSave(dateKey, habit.id, { note, rating: rating || undefined, photoId });

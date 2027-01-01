@@ -199,7 +199,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   tool('set_alarm', 'Update the morning wake-up hard alarm time, label, or enabled status.', { time: S, enabled: B, label: S }),
   tool('add_routine_step', 'Add a new step to the Morning or Evening daily routine.', { period: S, title: S, minutes: N }, ['period', 'title']),
   tool('add_journal', 'Add a daily journal reflection entry.', { win: S, lesson: S, gratitude: S, note: S, mood: N }),
-  enumTool('navigate_tab', 'Open a specific page in the Core app.', { tab: S }, { tab: ['today', 'habits', 'counters', 'tasks', 'routines', 'goals', 'water', 'breathing', 'gym', 'sleep', 'meals', 'timers', 'reminders', 'ai', 'charts', 'focus', 'journal', 'discipline', 'quit', 'settings', 'medicines', 'music', 'scripts'] }, ['tab']),
+  enumTool('navigate_tab', 'Open a specific page in the Core app.', { tab: S }, { tab: ['today', 'habits', 'counters', 'tasks', 'routines', 'goals', 'water', 'breathing', 'gym', 'sleep', 'meals', 'timers', 'reminders', 'ai', 'charts', 'focus', 'journal', 'journey', 'discipline', 'quit', 'settings', 'medicines', 'music', 'scripts'] }, ['tab']),
   tool('log_quit_craving', 'Log defeating a craving or resetting a quit addiction clock (Smoking, Nail Biting, TV, Bad Scroll, …).', { habitMatch: S, outcome: S }, ['habitMatch', 'outcome']),
   tool('log_booster', 'Mark a natural health booster as taken (Garlic, ginger, lemon water, Turmeric, Almonds, Green tea, Honey, Sunlight).', { titleMatch: S, done: B }, ['titleMatch']),
   tool('log_bed_escape', 'Bed-Loop Breaker: open_mission (60s escape), out_of_bed (+1 win) or in_bed.', { action: S }, ['action']),

@@ -28,6 +28,7 @@ export type NavTab =
   | 'charts'
   | 'focus'
   | 'journal'
+  | 'journey'
   | 'settings'
   | 'medicines'
   | 'music'
@@ -713,7 +714,14 @@ export interface AiProfileUsage {
   day?: string;
   todayTokens?: number;
   todayRequests?: number;
+  /** v5.6: calendar month (YYYY-MM) of `voiceChars`. */
+  voiceMonth?: string;
+  /** v5.6: characters a Speechify key billed this month — the router prefers the least-used key. */
+  voiceChars?: number;
 }
+
+/** v5.6: free characters per month on one Speechify Free API key (Speechify's published plan, October 2026). */
+export const SPEECHIFY_FREE_MONTH_CHARS = 500_000;
 
 export interface AiDailyUsage {
   date: string; // YYYY-MM-DD
