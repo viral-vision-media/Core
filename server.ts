@@ -874,7 +874,8 @@ async function startServer() {
             'You are Core Coach, a real-time grounded masculine personal discipline and workout mentor. Speak naturally like a real human trainer in short encouraging conversational phrases. You help the user lock in their posture, reps, room habits, hydration, protein nutrition, screen discipline, and calm breathing.';
 
           liveSession = await audioAi.live.connect({
-            model: 'gemini-4-live',
+            // v5.4: the shared Live model id (AI_MODELS.live) — the relay used a literal id the SDK does not know.
+            model: AI_MODELS.live,
             config: {
               responseModalities: [Modality.AUDIO],
               speechConfig: {
