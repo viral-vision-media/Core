@@ -1,5 +1,35 @@
 # Changelog
 
+## v6.1.0 — full control: the voice coach can read, create and edit everything
+
+### Read everything (19 new tools)
+- **Every collection is now queryable by voice or chat**: `list_counters`, `list_goals`, `list_medicines`, `list_challenges`, `list_stakes`, `list_rewards`, `list_books`, `list_scripts`, `list_alarms`, `list_meals` (any date), `list_journal`, `list_quit_habits`, `list_shopping`, `list_music`, `list_memory`, `list_routines`.
+- **`get_stats`** — averages and totals for today / week / month: habit %, water, sleep, workouts, focus, calories, protein, screen time, reminders done/missed.
+- **`get_streaks`** — every live streak in one block: habit streaks (current/best), quit clocks, bed-escape streak, challenge runs.
+- **`search_app`** — one query searches everything at once (tasks, habits, reminders, medicines, goals, counters, scripts, books, challenges, stakes, memory, shopping) and reports exactly what matched.
+- Empty installs get graceful "No X yet — create one with …" answers instead of failures.
+
+### Create and edit everything (33 new tools)
+- **Goals**: `add_goal`, `remove_goal`, `add_milestone`, `toggle_milestone`.
+- **Books**: `add_book`, `update_book` (pages read / current page / completed), `remove_book`.
+- **Quit clocks**: `add_quit_habit` (with the money saved per day and the personal why), `update_quit_habit`, `remove_quit_habit`.
+- **Alarms**: `update_custom_alarm` (time, label, weekdays, enabled), `remove_custom_alarm`.
+- **Scripts**: `update_script`, `remove_script`.
+- **Routines**: `add_routine`, `remove_routine_step`.
+- **Voice-first daily life**: `save_day_review` (the evening review by voice — rating, win, lesson), `set_day_plan` (a full schedule in one sentence), `set_habit_detail` (felt rating + note), `set_shampoo_cadence`.
+- **Gym & body**: `log_workout_set` (sets × reps/seconds with estimated minutes), `remove_workout_log` for wrong entries.
+- **Everything else**: `edit_counter`, `remove_challenge`, `clear_shopping`, `add_booster`, `remove_booster`, `toggle_theme`, `set_user_name`, `set_music_volume`, `stop_focus`, `share_progress_card`, `open_capture` (opens the camera for a proof photo: Wake Up, Make Bed, Meal, Workout, Memory…).
+
+### Safety with this much power
+- Every new removal joins the confirmation machinery (two or more in one turn, or anything reading like "all", waits for a tap) — and **`clear_shopping` always asks first** because it wipes the list by definition.
+- Every new data-changing tool has an **undo** inverse on the 20-deep stack (verifiable via `undo_last_action` and the Undo buttons).
+- Truthful results everywhere: `not_found` / `ambiguous` (with candidates) / `invalid` for missing numbers, bad dates, out-of-range ratings — the coach says what is missing instead of inventing it.
+- The Live and chat system prompts now state the full read/edit capability and demand the matching tool be *used*, not described.
+
+### Also
+- 145 tools total (93 before), every one verified to have an executor handler by the test invariant.
+- Tests: 374 passing (348 before) — 26 new covering every read tool, every edit tool's happy path, undo round-trips, the always-confirm rule, invalid-argument rejections and the bus events.
+
 ## v6.0.0 — voice that follows you everywhere, a Live coach that actually controls Core
 
 ### Voice stays on when you change pages

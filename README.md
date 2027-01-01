@@ -77,6 +77,17 @@ Underneath it all is a **Discipline Score (0–100)** computed daily from habits
 
 ---
 
+## 🆕 What v6.1 adds — full control: read, create and edit everything
+
+| | |
+|---|---|
+| **Read everything** | 16 `list_*` tools (counters, goals, medicines, challenges, stakes, rewards, books, scripts, alarms, meals, journal, quit clocks, shopping, music, memory, routines) + `get_stats` (week/month averages), `get_streaks` (every live streak), `search_app` (one query, every collection). |
+| **Create and edit everything** | goals + milestones, books, quit clocks (with the why and the money saved), custom alarms, scripts, routines and steps, the evening **day review by voice**, the **day plan in one sentence**, habit felt-ratings, workout sets, counters, boosters, challenge removal, shopping clear, theme, your name, music volume, stop the focus timer, share the progress card, **open the camera** for a proof photo. |
+| **Safety with this much power** | every removal still waits for a tap-to-confirm (clearing the shopping list always asks), every data change has an **undo**, and the coach tells you what's missing instead of inventing it (not found / which one did you mean / what number?). |
+| **145 tools** | every one verified to have a real executor handler by a test; the Live and chat prompts now demand the tool be *used*, not described. |
+
+Full details in [CHANGELOG.md](https://github.com/viral-vision-media/Core/blob/main/CHANGELOG.md).
+
 ## 🆕 What v6 adds — voice that follows you, a Live coach that controls Core
 
 | | |

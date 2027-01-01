@@ -134,6 +134,11 @@ jobs:
             echo "### Changes in this build"
             git log -n 20 --pretty='- %s (`%h`)'
             echo
+            echo "### v6.1 — full control: read, create and edit everything"
+            echo "**Read everything** — 16 list_* tools (counters, goals, medicines, challenges, stakes, rewards, books, scripts, alarms, meals, journal, quit clocks, shopping, music, memory, routines), get_stats (week/month averages), get_streaks (every live streak) and search_app (one query, every collection at once)."
+            echo "**Create and edit everything** — goals + milestones, books, quit clocks, custom alarms, scripts, routines and steps, the evening day review by voice, the day plan in one sentence, habit felt-ratings, workout sets, counters, boosters, theme, the user's name, music volume, stop focus, share the progress card, open the camera for a proof photo. 145 tools total."
+            echo "**Safe by default** — removals wait for a tap-to-confirm (clearing the shopping list always asks), every data change has an undo, and the coach states what is missing instead of inventing it."
+            echo
             echo "### v6.0 — voice that follows you everywhere, a Live coach that controls Core"
             echo "**Voice stays on when you change pages** — the Live session, Voice Talk, microphone and playback live at the app root; a floating mini voice bar follows you on every other page (status, mic level, live subtitle, pause mic, interrupt, switch mode, undo, stop). The Gym's Live Mic joins the same session. Reconnects with backoff, resumes on tab return, and Pause Mic keeps the session open."
             echo "**The Live coach can act** — every Core tool is available in Live voice: it adds, updates, lists, navigates and undoes, then confirms what really happened (never \"Done!\" when nothing matched; asks which item when two match; bulk removals wait for a tap-to-confirm). It knows what page you are on, so \"mark this one done\" works. Action log with Undo."

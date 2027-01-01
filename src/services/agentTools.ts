@@ -60,7 +60,6 @@ const PARAM_HINTS: Record<string, string> = {
   label: 'string',
   hardUnlock: 'boolean',
   period: 'Morning|Evening',
-  win: 'string',
   lesson: 'string',
   gratitude: 'string',
   note: 'string',
@@ -120,6 +119,18 @@ const PARAM_HINTS: Record<string, string> = {
   // v3
   fact: 'string — one clear sentence about the user',
   factMatch: 'string (keywords of the fact to forget)',
+  pagesRead: 'number of pages just read',
+  currentPage: 'number — page now reached',
+  totalPages: 'number — total pages in the book',
+  author: 'string — book author',
+  why: 'string — the personal oath read during cravings',
+  replacement: 'string — the immediate replacement behavior',
+  dailyCost: 'number — money saved per clean day',
+  benefit: 'string — what it helps with',
+  timing: 'Morning|Afternoon|Evening|Anytime',
+  volume: 'number 0-1 (0.35 = 35%)',
+  theme: 'dark|light',
+  days: 'number of days between shampoo washes',
   rule: 'string the promise, e.g. "No sugar after 8pm"',
   penalty: 'string the consequence if broken',
   match: 'string (keywords of an existing title/rule/item)',
@@ -133,10 +144,22 @@ const PARAM_HINTS: Record<string, string> = {
   level: 'relaxed|normal|hard|extreme',
   planGoal: 'strength|fatloss|flexibility|endurance',
   planLevel: 'beginner|intermediate|advanced',
+  // v6.1
+  query: 'string — words to search for everywhere',
+  range: 'today|week|month',
+  goalMatch: 'string (keywords of an existing goal title)',
+  bookMatch: 'string (keywords of a book title)',
+  labelMatch: 'string (keywords of an alarm label)',
+  milestoneMatch: 'string (keywords of a milestone title)',
+  stepMatch: 'string (keywords of a routine step title)',
+  exerciseMatch: 'string (keywords of an exercise name)',
+  feltRating: '1-5 how it felt',
+  rating: '1-10 day rating',
+  win: 'string — the day\'s main win',
+  step: 'number — counter step size',
   // v6 — editing, reading and navigation
   newTitle: 'string new title (replaces the old one)',
   dueDate: 'YYYY-MM-DD, or "today" / "tomorrow" / "next monday" / a weekday name',
-  goalMatch: 'string (keywords of an existing goal title)',
   mealMatch: 'string (keywords of the meal description; omit = most recent meal today)',
   current: 'number new current progress',
   includeCompleted: 'boolean (default false)',
@@ -280,6 +303,60 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   tool('navigate_to', 'Open a page of the Core app described in plain words ("my tasks", "gym", "medicines", "coach", "home" …).', { page: S }, ['page']),
   enumTool('open_modal', 'Open a system dialog: the "what are you doing?" check-in card or the 90-second Panic Reset, or run a test of the wake alarm.', { modal: S }, { modal: ['checkin', 'panic', 'alarm_test'] }, ['modal']),
   tool('undo_last_action', 'Undo the most recent change the coach made (one step).', {}),
+  // ---- v6.1: read everything ----
+  tool('list_counters', 'List every counter and streak tracker with its current value, unit, step and goal.', {}),
+  tool('list_goals', 'List every goal: progress vs target, unit, due date and its milestones (done/open).', {}),
+  tool('list_medicines', 'List every medicine: dose, dose times, food rule, stock days left and enabled state.', {}),
+  tool('list_challenges', 'List challenges — active ones with day X of N and the timer, plus history (completed/failed).', {}),
+  tool('list_stakes', 'List commitment stakes: the rule, the penalty, and today\'s verdict (kept / broke / open).', {}),
+  tool('list_rewards', 'List rewards with their unlock requirement and whether each was claimed.', {}),
+  tool('list_books', 'List books: pages read vs total pages, and which one is active.', {}),
+  tool('list_scripts', 'List saved coaching scripts the voice can read aloud (title, kind, length).', {}),
+  tool('list_alarms', 'List the morning wake alarm and every custom alarm (time, label, weekdays, enabled).', {}),
+  tool('list_meals', 'List the meals logged on a date (default today) with calories and protein.', { date: S }),
+  tool('list_journal', 'List recent journal entries, newest first (win, lesson, gratitude, mood).', { limit: N }),
+  tool('list_quit_habits', 'List the quit clocks: clean days, urges beaten, money saved and the personal why.', {}),
+  tool('list_shopping', 'List the items on the shopping list.', {}),
+  tool('list_music', 'List the uploaded music tracks by name and scope — the play_music tool can play any of them by name.', {}),
+  tool('list_memory', 'List the personal facts remembered about the user, grouped by category.', {}),
+  tool('list_routines', 'List routines and their steps (minutes and done state).', {}),
+  enumTool('get_stats', 'Averages and totals over a range — habit completion %, water, sleep, workouts, focus minutes, calories, protein, screen time. Answer from the returned text.', { range: S }, { range: ['today', 'week', 'month'] }, ['range']),
+  tool('get_streaks', 'Every live streak in one text block: habits (current/best), quit clocks, bed-escape streak and challenge runs.', {}),
+  tool('search_app', 'Search everything at once — tasks, habits, reminders, medicines, goals, counters, scripts, books, memory facts, shopping items — and report exactly what matched. Use this when the user asks "do I have anything about X?".', { query: S }, ['query']),
+  // ---- v6.1: create / edit everything ----
+  tool('add_goal', 'Create a new goal with a measurable target and a due date.', { title: S, category: S, target: N, unit: S, targetDate: S, current: N }, ['title', 'target']),
+  tool('remove_goal', 'Delete a goal by matching its title (the app asks the user to confirm first).', { goalMatch: S }, ['goalMatch']),
+  tool('add_milestone', 'Add a milestone step to an existing goal.', { goalMatch: S, title: S }, ['goalMatch', 'title']),
+  tool('toggle_milestone', 'Mark one milestone of a goal as done (or open again).', { goalMatch: S, milestoneMatch: S, done: B }, ['goalMatch', 'milestoneMatch']),
+  tool('edit_counter', 'Edit an existing counter: rename it, or change its unit, goal or step size.', { titleMatch: S, newTitle: S, unit: S, goal: N, step: N }, ['titleMatch']),
+  tool('add_book', 'Add a book so reading progress can be tracked.', { title: S, author: S, totalPages: N }, ['title', 'totalPages']),
+  tool('update_book', 'Update a book: log pages read, set the current page, or mark the book completed.', { bookMatch: S, pagesRead: N, currentPage: N, completed: B }, ['bookMatch']),
+  tool('remove_book', 'Delete a book by matching its title (the app asks the user to confirm first).', { bookMatch: S }, ['bookMatch']),
+  tool('add_quit_habit', 'Start a new quit clock (smoking, nail biting, bad scroll…) with the money it saves per clean day and the personal reason why.', { title: S, category: S, dailyCost: N, why: S, replacement: S }, ['title']),
+  tool('update_quit_habit', 'Edit a quit habit: rename it, change its category, the daily cost it saves, the why-oath or the replacement behavior.', { habitMatch: S, newTitle: S, category: S, dailyCost: N, why: S, replacement: S }, ['habitMatch']),
+  tool('remove_quit_habit', 'Delete a quit clock by matching its title (the app asks the user to confirm first).', { habitMatch: S }, ['habitMatch']),
+  tool('update_custom_alarm', 'Edit a custom alarm: change its time, label, enabled state or weekdays.', { labelMatch: S, time: S, newLabel: S, enabled: B, repeatDays: A }, ['labelMatch']),
+  tool('remove_custom_alarm', 'Delete a custom alarm by matching its label (the app asks the user to confirm first).', { labelMatch: S }, ['labelMatch']),
+  tool('update_script', 'Edit a saved script: new title, new full text, kind or voice style.', { titleMatch: S, newTitle: S, text: S, kind: S, voiceStyle: S }, ['titleMatch']),
+  tool('remove_script', 'Delete a saved script by matching its title (the app asks the user to confirm first).', { titleMatch: S }, ['titleMatch']),
+  tool('add_routine', 'Create a new routine from a list of steps (each "title:minutes"). period: Morning or Evening.', { period: S, title: S, steps: A }, ['period', 'steps']),
+  tool('remove_routine_step', 'Remove one step from a routine (the app asks the user to confirm first).', { period: S, stepMatch: S }, ['period', 'stepMatch']),
+  tool('save_day_review', 'Save the evening day review by voice: rating 1-10 and the day\'s win (an optional lesson is appended).', { rating: N, win: S, lesson: S, date: S }, ['rating', 'win']),
+  tool('set_day_plan', 'Replace the day plan with a schedule. items is a JSON array of {"time":"HH:MM","title":"…","category":"Focus|Gym|Meal|Water|…"} — one line per block.', { date: S, items: A }, ['items']),
+  tool('set_habit_detail', 'Record how a habit felt today: feltRating 1-5 and a short note (shown on the habit and in Journey).', { habitMatch: S, feltRating: N, note: S }, ['habitMatch']),
+  tool('set_shampoo_cadence', 'Change how often shampoo days come (every N days, e.g. 2 or 3).', { days: N }, ['days']),
+  tool('log_workout_set', 'Log one finished exercise set: exercise name, amount (reps or seconds) and sets. Workout minutes are estimated unless given.', { exercise: S, amount: N, unit: S, sets: N, minutes: N }, ['exercise', 'amount']),
+  tool('remove_workout_log', 'Delete a saved workout set log (the app asks the user to confirm first) — for sets that were logged by mistake.', { exerciseMatch: S, date: S }, ['exerciseMatch']),
+  tool('remove_challenge', 'Delete a challenge by matching its title (the app asks the user to confirm first).', { challengeMatch: S }, ['challengeMatch']),
+  tool('clear_shopping', 'Clear the whole shopping list (the app always asks the user to confirm first).', {}),
+  tool('add_booster', 'Add a custom natural health booster (title, dose, timing, benefit).', { title: S, dose: S, timing: S, benefit: S }, ['title']),
+  tool('remove_booster', 'Delete a health booster by matching its title (the app asks the user to confirm first).', { titleMatch: S }, ['titleMatch']),
+  enumTool('toggle_theme', 'Switch the whole app between dark and light theme (no argument = flip).', { theme: S }, { theme: ['dark', 'light'] }),
+  tool('set_user_name', 'Change the name the coach calls the user.', { name: S }, ['name']),
+  tool('set_music_volume', 'Set the music volume, 0 (muted) to 1 (full).', { volume: N }, ['volume']),
+  tool('stop_focus', 'Stop the running focus timer early (the commitment lock is respected — say so if it refuses).', {}),
+  tool('share_progress_card', 'Open the shareable progress card so the user can draw and share their progress.', {}),
+  enumTool('open_capture', 'Open the camera capture sheet for a proof photo. category: Wake Up, Make Bed, Workout, Meal, Brush Teeth, Face Wash, Book Reading, Clean Room, Shampoo, Memory, Challenge, Habit, Focus, Journal, Skill, Cold Shower, Body Progress.', { category: S }, { category: ['Body Progress', 'Wake Up', 'Make Bed', 'Workout', 'Meal', 'Brush Teeth', 'Face Wash', 'Book Reading', 'Clean Room', 'Shampoo', 'Memory', 'Challenge', 'Habit', 'Focus', 'Journal', 'Skill', 'Cold Shower'] }),
 ];
 
 export type AgentToolName =
@@ -303,7 +380,20 @@ export type AgentToolName =
   // v6
   | 'update_task' | 'update_habit' | 'update_reminder' | 'update_journal' | 'edit_meal' | 'update_goal'
   | 'get_today_summary' | 'list_tasks' | 'list_habits' | 'list_reminders'
-  | 'navigate_to' | 'open_modal' | 'undo_last_action';
+  | 'navigate_to' | 'open_modal' | 'undo_last_action'
+  // v6.1 — read everything
+  | 'list_counters' | 'list_goals' | 'list_medicines' | 'list_challenges' | 'list_stakes' | 'list_rewards'
+  | 'list_books' | 'list_scripts' | 'list_alarms' | 'list_meals' | 'list_journal' | 'list_quit_habits'
+  | 'list_shopping' | 'list_music' | 'list_memory' | 'list_routines' | 'get_stats' | 'get_streaks' | 'search_app'
+  // v6.1 — create / edit everything
+  | 'add_goal' | 'remove_goal' | 'add_milestone' | 'toggle_milestone' | 'edit_counter'
+  | 'add_book' | 'update_book' | 'remove_book'
+  | 'add_quit_habit' | 'update_quit_habit' | 'remove_quit_habit'
+  | 'update_custom_alarm' | 'remove_custom_alarm' | 'update_script' | 'remove_script'
+  | 'add_routine' | 'remove_routine_step' | 'save_day_review' | 'set_day_plan' | 'set_habit_detail'
+  | 'set_shampoo_cadence' | 'log_workout_set' | 'remove_workout_log' | 'remove_challenge' | 'clear_shopping'
+  | 'add_booster' | 'remove_booster' | 'toggle_theme' | 'set_user_name' | 'set_music_volume'
+  | 'stop_focus' | 'share_progress_card' | 'open_capture';
 
 /** Every tool name the model is allowed to call — used to validate model output. */
 export const AGENT_TOOL_NAMES = new Set<string>(AGENT_TOOLS.map((t) => t.name));

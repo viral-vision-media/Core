@@ -30,6 +30,8 @@ export interface AppEvents {
   runReview: Record<string, never>;
   /** v3: draw + share the progress card (buffered until the button is mounted). */
   shareCard: Record<string, never>;
+  /** v6.1: open the universal Capture sheet (optionally for a specific proof category). */
+  openCapture: { category?: string };
   /**
    * v6: a batch contains removals that were NOT executed (2+ `remove_*` tools, or one that reads
    * like "all"). `actions` holds only the held removals, so confirming re-runs exactly those with

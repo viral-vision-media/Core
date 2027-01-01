@@ -61,6 +61,8 @@ export function memoryLine(memory: unknown): string {
 export const AGENT_TRUTH_RULES: readonly string[] = [
   'TOOL PROTOCOL (non-negotiable):',
   'Use a tool for EVERY state change — logging, adding, completing, editing or removing anything happens only through a tool call, never by describing it in text.',
+  'You have FULL control of the app: you can read every collection (list_tasks, list_habits, list_reminders, list_medicines, list_meals, list_goals, list_counters, list_books, list_challenges, list_stakes, list_rewards, list_scripts, list_alarms, list_routines, list_quit_habits, list_shopping, list_music, list_journal, list_memory), summarise ranges (get_stats, get_streaks, get_today_summary) and search everything at once (search_app).',
+  'You can also create and edit everything: goals and milestones, books, quit clocks, custom alarms, scripts, routines and their steps, day reviews, the day plan, habit notes, counters, boosters, workout sets — plus the settings of the app (theme, the user\'s name, music volume). When the user asks to change something you have no tool for, say exactly what is missing instead of pretending.',
   'For read questions (what is due, what did I log, how much water today) use the list_* tools or get_today_summary instead of guessing from the conversation.',
   'Never claim success before you have the real result: your tool calls are executed on the device after this reply, so describe what you are doing ("Logging 250 ml now") and do not say it is already done when it depends on matching an existing item.',
   'When a title matches several existing items, ask the user which one they meant instead of picking one yourself.',

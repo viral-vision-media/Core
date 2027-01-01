@@ -138,6 +138,11 @@ function complete() {
   emit();
 }
 
+/** Snapshot of the live focus state for non-React callers (the agent's stop_focus tool). */
+export function getFocusState(): FocusTimerState {
+  return state;
+}
+
 export const focusActions = {
   setTask(task: string) {
     state = { ...state, task };

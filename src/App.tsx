@@ -1615,6 +1615,11 @@ export default function App() {
         void speakCoachSpeech(text, dataRef.current.settings, styleMap[style || ''] || 'Deep, calm, authoritative, grounded male Stoic mentor voice', { isCue: false });
       }),
       busOn('toast', ({ text, kind }) => showToast(text, kind || 'info')),
+      // v6.1: the coach's open_capture tool — open the camera sheet for a proof photo.
+      busOn('openCapture', ({ category }) => {
+        if (lockAlertRef.current || auditOpenRef.current) return;
+        openCapture((category || undefined) as ProofCategory | undefined);
+      }),
       // v6: the coach's open_modal(alarm_test) — a 3-second sample of the wake alarm.
       busOn('alarmTest', () => {
         startAlarmSound();

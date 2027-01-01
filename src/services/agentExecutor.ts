@@ -38,6 +38,10 @@ import type {
   ScriptKind,
   Stake,
   Strictness,
+  CustomAlarm,
+  DayPlanItem,
+  GoalCategory,
+  Script,
   Task,
   TaskPriority,
   UserSettings,
@@ -45,9 +49,11 @@ import type {
 import { activeChallenges, CHALLENGE_TEMPLATES, evaluateChallenge, MAX_ACTIVE_CHALLENGES, templateById } from '../utils/challengeEngine';
 import type { useCoreStore } from '../store/useCoreStore';
 import { AGENT_TOOL_NAMES, type AgentAction, type AgentToolName } from '../services/agentTools';
-import { focusActions } from '../utils/focusTimer';
+import { focusActions, getFocusState } from '../utils/focusTimer';
 import { playByRequest, stopMusic } from '../utils/music';
-import { emit } from '../utils/appBus';
+import { emit, emitWhenReady } from '../utils/appBus';
+import { habitStreak } from '../utils/recurrence';
+import { setMusicVolume } from '../utils/music';
 import { adherence, dosesForDate, normalizeHhmmList, stockDaysLeft } from '../utils/medicines';
 import { addDays, createId, emptyDailyMetrics, fromDateKey, keyDiffDays, toDateKey, weekStartKey } from '../utils/date';
 import { getRandomStoicQuote } from '../data/stoic';
@@ -346,6 +352,17 @@ const REMOVAL_THINGS: Record<string, string> = {
   remove_medicine: 'medicine',
   remove_stake: 'stake',
   remove_shopping: 'shopping item',
+  // v6.1
+  remove_goal: 'goal',
+  remove_book: 'book',
+  remove_quit_habit: 'quit clock',
+  remove_custom_alarm: 'alarm',
+  remove_script: 'script',
+  remove_routine_step: 'routine step',
+  remove_workout_log: 'workout log',
+  remove_challenge: 'challenge',
+  remove_booster: 'booster',
+  clear_shopping: 'shopping list',
 };
 
 function isRemoval(name: unknown): boolean {
@@ -355,7 +372,7 @@ function isRemoval(name: unknown): boolean {
 /** The title/query a removal action was given. */
 function removalQuery(action: AgentAction): string {
   const a = action.args || {};
-  return String(a.titleMatch ?? a.match ?? a.nameMatch ?? '').trim();
+  return String(a.titleMatch ?? a.match ?? a.nameMatch ?? a.goalMatch ?? a.bookMatch ?? a.habitMatch ?? a.labelMatch ?? a.stepMatch ?? a.exerciseMatch ?? a.challengeMatch ?? '').trim();
 }
 
 /** Reads like "all" / "everything" / "clear" — a removal that could wipe a whole list. */
@@ -368,7 +385,7 @@ export function looksLikeRemoveAll(query: string): boolean {
 /** True when a batch needs the user's confirmation before any removal runs: 2+ `remove_*` tools, or one whose query reads like "all". */
 export function needsConfirmation(actions: AgentAction[]): boolean {
   const removals = (actions || []).filter((a) => a && isRemoval(a.name));
-  return removals.length >= 2 || removals.some((a) => looksLikeRemoveAll(removalQuery(a)));
+  return removals.length >= 2 || removals.some((a) => a.name === 'clear_shopping' || looksLikeRemoveAll(removalQuery(a)));
 }
 
 function pendingLabel(removals: AgentAction[]): string {
@@ -1958,6 +1975,710 @@ const HANDLERS: Record<AgentToolName, Handler> = {
     const hit = hits[0];
     store.removeShoppingItem(hit);
     return mutate(ctx, `Removed: ${hit}`, `Restored ${hit} on the list`, () => store.addShoppingItem(hit));
+  },
+
+  // ---- v6.1: read everything ----
+  list_counters: (ctx) => {
+    const counters = ctx.data.counters;
+    if (!counters.length) return ok(ctx.name, 'No counters yet.', { output: 'No counters yet. Create one with add_counter.' });
+    const output = counters.map((c) => `• ${c.title}: ${c.value} ${c.unit}${c.goal ? ` (goal ${c.goal})` : ''}${c.kind === 'streak' ? ', streak' : `, step ${c.step}`}`).join('\n');
+    return ok(ctx.name, `${counters.length} counter${counters.length === 1 ? '' : 's'}`, { output });
+  },
+  list_goals: (ctx) => {
+    const goals = ctx.data.goals || [];
+    if (!goals.length) return ok(ctx.name, 'No goals yet.', { output: 'No goals yet. Create one with add_goal.' });
+    const lines = goals.map((g) => {
+      const ms = g.milestones?.length ? `; milestones: ${g.milestones.map((m) => `${m.done ? '✓' : '○'} ${m.title}`).join(', ')}` : '';
+      return `• ${g.title}: ${g.current}/${g.target} ${g.unit}, due ${dueLabel(g.targetDate, ctx.today)}, ${g.category}${ms}`;
+    });
+    return ok(ctx.name, `${goals.length} goal${goals.length === 1 ? '' : 's'}`, { output: lines.join('\n') });
+  },
+  list_medicines: (ctx) => {
+    const meds = ctx.data.medicines || [];
+    if (!meds.length) return ok(ctx.name, 'No medicines yet.', { output: 'No medicines scheduled.' });
+    const lines = meds.map((m) => {
+      const stock = stockDaysLeft(m);
+      return `• ${m.name} (${m.dose}): ${m.times.join(', ')} daily, ${m.foodTiming} food${m.enabled ? '' : ', DISABLED'}${stock !== null ? `, stock ${stock} day${stock === 1 ? '' : 's'} left` : ''}`;
+    });
+    return ok(ctx.name, `${meds.length} medicine${meds.length === 1 ? '' : 's'}`, { output: lines.join('\n') });
+  },
+  list_challenges: (ctx) => {
+    const all = ctx.data.challenges || [];
+    if (!all.length) return ok(ctx.name, 'No challenges yet.', { output: 'No challenges yet. start_challenge begins one today.' });
+    const lines = all.map((c) => {
+      const p = evaluateChallenge(c, ctx.today);
+      const state = c.status === 'active' ? `day ${p.daysDone} of ${c.days} done` : c.status;
+      return `• ${c.title}: ${state}${c.status === 'active' ? `, started ${c.startDate}` : ''} (${c.mode})`;
+    });
+    return ok(ctx.name, `${all.length} challenge${all.length === 1 ? '' : 's'}`, { output: lines.join('\n') });
+  },
+  list_stakes: (ctx) => {
+    const { data, today } = ctx;
+    const stakes = data.stakes || [];
+    if (!stakes.length) return ok(ctx.name, 'No stakes yet.', { output: 'No commitment stakes. add_stake creates one.' });
+    const todayLog = data.stakeLogs?.[today] || {};
+    const lines = stakes.map((st) => `• "${st.rule}" → penalty: ${st.penalty}. Today: ${todayLog[st.id] ? todayLog[st.id] : 'not judged yet'}${st.active ? '' : ' (inactive)'}`);
+    return ok(ctx.name, `${stakes.length} stake${stakes.length === 1 ? '' : 's'}`, { output: lines.join('\n') });
+  },
+  list_rewards: (ctx) => {
+    const rewards = ctx.data.rewards || [];
+    if (!rewards.length) return ok(ctx.name, 'No rewards yet.', { output: 'No rewards set. add_reward creates one.' });
+    const lines = rewards.map((r) => `• ${r.title}: needs ${r.requirementValue} ${r.requirementType}${r.subject ? ` (${r.subject})` : ''}${r.claimed ? ' — CLAIMED' : ' — unclaimed'}`);
+    return ok(ctx.name, `${rewards.length} reward${rewards.length === 1 ? '' : 's'}`, { output: lines.join('\n') });
+  },
+  list_books: (ctx) => {
+    const books = ctx.data.books || [];
+    if (!books.length) return ok(ctx.name, 'No books yet.', { output: 'No books tracked. add_book adds one.' });
+    const lines = books.map((b) => `• ${b.title} by ${b.author || 'unknown'}: page ${b.currentPage}/${b.totalPages}${b.completed ? ' — COMPLETED' : b.currentPage > 0 ? '' : ' (not started)'}`);
+    return ok(ctx.name, `${books.length} book${books.length === 1 ? '' : 's'}`, { output: lines.join('\n') });
+  },
+  list_scripts: (ctx) => {
+    const scripts = ctx.data.scripts || [];
+    if (!scripts.length) return ok(ctx.name, 'No scripts yet.', { output: 'No saved scripts. save_script writes one for the voice to read.' });
+    const lines = scripts.map((x) => `• "${x.title}" (${x.kind}, ~${x.durationMin} min${x.playCount ? `, played ${x.playCount}×` : ''})`);
+    return ok(ctx.name, `${scripts.length} script${scripts.length === 1 ? '' : 's'}`, { output: lines.join('\n') });
+  },
+  list_alarms: (ctx) => {
+    const { data } = ctx;
+    const wake = `• Wake alarm: ${data.settings.alarmEnabled ? `ON at ${data.settings.wakeTime}` : 'OFF'}${data.settings.alarmLabel ? ` — ${data.settings.alarmLabel}` : ''}`;
+    const custom = (data.customAlarms || []).map((x) => `• ${x.label}: ${x.time} (${daysLabel(x.repeatDays)})${x.enabled ? '' : ' — disabled'}`);
+    return ok(ctx.name, `${(data.customAlarms || []).length + 1} alarm${custom.length ? 's' : ''}`, { output: [wake, ...custom].join('\n') });
+  },
+  list_meals: (ctx) => {
+    const { a, data } = ctx;
+    const date = isIsoDate(a.date) ? String(a.date) : ctx.today;
+    const meals = (data.meals || []).filter((m) => m.date === date);
+    if (!meals.length) return ok(ctx.name, `No meals logged on ${date}.`, { output: `No meals logged on ${date}.` });
+    const cal = meals.reduce((s, m) => s + (m.calories || 0), 0);
+    const prot = meals.reduce((s, m) => s + (m.proteinGrams || 0), 0);
+    const lines = meals.map((m) => `• ${m.type}: ${m.description}${m.calories ? ` (${m.calories} kcal${m.proteinGrams ? `, ${m.proteinGrams}g protein` : ''})` : ''}`);
+    return ok(ctx.name, `${meals.length} meal${meals.length === 1 ? '' : 's'} on ${date}`, { output: `${lines.join('\n')}\nTotal: ${cal} kcal, ${prot}g protein` });
+  },
+  list_journal: (ctx) => {
+    const limit = Math.round(clamp(ctx.a.limit, 1, 20, 5));
+    const entries = (ctx.data.journal || []).slice(0, limit);
+    if (!entries.length) return ok(ctx.name, 'No journal entries yet.', { output: 'No journal entries yet.' });
+    const lines = entries.map((j) => `• ${j.date}${j.mood ? ` (mood ${j.mood}/5)` : ''}${j.win ? ` — win: ${j.win}` : ''}${j.lesson ? `; lesson: ${j.lesson}` : ''}${j.gratitude ? `; grateful: ${j.gratitude}` : ''}`);
+    return ok(ctx.name, `${entries.length} journal entr${entries.length === 1 ? 'y' : 'ies'}`, { output: lines.join('\n') });
+  },
+  list_quit_habits: (ctx) => {
+    const quits = ctx.data.quitHabits || [];
+    if (!quits.length) return ok(ctx.name, 'No quit clocks yet.', { output: 'No quit clocks. add_quit_habit starts one.' });
+    const lines = quits.map((q) => {
+      const days = ((Date.now() - new Date(q.startedAt).getTime()) / 86400000).toFixed(1);
+      return `• ${q.title}: ${days} days clean, ${q.cravingsDefeated} urges beaten, $${(Number(days) * (q.dailyCost || 0)).toFixed(2)} saved${q.why ? ` — why: ${q.why}` : ''}`;
+    });
+    return ok(ctx.name, `${quits.length} quit clock${quits.length === 1 ? '' : 's'}`, { output: lines.join('\n') });
+  },
+  list_shopping: (ctx) => {
+    const items = ctx.data.shopping || [];
+    if (!items.length) return ok(ctx.name, 'The shopping list is empty.', { output: 'The shopping list is empty.' });
+    return ok(ctx.name, `${items.length} item${items.length === 1 ? '' : 's'}`, { output: items.map((x) => `• ${x}`).join('\n') });
+  },
+  list_music: (ctx) => {
+    const tracks = ctx.data.musicTracks || [];
+    const lines = tracks.length ? tracks.map((t) => `• "${t.name}" (${t.scope})`) : ['No uploaded tracks.'];
+    lines.push('Procedural mixes always available: epic (workout), calm (meditation), focus, sleep — play_music can start any of them.');
+    return ok(ctx.name, `${tracks.length} track${tracks.length === 1 ? '' : 's'}`, { output: lines.join('\n') });
+  },
+  list_memory: (ctx) => {
+    const mem = ctx.data.agentMemory || [];
+    if (!mem.length) return ok(ctx.name, 'Nothing remembered yet.', { output: 'No personal facts remembered yet. remember_fact saves one.' });
+    const lines = mem.map((e) => `• [${e.category}] ${e.fact}`);
+    return ok(ctx.name, `${mem.length} remembered fact${mem.length === 1 ? '' : 's'}`, { output: lines.join('\n') });
+  },
+  list_routines: (ctx) => {
+    const routines = ctx.data.routines;
+    if (!routines.length) return ok(ctx.name, 'No routines yet.', { output: 'No routines. build_routine or add_routine creates one.' });
+    const blocks = routines.map((r) => `• ${r.title} (${r.period}):\n${r.steps.map((st) => `   ${st.done ? '✓' : '○'} ${st.title} — ${st.minutes} min`).join('\n')}`);
+    return ok(ctx.name, `${routines.length} routine${routines.length === 1 ? '' : 's'}`, { output: blocks.join('\n') });
+  },
+  get_stats: (ctx) => {
+    const { a, data, today } = ctx;
+    const range = ['week', 'month'].includes(String(a.range)) ? (String(a.range) as 'week' | 'month') : 'today';
+    const n = range === 'today' ? 1 : range === 'week' ? 7 : 30;
+    const keys: string[] = [];
+    for (let i = n - 1; i >= 0; i--) keys.push(addDays(today, -i));
+    const logs = keys.map((k) => data.dailyLogs[k]).filter(Boolean);
+    const avg = (sel: (m: DailyMetrics) => number | undefined) => {
+      const vals = logs.map(sel).filter((v): v is number => typeof v === 'number' && v > 0);
+      return vals.length ? round1(vals.reduce((s, v) => s + v, 0) / vals.length) : 0;
+    };
+    const sum = (sel: (m: DailyMetrics) => number | undefined) => logs.reduce((s, m) => s + (sel(m) || 0), 0);
+    const meals = (data.meals || []).filter((m) => keys.includes(m.date));
+    const cal = Math.round(meals.reduce((s, m) => s + (m.calories || 0), 0) / (range === 'today' ? 1 : n));
+    const prot = Math.round(meals.reduce((s, m) => s + (m.proteinGrams || 0), 0) / (range === 'today' ? 1 : n));
+    let habitPct = 0;
+    if (data.habits.length) {
+      const done = keys.reduce((acc, k) => acc + data.habits.filter((h) => isHabitCompleteOn(h, data.habitLogs, k)).length, 0);
+      habitPct = Math.round((done / (data.habits.length * n)) * 100);
+    }
+    const stats = outcomeStats(data.reminderLogs, keys[0], today);
+    const output = [
+      `${range === 'today' ? 'Today' : range === 'week' ? 'Last 7 days' : 'Last 30 days'}:`,
+      `Habits completed: ${habitPct}%`,
+      `Water: ${range === 'today' ? sum((m) => m.waterMl) + ' ml' : avg((m) => m.waterMl) + ' ml/day avg'}`,
+      `Sleep: ${avg((m) => m.sleepHours)}h avg`,
+      `Workout: ${Math.round(sum((m) => m.workoutMinutes))} min total`,
+      `Focus: ${Math.round(sum((m) => m.focusMinutes))} min total`,
+      `Screen time: ${avg((m) => m.screenTimeHours)}h avg`,
+      `Calories: ~${cal} kcal/day, protein ~${prot}g/day`,
+      `Reminders: ${stats.done} done, ${stats.missed} missed`,
+    ].join('\n');
+    return ok(ctx.name, `${range} stats`, { output });
+  },
+  get_streaks: (ctx) => {
+    const { data, today } = ctx;
+    const lines: string[] = [];
+    data.habits.forEach((h) => {
+      const st = habitStreak(h, data.habitLogs, today);
+      if (st.current > 0 || st.best > 0) lines.push(`• ${h.title}: ${st.current} day${st.current === 1 ? '' : 's'} current (best ${st.best})`);
+    });
+    (data.quitHabits || []).forEach((q) => {
+      const days = ((Date.now() - new Date(q.startedAt).getTime()) / 86400000).toFixed(1);
+      lines.push(`• ${q.title}: ${days} days clean (best ${q.bestStreak || 0})`);
+    });
+    if (data.bedEscape?.bedEscapeStreak) lines.push(`• Bed-escape streak: ${data.bedEscape.bedEscapeStreak} days`);
+    activeChallenges(data.challenges).forEach((c) => {
+      const p = evaluateChallenge(c, today);
+      lines.push(`• ${c.title}: day ${p.daysDone} of ${c.days}`);
+    });
+    const output = lines.length ? lines.join('\n') : 'No active streaks yet — the first day of everything starts today.';
+    return ok(ctx.name, 'live streaks', { output });
+  },
+  search_app: (ctx) => {
+    const q = text(ctx.a.query, 120);
+    if (!q) return invalid(ctx.name, 'What should I search for?');
+    const { data } = ctx;
+    const sections: string[] = [];
+    const add = (label: string, hits: string[]) => {
+      if (hits.length) sections.push(`${label}: ${hits.slice(0, 6).join(' | ')}${hits.length > 6 ? ` (+${hits.length - 6} more)` : ''}`);
+    };
+    add('Tasks', matchAll(data.tasks, (t) => t.title, q).map((t) => t.title));
+    add('Habits', matchAll(data.habits, (h) => h.title, q).map((h) => h.title));
+    add('Reminders', matchAll(data.reminders, (r) => r.title, q).map((r) => r.title));
+    add('Medicines', matchAll(data.medicines || [], (m) => m.name, q).map((m) => m.name));
+    add('Goals', matchAll(data.goals || [], (g) => g.title, q).map((g) => g.title));
+    add('Counters', matchAll(data.counters, (c) => c.title, q).map((c) => c.title));
+    add('Scripts', matchAll(data.scripts || [], (x) => x.title, q).map((x) => x.title));
+    add('Books', matchAll(data.books || [], (b) => b.title, q).map((b) => b.title));
+    add('Challenges', matchAll(data.challenges || [], (c) => c.title, q).map((c) => c.title));
+    add('Stakes', matchAll(data.stakes || [], (st) => st.rule, q).map((st) => st.rule));
+    add('Memory', matchAll(data.agentMemory || [], (e) => e.fact, q).map((e) => e.fact));
+    add('Shopping', matchAll(data.shopping || [], (x) => x, q));
+    if (!sections.length) return fail(ctx.name, 'not_found', `Nothing in the app matches "${q}".`);
+    return ok(ctx.name, `Found matches for "${q}"`, { output: sections.join('\n') });
+  },
+
+  // ---- v6.1: create / edit everything ----
+  add_goal: (ctx) => {
+    const { a, store, today } = ctx;
+    const title = text(a.title, 120);
+    const target = num(a.target);
+    if (!title) return invalid(ctx.name, 'What is the goal?');
+    if (target === undefined || target <= 0) return invalid(ctx.name, `What is the target number for "${title}" (e.g. 10 km, 50 pages)?`);
+    const categories: GoalCategory[] = ['Health', 'Career', 'Learning', 'Finance', 'Personal'];
+    const category = categories.includes(a.category as GoalCategory) ? (a.category as GoalCategory) : 'Personal';
+    const due = resolveDueDate(a.targetDate, today) || { key: addDays(today, 30), label: 'in 30 days' };
+    store.addGoal({ title, category, targetDate: due.key, current: Math.max(0, num(a.current) ?? 0), target: Math.max(1, target), unit: text(a.unit, 20) || 'times', milestones: [] });
+    const box = { id: '' };
+    readBack(store, (prev) => {
+      const g = prev.goals[0];
+      if (g && g.title === title && !box.id) box.id = g.id;
+    });
+    return mutate(ctx, `Goal set: ${title} — ${Math.max(0, num(a.current) ?? 0)}/${target} ${text(a.unit, 20) || 'times'}, due ${due.label}`, 'Removed the goal', () => {
+      notReadyUnless(box.id);
+      store.deleteGoal(box.id);
+    });
+  },
+  remove_goal: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.goals || [], (g) => g.title, a.goalMatch, 'goal');
+    if ('failure' in picked) return picked.failure;
+    const g = picked.item;
+    store.deleteGoal(g.id);
+    return mutate(ctx, `Removed goal: ${g.title}`, `Restored goal: ${g.title}`, () => patchData(store, (prev) => (prev.goals.some((x) => x.id === g.id) ? prev : { ...prev, goals: [g, ...prev.goals] })));
+  },
+  add_milestone: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.goals || [], (g) => g.title, a.goalMatch, 'goal');
+    if ('failure' in picked) return picked.failure;
+    const title = text(a.title, 120);
+    if (!title) return invalid(ctx.name, 'What is the milestone?');
+    const goal = picked.item;
+    store.addMilestone(goal.id, title);
+    const box = { id: '' };
+    readBack(store, (prev) => {
+      const g = prev.goals.find((x) => x.id === goal.id);
+      const m = g?.milestones?.[(g.milestones?.length || 1) - 1];
+      if (m && m.title === title) box.id = m.id;
+    });
+    return mutate(ctx, `Milestone on "${goal.title}": ${title}`, 'Removed the milestone', () => {
+      notReadyUnless(box.id);
+      patchData(store, (prev) => ({ ...prev, goals: prev.goals.map((g) => (g.id === goal.id ? { ...g, milestones: (g.milestones || []).filter((m) => m.id !== box.id) } : g)) }));
+    });
+  },
+  toggle_milestone: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.goals || [], (g) => g.title, a.goalMatch, 'goal');
+    if ('failure' in picked) return picked.failure;
+    const goal = picked.item;
+    const mp = pick(ctx.name, goal.milestones || [], (m) => m.title, a.milestoneMatch, 'milestone');
+    if ('failure' in mp) return mp.failure;
+    const m = mp.item;
+    const done = bool(a.done, !m.done);
+    store.toggleMilestone(goal.id, m.id);
+    return mutate(ctx, `${done ? 'Milestone done' : 'Milestone reopened'}: ${m.title}`, `${done ? 'Reopened' : 'Completed'} milestone: ${m.title}`, () => store.toggleMilestone(goal.id, m.id));
+  },
+  edit_counter: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.counters, (c) => c.title, a.titleMatch, 'counter');
+    if ('failure' in picked) return picked.failure;
+    const c = picked.item;
+    const patch: Partial<typeof c> = {};
+    const changes: string[] = [];
+    const newTitle = text(a.newTitle, 80);
+    if (newTitle && newTitle !== c.title) {
+      patch.title = newTitle;
+      changes.push(`title → "${newTitle}"`);
+    }
+    const unit = text(a.unit, 20);
+    if (unit && unit !== c.unit) {
+      patch.unit = unit;
+      changes.push(`unit → ${unit}`);
+    }
+    const goal = num(a.goal);
+    if (goal !== undefined && goal !== c.goal) {
+      patch.goal = Math.max(1, Math.round(goal));
+      changes.push(`goal → ${Math.max(1, Math.round(goal))}`);
+    }
+    const step = num(a.step);
+    if (step !== undefined && step !== c.step) {
+      patch.step = clamp(step, 1, 1000, 1);
+      changes.push(`step → ${clamp(step, 1, 1000, 1)}`);
+    }
+    if (!changes.length) return invalid(ctx.name, `Nothing to change on "${c.title}" — give a new title, unit, goal or step.`);
+    const prev = { ...c };
+    patchData(store, (p) => ({ ...p, counters: p.counters.map((x) => (x.id === c.id ? { ...x, ...patch } : x)) }));
+    return mutate(ctx, `Updated counter: ${changes.join(', ')}`, `Restored counter "${c.title}"`, () => patchData(store, (p) => ({ ...p, counters: p.counters.map((x) => (x.id === c.id ? prev : x)) })));
+  },
+  add_book: (ctx) => {
+    const { a, store } = ctx;
+    const title = text(a.title, 120);
+    const totalPages = num(a.totalPages);
+    if (!title) return invalid(ctx.name, 'What is the book called?');
+    if (totalPages === undefined || totalPages < 1) return invalid(ctx.name, `How many pages does "${title}" have?`);
+    store.addBook(title, text(a.author, 80) || 'Unknown', Math.round(clamp(totalPages, 1, 20000, 100)));
+    const box = { id: '' };
+    readBack(store, (prev) => {
+      const b = prev.books?.[0];
+      if (b && b.title === title) box.id = b.id;
+    });
+    return mutate(ctx, `Book added: ${title} (${Math.round(clamp(totalPages, 1, 20000, 100))} pages)`, 'Removed the book', () => {
+      notReadyUnless(box.id);
+      store.deleteBook(box.id);
+    });
+  },
+  update_book: (ctx) => {
+    const { a, store, today } = ctx;
+    const books = ctx.data.books || [];
+    const match = text(a.bookMatch, 80);
+    const picked = match ? pick(ctx.name, books, (b) => b.title, match, 'book') : { item: books.find((b) => !b.completed) || books[0] } as Picked<(typeof books)[number]>;
+    if ('failure' in picked) return picked.failure;
+    if (!picked.item) return fail(ctx.name, 'not_found', 'No books tracked yet — add_book creates one.');
+    const b = picked.item;
+    const changes: string[] = [];
+    const pages = num(a.pagesRead);
+    if (pages !== undefined && pages > 0) {
+      store.logBookPages(b.id, Math.round(clamp(pages, 1, 500, 1)), today);
+      changes.push(`+${Math.round(clamp(pages, 1, 500, 1))} pages`);
+    }
+    const patch: Partial<typeof b> = {};
+    const currentPage = num(a.currentPage);
+    if (currentPage !== undefined && currentPage !== b.currentPage) {
+      patch.currentPage = Math.round(clamp(currentPage, 0, b.totalPages, 0));
+      changes.push(`page ${patch.currentPage}`);
+    }
+    const completed = a.completed === undefined ? undefined : bool(a.completed, true);
+    if (completed !== undefined && completed !== b.completed) {
+      patch.completed = completed;
+      if (completed) patch.currentPage = b.totalPages;
+      changes.push(completed ? 'completed' : 'reopened');
+    }
+    if (!changes.length) return invalid(ctx.name, `Nothing to change on "${b.title}" — give pagesRead, currentPage or completed.`);
+    const prev = { ...b };
+    if (Object.keys(patch).length) patchData(store, (p) => ({ ...p, books: (p.books || []).map((x) => (x.id === b.id ? { ...x, ...patch } : x)) }));
+    return mutate(ctx, `${b.title}: ${changes.join(', ')}`, `Restored "${b.title}"`, () => patchData(store, (p) => ({ ...p, books: (p.books || []).map((x) => (x.id === b.id ? prev : x)) })));
+  },
+  remove_book: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.books || [], (b) => b.title, a.bookMatch, 'book');
+    if ('failure' in picked) return picked.failure;
+    const b = picked.item;
+    store.deleteBook(b.id);
+    return mutate(ctx, `Removed book: ${b.title}`, `Restored book: ${b.title}`, () => patchData(store, (prev) => (prev.books?.some((x) => x.id === b.id) ? prev : { ...prev, books: [b, ...(prev.books || [])] })));
+  },
+  add_quit_habit: (ctx) => {
+    const { a, store } = ctx;
+    const title = text(a.title, 80);
+    if (!title) return invalid(ctx.name, 'What habit are you quitting?');
+    const categories: Array<QuitHabit['category']> = ['Smoking', 'Nail Biting', 'TV', 'Bad Scroll', 'Substance', 'Other'];
+    const category = categories.includes(a.category as QuitHabit['category']) ? (a.category as QuitHabit['category']) : 'Other';
+    store.addQuitHabit({ title, category, dailyCost: Math.max(0, num(a.dailyCost) ?? 0), dailyMinutesWasted: 0, why: text(a.why, 300), replacement: text(a.replacement, 200) });
+    const box = { id: '' };
+    readBack(store, (prev) => {
+      const q = prev.quitHabits?.[0];
+      if (q && q.title === title) box.id = q.id;
+    });
+    return mutate(ctx, `Quit clock started: ${title} — day one starts now`, 'Removed the quit clock', () => {
+      notReadyUnless(box.id);
+      store.deleteQuitHabit(box.id);
+    });
+  },
+  update_quit_habit: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.quitHabits || [], (q) => q.title, a.habitMatch, 'quit habit');
+    if ('failure' in picked) return picked.failure;
+    const q = picked.item;
+    const patch: Partial<QuitHabit> = {};
+    const changes: string[] = [];
+    const newTitle = text(a.newTitle, 80);
+    if (newTitle && newTitle !== q.title) {
+      patch.title = newTitle;
+      changes.push(`title → "${newTitle}"`);
+    }
+    const categories: Array<QuitHabit['category']> = ['Smoking', 'Nail Biting', 'TV', 'Bad Scroll', 'Substance', 'Other'];
+    if (categories.includes(a.category as QuitHabit['category']) && a.category !== q.category) {
+      patch.category = a.category as QuitHabit['category'];
+      changes.push(`category → ${a.category}`);
+    }
+    const cost = num(a.dailyCost);
+    if (cost !== undefined && cost !== q.dailyCost) {
+      patch.dailyCost = Math.max(0, round1(cost));
+      changes.push(`saves $${Math.max(0, round1(cost))}/day`);
+    }
+    const why = text(a.why, 300);
+    if (why && why !== q.why) {
+      patch.why = why;
+      changes.push('new why');
+    }
+    const replacement = text(a.replacement, 200);
+    if (replacement && replacement !== q.replacement) {
+      patch.replacement = replacement;
+      changes.push('new replacement behavior');
+    }
+    if (!changes.length) return invalid(ctx.name, `Nothing to change on "${q.title}" — give a new title, category, daily cost, why or replacement.`);
+    const prev = { ...q };
+    store.updateQuitHabit(q.id, patch);
+    return mutate(ctx, `Updated "${q.title}": ${changes.join(', ')}`, `Restored "${q.title}"`, () => store.updateQuitHabit(q.id, prev));
+  },
+  remove_quit_habit: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.quitHabits || [], (q) => q.title, a.habitMatch, 'quit habit');
+    if ('failure' in picked) return picked.failure;
+    const q = picked.item;
+    store.deleteQuitHabit(q.id);
+    return mutate(ctx, `Removed quit clock: ${q.title}`, `Restored quit clock: ${q.title}`, () => patchData(store, (prev) => (prev.quitHabits?.some((x) => x.id === q.id) ? prev : { ...prev, quitHabits: [q, ...(prev.quitHabits || [])] })));
+  },
+  update_custom_alarm: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.customAlarms || [], (x) => x.label, a.labelMatch, 'alarm');
+    if ('failure' in picked) return picked.failure;
+    const alm = picked.item;
+    const patch: Partial<CustomAlarm> = {};
+    const changes: string[] = [];
+    if (a.time !== undefined && a.time !== null && a.time !== '') {
+      const t = toHhmm(a.time);
+      if (!t) return invalid(ctx.name, `I couldn't read the time "${text(a.time, 40)}" — say "7:30" or "19:00".`);
+      if (t !== alm.time) {
+        patch.time = t;
+        changes.push(`time → ${t}`);
+      }
+    }
+    const newLabel = text(a.newLabel, 80);
+    if (newLabel && newLabel !== alm.label) {
+      patch.label = newLabel;
+      changes.push(`label → "${newLabel}"`);
+    }
+    if (a.enabled !== undefined && a.enabled !== null && a.enabled !== '') {
+      const enabled = bool(a.enabled, !alm.enabled);
+      if (enabled !== alm.enabled) {
+        patch.enabled = enabled;
+        changes.push(enabled ? 'enabled' : 'disabled');
+      }
+    }
+    const days = weekdayList(a.repeatDays);
+    if (days && JSON.stringify([...(days || [])].sort()) !== JSON.stringify([...(alm.repeatDays || [])].sort())) {
+      patch.repeatDays = days;
+      changes.push(`days → ${daysLabel(days)}`);
+    }
+    if (!changes.length) return invalid(ctx.name, `Nothing to change on "${alm.label}" — give a time, new label, enabled state or weekdays.`);
+    const prev = { ...alm };
+    store.updateCustomAlarm(alm.id, patch);
+    return mutate(ctx, `Updated alarm: ${changes.join(', ')}`, `Restored alarm "${alm.label}"`, () => store.updateCustomAlarm(alm.id, prev));
+  },
+  remove_custom_alarm: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.customAlarms || [], (x) => x.label, a.labelMatch, 'alarm');
+    if ('failure' in picked) return picked.failure;
+    const alm = picked.item;
+    store.deleteCustomAlarm(alm.id);
+    return mutate(ctx, `Removed alarm: ${alm.label}`, `Restored alarm: ${alm.label}`, () => patchData(store, (prev) => (prev.customAlarms?.some((x) => x.id === alm.id) ? prev : { ...prev, customAlarms: [alm, ...(prev.customAlarms || [])] })));
+  },
+  update_script: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.scripts || [], (x) => x.title, a.titleMatch, 'script');
+    if ('failure' in picked) return picked.failure;
+    const sc = picked.item;
+    const patch: Partial<Script> = {};
+    const changes: string[] = [];
+    const newTitle = text(a.newTitle, 100);
+    if (newTitle && newTitle !== sc.title) {
+      patch.title = newTitle;
+      changes.push(`title → "${newTitle}"`);
+    }
+    const body = text(a.text, 12000);
+    if (body && body !== sc.text) {
+      patch.text = body;
+      changes.push('new text');
+    }
+    if (SCRIPT_KINDS.has(a.kind as ScriptKind) && a.kind !== sc.kind) {
+      patch.kind = a.kind as ScriptKind;
+      changes.push(`kind → ${a.kind}`);
+    }
+    const voiceStyle = text(a.voiceStyle, 80);
+    if (voiceStyle && voiceStyle !== sc.voiceStyle) {
+      patch.voiceStyle = voiceStyle;
+      changes.push('new voice style');
+    }
+    if (!changes.length) return invalid(ctx.name, `Nothing to change on "${sc.title}" — give a new title, text, kind or voice style.`);
+    const prev = { ...sc };
+    store.updateScript(sc.id, patch);
+    return mutate(ctx, `Updated script "${sc.title}": ${changes.join(', ')}`, `Restored script "${sc.title}"`, () => store.updateScript(sc.id, prev));
+  },
+  remove_script: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.scripts || [], (x) => x.title, a.titleMatch, 'script');
+    if ('failure' in picked) return picked.failure;
+    const sc = picked.item;
+    store.deleteScript(sc.id);
+    return mutate(ctx, `Removed script: ${sc.title}`, `Restored script: ${sc.title}`, () => patchData(store, (prev) => (prev.scripts?.some((x) => x.id === sc.id) ? prev : { ...prev, scripts: [sc, ...(prev.scripts || [])] })));
+  },
+  add_routine: (ctx) => {
+    const { a, store } = ctx;
+    const period = String(a.period).toLowerCase().includes('evening') ? 'Evening' : 'Morning';
+    const title = text(a.title, 80) || `${period} routine`;
+    const raw = Array.isArray(a.steps) ? a.steps : [];
+    const steps = raw
+      .map((st) => {
+        const str = String(st ?? '').trim();
+        const m = /^(.*?):\s*(\d{1,2})$/.exec(str);
+        return m ? { title: m[1].slice(0, 80), minutes: Math.max(1, Math.min(90, Number(m[2]))) } : { title: str.slice(0, 80), minutes: 5 };
+      })
+      .filter((st) => st.title)
+      .slice(0, 10)
+      .map((st, i) => ({ id: `st_${Date.now()}_${i}`, title: st.title, minutes: st.minutes, done: false }));
+    if (!steps.length) return invalid(ctx.name, 'Give the steps as "title:minutes", e.g. ["Drink water:2", "Stretch:10"].');
+    store.addRoutine({ title, period, steps });
+    const box = { id: '' };
+    readBack(store, (prev) => {
+      const r = prev.routines[0];
+      if (r && r.title === title) box.id = r.id;
+    });
+    return mutate(ctx, `Routine "${title}" created with ${steps.length} steps`, 'Removed the routine', () => {
+      notReadyUnless(box.id);
+      patchData(store, (prev) => ({ ...prev, routines: prev.routines.filter((r) => r.id !== box.id) }));
+    });
+  },
+  remove_routine_step: (ctx) => {
+    const { a, store } = ctx;
+    const period = String(a.period).toLowerCase().includes('evening') ? 'Evening' : 'Morning';
+    const rtn = ctx.data.routines.find((r) => r.period === period) || ctx.data.routines[0];
+    if (!rtn) return fail(ctx.name, 'not_found', 'No routine to remove a step from.');
+    const picked = pick(ctx.name, rtn.steps, (st) => st.title, a.stepMatch, 'routine step');
+    if ('failure' in picked) return picked.failure;
+    const step = picked.item;
+    store.deleteRoutineStep(rtn.id, step.id);
+    return mutate(ctx, `Removed step: ${step.title}`, `Restored step: ${step.title}`, () =>
+      patchData(store, (prev) => ({ ...prev, routines: prev.routines.map((r) => (r.id === rtn.id ? { ...r, steps: r.steps.some((x) => x.id === step.id) ? r.steps : [...r.steps, step] } : r)) }))
+    );
+  },
+  save_day_review: (ctx) => {
+    const { a, store, today } = ctx;
+    const rating = num(a.rating);
+    if (rating === undefined || rating < 1 || rating > 10) return invalid(ctx.name, 'How was the day, 1 to 10?');
+    const win = text(a.win, 300) || 'Finished the day';
+    const lesson = text(a.lesson, 300);
+    const date = isIsoDate(a.date) ? String(a.date) : today;
+    store.saveDayReview(date, { rating: Math.round(clamp(rating, 1, 10, 5)), win: lesson ? `${win} — lesson: ${lesson}` : win });
+    return mutate(ctx, `Day review saved: ${Math.round(clamp(rating, 1, 10, 5))}/10 — ${win}`, 'Removed the day review', () =>
+      patchData(store, (prev) => {
+        if (!prev.dayReviews?.[date]) return prev;
+        const next = { ...prev.dayReviews };
+        delete next[date];
+        return { ...prev, dayReviews: next };
+      })
+    );
+  },
+  set_day_plan: (ctx) => {
+    const { a, store, today } = ctx;
+    const categories = ['Water', 'Breathing', 'Gym', 'Focus', 'Sleep', 'Stoic', 'Meal', 'Care', 'Room', 'Wake', 'Posture', 'Medicine', 'Activity', 'General'];
+    const raw = Array.isArray(a.items) ? a.items : [];
+    const items: DayPlanItem[] = [];
+    for (let i = 0; i < raw.length && i < 16; i++) {
+      const it = raw[i] as Record<string, unknown> | string;
+      const obj = typeof it === 'string' ? { title: it } : it || {};
+      const title = text((obj as Record<string, unknown>).title, 100);
+      if (!title) continue;
+      const t = toHhmm((obj as Record<string, unknown>).time) || `${String(8 + Math.floor(i / 2)).padStart(2, '0')}:${i % 2 ? '30' : '00'}`;
+      const catRaw = String((obj as Record<string, unknown>).category || 'General');
+      items.push({ time: t, title, category: (categories.includes(catRaw) ? catRaw : 'General') as DayPlanItem['category'] });
+    }
+    if (!items.length) return invalid(ctx.name, 'Give the plan as items: [{"time":"08:00","title":"Deep work","category":"Focus"}, …].');
+    const date = isIsoDate(a.date) ? String(a.date) : today;
+    const prevItems = ctx.data.dayPlans?.[date] || [];
+    store.setDayPlan(date, items);
+    return mutate(ctx, `Day plan set: ${items.length} blocks for ${date === today ? 'today' : date}`, 'Restored the previous day plan', () => store.setDayPlan(date, prevItems));
+  },
+  set_habit_detail: (ctx) => {
+    const { a, store, today } = ctx;
+    const picked = pick(ctx.name, ctx.data.habits, (h) => h.title, a.habitMatch, 'habit');
+    if ('failure' in picked) return picked.failure;
+    const h = picked.item;
+    const rating = num(a.feltRating);
+    const note = text(a.note, 300);
+    if (rating === undefined && !note) return invalid(ctx.name, `How did "${h.title}" feel (1-5), or give me a note?`);
+    const key = `${today}:${h.id}`;
+    const prev = ctx.data.habitDetails?.[key];
+    store.setHabitDetail(today, h.id, { note, rating: rating !== undefined ? Math.round(clamp(rating, 1, 5, 3)) : undefined });
+    return mutate(ctx, `Noted on ${h.title}${rating !== undefined ? `: felt ${Math.round(clamp(rating, 1, 5, 3))}/5` : ''}`, 'Removed the habit note', () => store.setHabitDetail(today, h.id, prev ? { note: prev.note, rating: prev.rating } : null));
+  },
+  set_shampoo_cadence: (ctx) => {
+    const { a, store } = ctx;
+    const days = num(a.days);
+    if (days === undefined || days < 1 || days > 14) return invalid(ctx.name, 'Every how many days? (1 to 14)');
+    const prev = ctx.data.shampoo?.targetEveryDays || 3;
+    store.setShampooCadence(Math.round(clamp(days, 1, 14, 3)));
+    return mutate(ctx, `Shampoo every ${Math.round(clamp(days, 1, 14, 3))} days now`, `Shampoo cadence back to every ${prev} days`, () => store.setShampooCadence(prev));
+  },
+  log_workout_set: (ctx) => {
+    const { a, store, today } = ctx;
+    const exercise = text(a.exercise, 60);
+    const amount = num(a.amount);
+    if (!exercise) return invalid(ctx.name, 'Which exercise?');
+    if (amount === undefined || amount <= 0) return invalid(ctx.name, `How many on ${exercise}? (reps or seconds)`);
+    const unit: 'reps' | 'sec' = /sec|second|hold|plank|wall/i.test(String(a.unit || '') + exercise) ? 'sec' : 'reps';
+    const sets = Math.round(clamp(a.sets, 1, 10, 1));
+    const amt = Math.round(clamp(amount, 1, 2000, 10));
+    const minutes = Math.round(clamp(a.minutes, 1, 240, sets * Math.max(1, Math.round(amt / 10))));
+    store.recordWorkoutSetLog({ date: today, exerciseId: `coach_${exercise.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`, exerciseName: exercise, category: 'Coach', amount: amt, unit, sets, calories: Math.max(4, Math.round((unit === 'sec' ? amt : amt * 2) / 6)) });
+    store.addWorkoutMinutes(today, minutes, `${exercise} (${amt} ${unit})`);
+    const box = { id: '' };
+    readBack(store, (prev) => {
+      const w = prev.workoutLogs?.[0];
+      if (w && w.exerciseName === exercise && w.date === today) box.id = w.id;
+    });
+    return mutate(ctx, `Logged ${sets}× ${amt} ${unit} on ${exercise} (+${minutes} min)`, 'Removed the workout set', () => {
+      notReadyUnless(box.id);
+      store.deleteWorkoutLog(box.id);
+    });
+  },
+  remove_workout_log: (ctx) => {
+    const { a, store } = ctx;
+    const date = isIsoDate(a.date) ? String(a.date) : ctx.today;
+    const logs = (ctx.data.workoutLogs || []).filter((w) => w.date === date);
+    const picked = pick(ctx.name, logs, (w) => w.exerciseName, a.exerciseMatch, 'workout log');
+    if ('failure' in picked) return picked.failure;
+    const w = picked.item;
+    store.deleteWorkoutLog(w.id);
+    return mutate(ctx, `Removed workout log: ${w.exerciseName} (${w.amount} ${w.unit})`, `Restored workout log: ${w.exerciseName}`, () =>
+      patchData(store, (prev) => (prev.workoutLogs?.some((x) => x.id === w.id) ? prev : { ...prev, workoutLogs: [w, ...(prev.workoutLogs || [])] }))
+    );
+  },
+  remove_challenge: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.challenges || [], (c) => c.title, a.challengeMatch, 'challenge');
+    if ('failure' in picked) return picked.failure;
+    const c = picked.item;
+    store.deleteChallenge(c.id);
+    return mutate(ctx, `Removed challenge: ${c.title}`, `Restored challenge: ${c.title}`, () =>
+      patchData(store, (prev) => (prev.challenges?.some((x) => x.id === c.id) ? prev : { ...prev, challenges: [c, ...(prev.challenges || [])] }))
+    );
+  },
+  clear_shopping: (ctx) => {
+    const { store, data } = ctx;
+    const prevItems = [...(data.shopping || [])];
+    if (!prevItems.length) return ok(ctx.name, 'The shopping list is already empty.');
+    store.clearShopping();
+    return mutate(ctx, `Cleared the shopping list (${prevItems.length} items)`, 'Restored the shopping list', () => prevItems.forEach((x) => store.addShoppingItem(x)));
+  },
+  add_booster: (ctx) => {
+    const { a, store } = ctx;
+    const title = text(a.title, 80);
+    if (!title) return invalid(ctx.name, 'Which booster?');
+    const timings = ['Morning', 'Afternoon', 'Evening', 'Anytime'];
+    const timing = timings.includes(a.timing as never) ? (a.timing as 'Morning' | 'Afternoon' | 'Evening' | 'Anytime') : 'Anytime';
+    store.addHealthBooster({ title, dose: text(a.dose, 60) || '1 dose', timing, benefit: text(a.benefit, 160) || 'General health' });
+    const box = { id: '' };
+    readBack(store, (prev) => {
+      const b = prev.healthBoosters?.[0];
+      if (b && b.title === title) box.id = b.id;
+    });
+    return mutate(ctx, `Booster added: ${title}`, 'Removed the booster', () => {
+      notReadyUnless(box.id);
+      store.deleteHealthBooster(box.id);
+    });
+  },
+  remove_booster: (ctx) => {
+    const { a, store } = ctx;
+    const picked = pick(ctx.name, ctx.data.healthBoosters || [], (b) => b.title, a.titleMatch, 'booster');
+    if ('failure' in picked) return picked.failure;
+    const b = picked.item;
+    store.deleteHealthBooster(b.id);
+    return mutate(ctx, `Removed booster: ${b.title}`, `Restored booster: ${b.title}`, () =>
+      patchData(store, (prev) => (prev.healthBoosters?.some((x) => x.id === b.id) ? prev : { ...prev, healthBoosters: [b, ...(prev.healthBoosters || [])] }))
+    );
+  },
+  toggle_theme: (ctx) => {
+    const { a, store, data } = ctx;
+    const want = a.theme === 'dark' || a.theme === 'light' ? (a.theme as 'dark' | 'light') : data.settings.theme === 'dark' ? 'light' : 'dark';
+    const prev = data.settings.theme;
+    store.updateSettings({ theme: want });
+    return mutate(ctx, `Theme → ${want}`, `Theme back to ${prev}`, () => store.updateSettings({ theme: prev }));
+  },
+  set_user_name: (ctx) => {
+    const { a, store, data } = ctx;
+    const name = text(a.name, 40);
+    if (!name) return invalid(ctx.name, 'What should I call you?');
+    const prev = data.settings.name;
+    store.updateSettings({ name });
+    return mutate(ctx, `I'll call you ${name} from now on`, `Name back to ${prev}`, () => store.updateSettings({ name: prev }));
+  },
+  set_music_volume: (ctx) => {
+    const { a } = ctx;
+    const volume = num(a.volume);
+    if (volume === undefined || volume < 0 || volume > 1) return invalid(ctx.name, 'Give the volume between 0 (muted) and 1 (full), e.g. 0.35.');
+    setMusicVolume(clamp(volume, 0, 1, 0.5));
+    emit('musicChanged', {});
+    return ok(ctx.name, `Music volume → ${Math.round(clamp(volume, 0, 1, 0.5) * 100)}%`);
+  },
+  stop_focus: (ctx) => {
+    const state = getFocusState();
+    if (!state.running) return ok(ctx.name, 'No focus timer is running.');
+    if (state.deepLock && state.secondsLeft > 0) return fail(ctx.name, 'invalid', 'The commitment lock is active — finish the block or turn the lock off in Focus first.');
+    focusActions.toggle();
+    return ok(ctx.name, `Focus timer stopped with ${Math.round(state.secondsLeft / 60)} min left`);
+  },
+  share_progress_card: (ctx) => {
+    emitWhenReady('shareCard', {});
+    return ok(ctx.name, 'Opening the progress card — pick Draw & Share');
+  },
+  open_capture: (ctx) => {
+    const { a } = ctx;
+    const categories = ['Body Progress', 'Wake Up', 'Make Bed', 'Workout', 'Meal', 'Brush Teeth', 'Face Wash', 'Book Reading', 'Clean Room', 'Shampoo', 'Memory', 'Challenge', 'Habit', 'Focus', 'Journal', 'Skill', 'Cold Shower'];
+    const category = categories.includes(a.category as never) ? (a.category as string) : undefined;
+    emit('openCapture', { category });
+    return ok(ctx.name, 'Camera is open — take the proof photo');
   },
 
   // ---- undo ----
