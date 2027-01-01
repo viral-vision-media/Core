@@ -35,6 +35,7 @@ import {
   onLocalVoicesChanged,
   speakCoachSpeech,
   stopActiveSpeech,
+  AMBIENT_SOUNDS,
 } from '../utils/audio';
 import { formatShortDate, getMoodLabel, toDateKey } from '../utils/date';
 import { CommitNumberInput } from '../components/CommitNumberInput';
@@ -376,27 +377,36 @@ export const MoreView: React.FC<MoreViewProps> = ({
               <span className="text-xs text-slate-500 dark:text-slate-400 inline-flex items-center gap-1 mr-1">
                 <Volume2 className="w-3.5 h-3.5 text-teal-500" /> Soundscape:
               </span>
-              {(
-                [
-                  { id: 'none', label: 'Off' },
-                  { id: 'brown', label: 'Brown Noise' },
-                  { id: 'rain', label: 'Soft Rain' },
-                  { id: 'ocean', label: 'Ocean' },
-                ] as const
-              ).map((snd) => (
+              <div className="flex flex-wrap gap-1.5">
                 <button
-                  key={snd.id}
                   type="button"
-                  onClick={() => focusActions.setAmbient(snd.id)}
+                  aria-pressed={focus.ambient === 'none'}
+                  onClick={() => focusActions.setAmbient('none')}
                   className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                    focus.ambient === snd.id
+                    focus.ambient === 'none'
                       ? 'bg-slate-900 text-white dark:bg-teal-500 dark:text-slate-950'
                       : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                   }`}
                 >
-                  {snd.label}
+                  Off
                 </button>
-              ))}
+                {AMBIENT_SOUNDS.map((snd) => (
+                  <button
+                    key={snd.id}
+                    type="button"
+                    title={snd.desc}
+                    aria-pressed={focus.ambient === snd.id}
+                    onClick={() => focusActions.setAmbient(snd.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                      focus.ambient === snd.id
+                        ? 'bg-slate-900 text-white dark:bg-teal-500 dark:text-slate-950'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {snd.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </section>
 

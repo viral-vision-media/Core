@@ -1,3 +1,4 @@
+import { CHALLENGE_TEMPLATES } from '../utils/challengeEngine';
 // Agent tool definitions shared by the Express server (server.ts) and the in-app gateway
 // (src/services/ai.ts). Keep this list in sync with the action executor in App.tsx
 // (executeAgentActions) and with src/utils/agentExecutor.ts (pure helpers).
@@ -247,6 +248,9 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   tool('add_shopping', 'Add an item to the shopping list.', { item: S }, ['item']),
   tool('remove_shopping', 'Remove an item from the shopping list.', { match: S }, ['match']),
   tool('weekly_review', 'Run the AI weekly review of the last 7 days.', {}),
+  // ---- v5.5 challenges ----
+  tool('challenge_checkin', 'Check in today for an active challenge (its timer runs from the start day). rest=true takes a rest day on a flexible challenge.', { challengeMatch: S, rest: B }, []),
+  tool('start_challenge', 'Start a challenge today — the timer starts now. template: one of ' + CHALLENGE_TEMPLATES.map((t) => t.title).join(', ') + '. Or pass title/days/rules for a custom one.', { template: S, title: S, days: N, rules: S }, ['template']),
 ];
 
 export type AgentToolName =
@@ -259,7 +263,7 @@ export type AgentToolName =
   | 'add_medicine' | 'log_medicine' | 'update_medicine' | 'remove_medicine' | 'log_activity' | 'ask_check_in'
   | 'play_music' | 'stop_music' | 'save_script' | 'speak_text' | 'play_script' | 'start_workout'
   | 'start_breathing' | 'start_focus' | 'add_measurement' | 'set_place' | 'log_app_usage' | 'set_app_limit'
-  | 'set_quit_plan' | 'set_nudge_cadence'
+  | 'set_quit_plan' | 'set_nudge_cadence' | 'challenge_checkin' | 'start_challenge'
   // v5
   | 'set_habit_frequency' | 'log_reminder_done' | 'review_missed'
   | 'make_todo_list' | 'build_routine' | 'motivate_me'

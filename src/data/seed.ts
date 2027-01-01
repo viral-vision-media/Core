@@ -950,7 +950,10 @@ export function createEmptyData(existingName = 'Friend'): CoreData {
     expenses: [],
     measurements: [],
     challenge: null,
-    exerciseOverload: {},
+    // v5.5
+    challenges: [],
+    dayReviews: {},
+    habitDetails: {},
     // v5 fresh start: no quit clocks until the user adds one.
     quitHabits: [],
     // v5 fresh start: boosters are added from a template library, never pre-loaded.

@@ -134,6 +134,12 @@ jobs:
             echo "### Changes in this build"
             git log -n 20 --pretty='- %s (`%h`)'
             echo
+            echo "### v5.5 — challenges with a clock, Capture, if-then plans, real-time voice"
+            echo "**Challenges start today** — a Challenge Hub with up to 3 challenges at once, 15 ready templates and a custom builder, and a live timer from the moment you start. Strict mode (one unbroken run) or flexible (3 free days + planned rest days). Milestones, photo of the day, restart, history."
+            echo "**A photo for everything** — one Capture sheet for 14 kinds of photos; each keeps the time, your note, its link and an AI description. Per-habit felt rating, note and photo."
+            echo "**Habits that stick** — After … I will … If … then … plans on every habit, a forgiving consistency % beside the streak, and identity votes. Evening day review (rate, one win, photo of the day)."
+            echo "**Real-time voice** — the coach speaks while it is still writing; interrupt any time. 10 synthesized soundscapes, 11 new SFX, and an insights dashboard on Home."
+            echo
             echo "### v5.4 — the voice engine"
             echo "**A real coach voice** — 9 measured deep male voices (default **Rob**, 86 Hz, American; *Benjamin* British; *Oliver* the deepest) on Speechify neural TTS with **two built-in keys** whose free monthly characters renew every month; Gemini TTS stays as the automatic backup, so the voice never goes silent. · **Replies speak in ~0.6 s** — sentence pipelining starts the first sentence while the rest synthesizes. · **Persistent voice cache** (IndexedDB): repeated lines, rep counts and AI-written reminder lines play instantly and are never billed twice. · **Live captions**: the reply highlights every word as the coach says it. · **Speaking pace** and **interrupt-by-voice** (experimental) for Voice Talk. · **Fixed**: interrupting a spoken reply left Voice Talk stuck forever; the device voice leaked its playback lock; 'Hybrid' mode now really uses device cues. · Live coach connects without the 6 s relay wait on GitHub Pages."
             echo

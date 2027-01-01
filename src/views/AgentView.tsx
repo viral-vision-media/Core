@@ -19,6 +19,8 @@ import { WeatherState } from '../hooks/useWeather';
 import { CoreData, AgentMemoryCategory, AgentMemoryEntry, TTSEngine, UserSettings, VoiceName } from '../types/core';
 import { COACH_VOICES, isSpeechifyVoice, voiceById } from '../services/voices';
 import { cleanSpeechText, isEchoOf } from '../utils/voiceText';
+import { createSentenceFeed } from '../utils/streamText';
+import { stripActions } from '../services/agentTools';
 import { memoryToText } from '../utils/agentMemory';
 import { v3ContextLines } from '../utils/aiSnapshot';
 import { compressProofImage } from '../utils/discipline';
@@ -28,8 +30,10 @@ import {
   LocalVoiceOption,
   onLocalVoicesChanged,
   speakCoachSpeech,
+  startStreamSpeech,
   stopActiveSpeech,
   unlockAudio,
+  type StreamSpeech,
 } from '../utils/audio';
 import { parseQuickLocalCommand } from '../utils/quickCommand';
 import {
@@ -55,12 +59,22 @@ export interface AgentAction {
   args: Record<string, unknown>;
 }
 
+/** v5.5: the reply placeholder that grows while the model streams. */
+function upsertStream(prev: ChatMessage[], id: string, text: string): ChatMessage[] {
+  const idx = prev.findIndex((m) => m.id === id);
+  if (idx === -1) return [...prev, { id, role: 'assistant', text, streaming: true }];
+  const next = [...prev];
+  next[idx] = { ...next[idx], text };
+  return next;
+}
+
 interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
   actions?: string[];
   error?: boolean;
+  streaming?: boolean;
   viaLive?: boolean;
   /** v2: which AI provider served the reply. */
   provider?: string;
@@ -148,6 +162,8 @@ export const AgentView: React.FC<AgentViewProps> = ({
   /** v5.4 experimental: a recognizer that runs while the coach speaks so the user can interrupt by voice. */
   const bargeInRef = useRef<{ stop: () => void; abort: () => void } | null>(null);
   const lastTurnVoiceRef = useRef(false);
+  /** v5.5: the live speak queue fed by the LLM stream. */
+  const streamRef = useRef<StreamSpeech | null>(null);
   /** Forward references: sendMessage / startBargeIn are declared below the callbacks that use them. */
   const sendMessageRef = useRef<(text: string, attach?: null, viaVoice?: boolean) => Promise<void>>(async () => undefined);
   const startBargeInRef = useRef<() => void>(() => undefined);
@@ -376,7 +392,14 @@ export const AgentView: React.FC<AgentViewProps> = ({
     [buildSnapshot, data.settings.name, talkative]
   );
 
+  /** v5.5: stops the live speak queue (the voice engine's stop settles its playback promises). */
+  const stopStream = useCallback(() => {
+    streamRef.current?.stop();
+    streamRef.current = null;
+  }, []);
+
   const stopAISpeech = useCallback(() => {
+    stopStream();
     stopActiveSpeech();
     liveCoach.stopPlayback();
     bargeInRef.current?.abort();
@@ -385,13 +408,14 @@ export const AgentView: React.FC<AgentViewProps> = ({
     speakingIdRef.current = null;
     setSpeakingId(null);
     setSpokenIndex(-1);
-  }, [liveCoach]);
+  }, [liveCoach, stopStream]);
 
   const stopBargeIn = useCallback(() => {
     bargeInRef.current?.abort();
     bargeInRef.current = null;
     setBargeIn(false);
   }, []);
+
 
   /**
    * v5.4 (experimental, "Interrupt" button): while the coach speaks, the recognizer listens for a
@@ -533,23 +557,67 @@ export const AgentView: React.FC<AgentViewProps> = ({
       }
 
       setTextThinking(true);
+      // v5.5 stream-to-speak: every sentence is spoken the moment the model finishes it (Gemini
+      // streams; providers that deliver the whole reply fall back to the pipelined path below).
+      const feed = createSentenceFeed();
+      const streamId = `a_${Date.now()}`;
+      const live: { stream: StreamSpeech | null } = { stream: null };
+      const canStream = data.settings.autoSpeak && ttsEngine !== 'local';
+      const onDelta = canStream
+        ? (partial: string) => {
+            const shown = stripActions(partial);
+            coachLastLineRef.current = shown;
+            setMessages((prev) => upsertStream(prev, streamId, shown));
+            for (const sentence of feed.push(partial)) {
+              if (!live.stream) {
+                live.stream = startStreamSpeech(data.settings, selectedVoice.style, {
+                  onWord: (wordIndex) => setSpokenIndex(wordIndex),
+                  onProvider: (info) => setBackupVoice(isSpeechifyVoice(selectedVoice.id) && Boolean(info.provider && !info.provider.startsWith('Speechify'))),
+                  onStart: () => {
+                    if (data.settings.voiceInterrupt && lastTurnVoiceRef.current) startBargeIn();
+                  },
+                  onEnd: () => {
+                    stopBargeIn();
+                    setSpeakingId((cur) => (cur === streamId ? null : cur));
+                    setSpokenIndex(-1);
+                  },
+                });
+                streamRef.current = live.stream;
+                speakingIdRef.current = streamId;
+                setSpeakingId(streamId);
+                setSpokenIndex(-1);
+                setBackupVoice(false);
+              }
+              live.stream.push(sentence);
+            }
+          }
+        : undefined;
       try {
-        const payload = await aiRequest<{ reply?: string; actions?: AgentAction[]; provider?: string }>('/api/agent', {
-          message: trimmed,
-          imageBase64: attachment?.base64,
-          mimeType: attachment?.mimeType,
-          strictness: data.settings.strictness || 'normal',
-          memory: memoryToText(data.agentMemory, 12),
-          talkative,
-          name: data.settings.name,
-          timeText: formatTime12h(wall()),
-          zone: currentZone(),
-          timeRule: `The user sleeps ${formatHHMM12h(data.settings.bedTime)} → ${formatHHMM12h(data.settings.wakeTime)}. Right now it is ${formatTime12h(wall())}. Never suggest workouts, tasks, meals or any "do it now" action during those sleep hours — if it is night, tell them to sleep and schedule it for tomorrow after ${formatHHMM12h(data.settings.wakeTime)}. Judge every time you mention against the actual clock.`,
-          weather: weather.tempC !== null ? `${weather.tempC}°C ${weather.condition}` : '',
-          place: data.settings.placeMode,
-          contextSummary: buildSnapshot(),
-          history: history.filter((m) => !m.local).map((m) => ({ role: m.role, text: m.text })),
-        });
+        const payload = await aiRequest<{ reply?: string; actions?: AgentAction[]; provider?: string }>(
+          '/api/agent',
+          {
+            message: trimmed,
+            imageBase64: attachment?.base64,
+            mimeType: attachment?.mimeType,
+            strictness: data.settings.strictness || 'normal',
+            memory: memoryToText(data.agentMemory, 12),
+            talkative,
+            name: data.settings.name,
+            timeText: formatTime12h(wall()),
+            zone: currentZone(),
+            timeRule: `The user sleeps ${formatHHMM12h(data.settings.bedTime)} → ${formatHHMM12h(data.settings.wakeTime)}. Right now it is ${formatTime12h(wall())}. Never suggest workouts, tasks, meals or any "do it now" action during those sleep hours — if it is night, tell them to sleep and schedule it for tomorrow after ${formatHHMM12h(data.settings.wakeTime)}. Judge every time you mention against the actual clock.`,
+            weather: weather.tempC !== null ? `${weather.tempC}°C ${weather.condition}` : '',
+            place: data.settings.placeMode,
+            contextSummary: buildSnapshot(),
+            history: history.filter((m) => !m.local).map((m) => ({ role: m.role, text: m.text })),
+          },
+          60000,
+          { onDelta }
+        );
+        if (live.stream) {
+          const rest = feed.flush();
+          if (rest) live.stream.push(rest);
+        }
 
         const applied =
           Array.isArray(payload.actions) && payload.actions.length > 0
@@ -557,20 +625,25 @@ export const AgentView: React.FC<AgentViewProps> = ({
             : [];
 
         const aiMsg: ChatMessage = {
-          id: `a_${Date.now()}`,
+          id: live.stream ? streamId : `a_${Date.now()}`,
           role: 'assistant',
           text: payload.reply || 'Done! Updated right inside Core.',
           actions: applied,
           provider: payload.provider,
         };
-        setMessages((prev) => [...prev, aiMsg]);
+        setMessages((prev) => [...prev.filter((m) => m.id !== streamId), aiMsg]);
 
-        if (data.settings.autoSpeak && aiMsg.text) {
+        if (live.stream) {
+          // Everything the feed saw is already queued; wait for the voice to end so Voice Talk
+          // re-arms only after the coach truly finished.
+          await live.stream.finish();
+        } else if (data.settings.autoSpeak && aiMsg.text) {
           await speakReply(aiMsg.id, aiMsg.text);
         }
       } catch (err) {
+        stopStream();
         setMessages((prev) => [
-          ...prev,
+          ...prev.filter((m) => m.id !== streamId),
           {
             id: `e_${Date.now()}`,
             role: 'assistant',
@@ -583,7 +656,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
         busyRef.current = false;
       }
     },
-    [buildSnapshot, data.settings.autoSpeak, data.settings.strictness, onExecuteActions, photo, speakReply, talkative]
+    [buildSnapshot, data.settings, onExecuteActions, photo, selectedVoice, speakReply, startBargeIn, stopBargeIn, stopStream, talkative, ttsEngine, weather]
   );
   sendMessageRef.current = sendMessage;
 
@@ -1166,6 +1239,8 @@ export const AgentView: React.FC<AgentViewProps> = ({
                   {msg.photo && <img src={msg.photo} alt="Attached photo" className="max-h-44 rounded-xl mb-2 border border-white/10" />}
                   {msg.role === 'assistant' && !msg.error && speakingId === msg.id && captionsOn ? (
                     <CaptionedText text={msg.text} spokenIndex={spokenIndex} />
+                  ) : msg.role === 'assistant' && !msg.error && msg.streaming ? (
+                    <p>{msg.text}<span className="inline-block w-1.5 h-3.5 align-[-2px] ml-0.5 bg-teal-500 animate-pulse" /></p>
                   ) : msg.role === 'assistant' && !msg.error && i === messages.length - 1 ? (
                     <TypedText text={msg.text} />
                   ) : (

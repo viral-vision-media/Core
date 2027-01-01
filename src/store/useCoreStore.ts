@@ -5,6 +5,11 @@ import { createEmptyData, createSeedData } from '../data/seed';import {
   BodyMeasurement,
   BookEntry,
   ChallengeState,
+  Challenge,
+  ChallengeDayStatus,
+  CaptureLink,
+  DayReview,
+  HabitCompletionDetail,
   CoreData,
   Counter,
   CustomAlarm,
@@ -56,6 +61,8 @@ import { createEmptyData, createSeedData } from '../data/seed';import {
   TrainingSlot,
 } from '../types/core';
 import { addDays, createId, emptyDailyMetrics, toDateKey } from '../utils/date';
+import { buildChallenge, evaluateChallenge, NewChallengeInput } from '../utils/challengeEngine';
+import { captureClock } from '../utils/captures';
 import { now as clockNow, todayKey as clockTodayKey, wall } from '../utils/clock';
 import { DEFAULT_MISSED_GRACE_MIN, habitProgress, isHabitCompleteOn, isReminderDueOn, missedReminders, reminderFrequency } from '../utils/recurrence';
 import { calculateDisciplineScore } from '../utils/discipline';
@@ -95,6 +102,33 @@ export function getSafetyBackup(): { data: CoreData; savedAt: string } | null {
   } catch {
     return null;
   }
+}
+
+/** v5.5: the legacy single `challenge` (v4) becomes the first entry of the multi-challenge list. */
+function migrateChallenges(parsed: Partial<CoreData>): Challenge[] {
+  const list: Challenge[] = Array.isArray(parsed.challenges) ? parsed.challenges.filter((c) => c && typeof c.id === 'string' && typeof c.title === 'string') : [];
+  const legacy = parsed.challenge;
+  if (legacy && legacy.id && !list.some((c) => c.id === legacy.id)) {
+    const checkIns = legacy.checkIns || {};
+    const log: Record<string, ChallengeDayStatus> = {};
+    for (const [d, v] of Object.entries(checkIns)) if (v) log[d] = 'done';
+    list.push({
+      id: legacy.id,
+      title: legacy.title,
+      days: legacy.targetDays || 30,
+      category: 'custom',
+      mode: 'flexible',
+      startDate: legacy.startDate || toDateKey(),
+      startedAt: new Date(`${legacy.startDate || toDateKey()}T12:00:00`).toISOString(),
+      rules: legacy.rules || [],
+      log,
+      resets: legacy.resets || 0,
+      bestRun: 0,
+      status: 'active',
+      createdAt: new Date(`${legacy.startDate || toDateKey()}T12:00:00`).toISOString(),
+    });
+  }
+  return list;
 }
 
 /**
@@ -217,6 +251,10 @@ export function normalizeCoreData(input: unknown, fallbackName = 'Friend'): Core
       expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
       measurements: Array.isArray(parsed.measurements) ? parsed.measurements : [],
       challenge: parsed.challenge === undefined ? null : parsed.challenge,
+      // ---- v5.5 ----
+      challenges: migrateChallenges(parsed),
+      dayReviews: parsed.dayReviews && typeof parsed.dayReviews === 'object' ? parsed.dayReviews : {},
+      habitDetails: parsed.habitDetails && typeof parsed.habitDetails === 'object' ? parsed.habitDetails : {},
       exerciseOverload:
         parsed.exerciseOverload && typeof parsed.exerciseOverload === 'object'
           ? parsed.exerciseOverload
@@ -1292,7 +1330,8 @@ export function useCoreStore() {
       category: ProofCategory,
       dataUrl: string,
       note = '',
-      aiResult?: { verified?: boolean; score?: number; verdict?: string; coachComment?: string }
+      aiResult?: { verified?: boolean; score?: number; verdict?: string; coachComment?: string },
+      capture?: { link?: CaptureLink }
     ): string => {
       const id = createId('prf');
       const mediaId = `media_${id}`;
@@ -1326,6 +1365,9 @@ export function useCoreStore() {
         aiScore: aiResult?.score,
         aiVerdict: aiResult?.verdict,
         aiFeedback: aiResult?.coachComment,
+        // v5.5: the moment and what it belongs to
+        timeOfDay: captureClock(createdAt),
+        ...(capture?.link ? { link: capture.link } : {}),
       };
       setData((prev) => ({
         ...prev,
@@ -1340,7 +1382,7 @@ export function useCoreStore() {
   const updateProofVerification = useCallback(
     (
       id: string,
-      result: { verified: boolean; score: number; verdict: string; coachComment: string }
+      result: { verified?: boolean; score?: number; verdict?: string; coachComment?: string; caption?: string }
     ) => {
       setData((prev) => ({
         ...prev,
@@ -1348,10 +1390,11 @@ export function useCoreStore() {
           p.id === id
             ? {
                 ...p,
-                aiVerified: result.verified,
-                aiScore: result.score,
-                aiVerdict: result.verdict,
-                aiFeedback: result.coachComment,
+                ...(result.verified !== undefined ? { aiVerified: result.verified } : {}),
+                ...(result.score !== undefined ? { aiScore: result.score } : {}),
+                ...(result.verdict !== undefined ? { aiVerdict: result.verdict } : {}),
+                ...(result.coachComment !== undefined ? { aiFeedback: result.coachComment } : {}),
+                ...(result.caption !== undefined ? { caption: result.caption } : {}),
               }
             : p
         ),
@@ -1438,49 +1481,108 @@ export function useCoreStore() {
     }));
   }, []);
 
-  const startChallenge = useCallback((title: string, targetDays: 7 | 30 | 75, rules: string[]) => {
-    const next: ChallengeState = {
-      id: createId('chg'),
-      title,
-      targetDays,
-      startDate: toDateKey(),
-      rules: rules.filter(Boolean),
-      checkIns: {},
-      resets: 0,
-    };
-    setData((prev) => ({ ...prev, challenge: next }));
+  // ---- v5.5 challenges (multi, start-timer, strict / flexible) ----
+  /** Starts a challenge right now and returns its id. `startedAt` powers the live timer. */
+  const startChallenge = useCallback((input: NewChallengeInput): string => {
+    const next = buildChallenge(input);
+    playSfx('challengeStart');
+    setData((prev) => ({ ...prev, challenges: [...(prev.challenges || []), next] }));
+    return next.id;
   }, []);
 
-  const checkInChallengeDay = useCallback((dateKey: string) => {
-    playSfx('complete');
+  const settleChallenge = useCallback((ch: Challenge, today: string): Challenge => {
+    const p = evaluateChallenge({ ...ch, status: 'active' }, today);
+    if (p.completed) return { ...ch, status: 'completed', endedAt: new Date().toISOString(), finalDays: p.daysDone };
+    if (p.failed) return { ...ch, status: 'failed', endedAt: new Date().toISOString(), finalDays: p.daysDone };
+    return ch;
+  }, []);
+
+  /** Checks today in (or unchecks it the same day). Completion and failure are settled here. */
+  const checkInChallengeDay = useCallback((id: string, dateKey: string) => {
+    const active = (data.challenges || []).find((c) => c.id === id);
+    if (!active) return;
+    const already = active.log[dateKey] === 'done';
+    const log: Record<string, ChallengeDayStatus> = { ...active.log };
+    if (already) delete log[dateKey];
+    else log[dateKey] = 'done';
+    const wasCompleted = active.status === 'completed';
+    const next = { ...active, log, status: (wasCompleted ? 'active' : active.status) as Challenge['status'], lastCheckInAt: already ? active.lastCheckInAt : new Date().toISOString() };
+    if (!already) {
+      const p = evaluateChallenge({ ...next, status: 'active' }, dateKey);
+      if (p.completed) playSfx('challengeComplete');
+      else if (p.milestones.length && p.daysDone === p.milestones[p.milestones.length - 1]) playSfx('milestone');
+      else playSfx('challengeDay');
+    }
+    setData((prev) => ({ ...prev, challenges: (prev.challenges || []).map((c) => (c.id === id ? settleChallenge(next, dateKey) : c)) }));
+  }, [data.challenges, settleChallenge]);
+
+  /** Flexible mode: log today as a rest day (keeps the run alive, never two in a row). */
+  const restChallengeDay = useCallback((id: string, dateKey: string) => {
+    playSfx('rest');
+    setData((prev) => ({
+      ...prev,
+      challenges: (prev.challenges || []).map((c) => (c.id === id && c.status === 'active' ? { ...c, log: { ...c.log, [dateKey]: 'rest' as ChallengeDayStatus } } : c)),
+    }));
+  }, []);
+
+  /** A failed or abandoned challenge starts again from day one — the timer restarts now. */
+  const restartChallenge = useCallback((id: string) => {
+    playSfx('challengeStart');
+    setData((prev) => ({
+      ...prev,
+      challenges: (prev.challenges || []).map((c) => {
+        if (c.id !== id) return c;
+        const doneCount = Object.values(c.log).filter((v) => v === 'done').length;
+        return { ...c, status: 'active', log: {}, startDate: toDateKey(), startedAt: new Date().toISOString(), resets: (c.resets || 0) + 1, bestRun: Math.max(c.bestRun || 0, c.finalDays || 0, doneCount), endedAt: undefined, finalDays: undefined };
+      }),
+    }));
+  }, []);
+
+  const abandonChallenge = useCallback((id: string) => {
+    playSfx('challengeFail');
+    setData((prev) => ({
+      ...prev,
+      challenges: (prev.challenges || []).map((c) => (c.id === id ? { ...c, status: 'abandoned', endedAt: new Date().toISOString(), finalDays: Object.values(c.log).filter((v) => v === 'done').length } : c)),
+    }));
+  }, []);
+
+  const deleteChallenge = useCallback((id: string) => {
+    setData((prev) => ({ ...prev, challenges: (prev.challenges || []).filter((c) => c.id !== id) }));
+  }, []);
+
+  const linkChallengePhoto = useCallback((id: string, dateKey: string, proofId: string) => {
+    setData((prev) => ({ ...prev, challenges: (prev.challenges || []).map((c) => (c.id === id ? { ...c, photos: { ...(c.photos || {}), [dateKey]: proofId } } : c)) }));
+  }, []);
+
+  /** Marks challenges whose run completed or failed while the app was closed. */
+  const settleChallenges = useCallback(() => {
+    const today = toDateKey();
     setData((prev) => {
-      if (!prev.challenge) return prev;
-      const done = Boolean(prev.challenge.checkIns[dateKey]);
-      return {
-        ...prev,
-        challenge: {
-          ...prev.challenge,
-          checkIns: {
-            ...prev.challenge.checkIns,
-            [dateKey]: !done,
-          },
-        },
-      };
+      let changed = false;
+      const next = (prev.challenges || []).map((c) => {
+        if (c.status !== 'active') return c;
+        const settled = settleChallenge(c, today);
+        if (settled !== c) changed = true;
+        return settled;
+      });
+      return changed ? { ...prev, challenges: next } : prev;
     });
+  }, [settleChallenge]);
+
+  // ---- v5.5 day review ----
+  const saveDayReview = useCallback((dateKey: string, review: Omit<DayReview, 'date' | 'createdAt'>) => {
+    playSfx('stamp');
+    setData((prev) => ({ ...prev, dayReviews: { ...(prev.dayReviews || {}), [dateKey]: { ...review, date: dateKey, createdAt: new Date().toISOString() } } }));
   }, []);
 
-  const resetChallenge = useCallback(() => {
+  // ---- v5.5 habit completion details (note / rating / photo) ----
+  const setHabitDetail = useCallback((dateKey: string, habitId: string, detail: Partial<HabitCompletionDetail> | null) => {
     setData((prev) => {
-      if (!prev.challenge) return prev;
-      return {
-        ...prev,
-        challenge: {
-          ...prev.challenge,
-          startDate: toDateKey(),
-          checkIns: {},
-          resets: (prev.challenge.resets || 0) + 1,
-        },
-      };
+      const key = `${dateKey}:${habitId}`;
+      const map = { ...(prev.habitDetails || {}) };
+      if (!detail) delete map[key];
+      else map[key] = { note: detail.note || '', rating: detail.rating, photoId: detail.photoId, at: new Date().toISOString() };
+      return { ...prev, habitDetails: map };
     });
   }, []);
 
@@ -2292,7 +2394,14 @@ export function useCoreStore() {
     deleteMeasurement,
     startChallenge,
     checkInChallengeDay,
-    resetChallenge,
+    restChallengeDay,
+    restartChallenge,
+    abandonChallenge,
+    deleteChallenge,
+    linkChallengePhoto,
+    settleChallenges,
+    saveDayReview,
+    setHabitDetail,
     recordExerciseOverload,
     addQuitHabit,
     deleteQuitHabit,

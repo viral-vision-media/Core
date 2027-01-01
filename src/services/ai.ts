@@ -44,6 +44,8 @@ export interface AiRequestOptions {
   profileId?: string;
   /** Called for each provider attempt (Settings → live test log). */
   onAttempt?: (label: string) => void;
+  /** v5.5 stream-to-speak: receives the partial reply text as it streams (when the provider streams). */
+  onDelta?: (partial: string) => void;
 }
 
 const ROUTE_CACHE_KEY = 'core_ai_route_v1';
@@ -288,7 +290,7 @@ async function callDirect<T>(path: string, body: Json, opts: AiRequestOptions): 
   for (const profile of candidates) {
     opts.onAttempt?.(profile.label);
     try {
-      const result = await handleDirect(path, body, profile, settings.aiSmartTokens, readSettings());
+      const result = await handleDirect(path, body, profile, settings.aiSmartTokens, readSettings(), { onDelta: opts.onDelta });
       recordAiSuccess(profile.id, (result as { tokens?: TokenCount } | undefined)?.tokens || { input: 0, output: 0 });
       if (profile.provider === 'gemini' && cap === 'chat') clearAiCooldown(profile.id);
       const { tokens: _tokens, ...clean } = (result ?? {}) as Record<string, unknown>;

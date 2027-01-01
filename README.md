@@ -77,6 +77,20 @@ Underneath it all is a **Discipline Score (0–100)** computed daily from habits
 
 ---
 
+## 🆕 What v5.5 adds — challenges with a clock, Capture, if-then plans, real-time voice
+
+| | |
+|---|---|
+| **Challenges start today, with a live clock** | a **Challenge Hub**: up to 3 challenges at once, 15 templates in 6 categories (7-day resets to a strict 75-day run), a custom builder, and a timer that starts the moment you do. **Strict** (one unbroken run) or **flexible** (3 free days, planned rest days). Milestones, photo of the day, restart, history. |
+| **A photo for everything** | one **Capture** sheet for 14 kinds of photos — memory, challenge day, habit, meal, workout, journal, meditation… Each keeps the time, your note, its link, and an AI description. Per-habit **felt rating + note + photo**. |
+| **Habits that stick** | **After … I will … If … then …** plans on every habit (if-then plans: d = 0.65 across 94 tests), **forgiving consistency %** instead of all-or-nothing streaks, and **identity votes** — every tick is a vote for who you are becoming. |
+| **Evening review** | rate the day, name the one win, pick the photo of the day — ten honest seconds that the coach remembers. |
+| **Real-time voice** | the coach **speaks while it is still writing** — first sentence in under a second, live caption in the bubble, interrupt any time. |
+| **Sound** | 10 synthesized **soundscapes** (fireplace, forest, café, summer night, deep-work pulse…) and 11 new SFX. |
+| **Desktop dashboard** | an insights **bento grid** on Home: heatmap, challenge, journey, identity, review, focus. |
+
+Why these choices: [docs/MARKET-GAP-ANALYSIS.md](https://github.com/viral-vision-media/Core/blob/main/docs/MARKET-GAP-ANALYSIS.md). Full details in [CHANGELOG.md](https://github.com/viral-vision-media/Core/blob/main/CHANGELOG.md).
+
 ## 🆕 What v5.4 adds — the voice engine
 
 | | |

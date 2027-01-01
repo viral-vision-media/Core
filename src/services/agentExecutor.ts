@@ -4,6 +4,7 @@
  * Every argument is validated and clamped; unknown tools are ignored.
  */
 import type { AgentMemoryCategory, CoreData, DailyChecklist, HabitCategory, HabitFrequency, MealType, NavTab, ReminderCategory, ReminderFrequency, RewardRequirement, ScriptKind, Stake, Strictness, TaskPriority, ActivityVerdict, FoodTiming } from '../types/core';
+import { activeChallenges, CHALLENGE_TEMPLATES, evaluateChallenge, MAX_ACTIVE_CHALLENGES, templateById } from '../utils/challengeEngine';
 import type { useCoreStore } from '../store/useCoreStore';
 import { AGENT_TOOL_NAMES, type AgentAction } from '../services/agentTools';
 import { focusActions } from '../utils/focusTimer';
@@ -449,6 +450,31 @@ export function executeAgentActions(actions: AgentAction[], data: CoreData, stor
             const done = a.done === undefined ? true : Boolean(a.done);
             store.toggleBooster(today, match.id, done);
             labels.push(`${match.title}: ${done ? 'taken' : 'pending'}`);
+          }
+          break;
+        }
+        // ---- v5.5 challenges ----
+        case 'challenge_checkin': {
+          const q = String(a.challengeMatch || '').toLowerCase();
+          const active = activeChallenges(data.challenges);
+          const match = active.find((c) => !q || c.title.toLowerCase().includes(q)) || active[0];
+          if (!match) break;
+          const rest = Boolean(a.rest) && match.mode === 'flexible';
+          if (rest) store.restChallengeDay(match.id, today);
+          else store.checkInChallengeDay(match.id, today);
+          const p = evaluateChallenge({ ...match, log: { ...match.log, [today]: rest ? 'rest' : 'done' }, status: 'active' }, today);
+          labels.push(`${match.title}: ${rest ? 'rest day' : `day ${p.daysDone} of ${match.days} checked in`}${p.completed ? ' — COMPLETE' : ''}`);
+          break;
+        }
+        case 'start_challenge': {
+          const wanted = String(a.template || '').toLowerCase();
+          const tpl = templateById(wanted) || CHALLENGE_TEMPLATES.find((t) => t.title.toLowerCase().includes(wanted));
+          if (tpl && activeChallenges(data.challenges).length < MAX_ACTIVE_CHALLENGES) {
+            store.startChallenge({ title: tpl.title, days: tpl.days, rules: tpl.rules, mode: tpl.mode, category: tpl.category, templateId: tpl.id });
+            labels.push(`${tpl.title} started — timer running`);
+          } else if (String(a.title || '').trim()) {
+            store.startChallenge({ title: String(a.title), days: Math.round(Number(a.days) || 30), rules: String(a.rules || '').split(/\n|;/).map((x) => x.trim()).filter(Boolean), mode: 'flexible', category: 'custom' });
+            labels.push(`${a.title} started — timer running`);
           }
           break;
         }

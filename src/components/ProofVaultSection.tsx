@@ -33,7 +33,7 @@ interface ProofVaultSectionProps {
   ) => string;
   onUpdateProofVerification?: (
     id: string,
-    result: { verified: boolean; score: number; verdict: string; coachComment: string }
+    result: { verified?: boolean; score?: number; verdict?: string; coachComment?: string; caption?: string }
   ) => void;
   onDeleteProof: (id: string) => void;
 }
@@ -411,13 +411,20 @@ export const ProofVaultSection: React.FC<ProofVaultSectionProps> = ({
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
                         {p.category}
+                        {p.link?.label ? <span className="font-normal text-slate-500 dark:text-slate-400"> · {p.link.label}</span> : null}
                       </span>
                       <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
-                        {p.date}
+                        {p.timeOfDay ? `${p.timeOfDay} · ` : ''}{p.date}
                       </span>
                     </div>
 
-                    {p.aiVerdict ? (
+                    {p.caption && (
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">{p.caption}</p>
+                    )}
+                    {p.aiVerified === undefined && p.aiScore === undefined && p.aiFeedback && (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">{p.aiFeedback}</p>
+                    )}
+                    {(p.aiVerified !== undefined || p.aiScore !== undefined) && p.aiVerdict ? (
                       <div className="mt-1.5 flex items-start gap-1.5 text-[11px]">
                         {p.aiVerified ? (
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
@@ -474,7 +481,8 @@ export const ProofVaultSection: React.FC<ProofVaultSectionProps> = ({
       {lightbox !== null && filteredProofs[lightbox] && (
         <div className="fixed inset-0 z-[80] bg-black/92 backdrop-blur-sm flex flex-col" role="dialog" aria-modal="true" aria-label="Photo viewer" onClick={() => setLightbox(null)}>
           <div className="flex items-center justify-between px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 shrink-0">
-            <p className="text-xs font-semibold text-white">{filteredProofs[lightbox].category} · {filteredProofs[lightbox].date}</p>
+            <p className="text-xs font-semibold text-white">{filteredProofs[lightbox].category}{filteredProofs[lightbox].timeOfDay ? ` · ${filteredProofs[lightbox].timeOfDay}` : ''} · {filteredProofs[lightbox].date}{filteredProofs[lightbox].link?.label ? ` · ${filteredProofs[lightbox].link.label}` : ''}</p>
+            {filteredProofs[lightbox].caption && <p className="text-[11px] text-slate-300 mt-0.5">{filteredProofs[lightbox].caption}</p>}
             <button type="button" onClick={() => setLightbox(null)} aria-label="Close" className="h-10 w-10 rounded-xl flex items-center justify-center text-white hover:bg-white/10"><X className="w-5 h-5" /></button>
           </div>
           <div className="flex-1 min-h-0 flex items-center justify-center px-3" onClick={(e) => e.stopPropagation()}>

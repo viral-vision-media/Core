@@ -13,6 +13,8 @@ function loadGenai(): Promise<GenAIModule> {
 }
 import type { AiCapability, AiProfile, Strictness } from '../types/core';
 import { buildAgentSystemPrompt } from './agentPrompt';
+import { JUDGED_CATEGORIES } from '../utils/captures';
+import type { ProofCategory } from '../types/core';
 import { toneInstruction } from '../utils/strictness';
 import { parseActions, stripActions } from './agentTools';
 import { AI_MODELS, isAllowedVoice } from './aiModels';
@@ -188,37 +190,57 @@ async function geminiClient(apiKey: string, apiVersion?: string): Promise<Gemini
   return client;
 }
 
-async function geminiChat(profile: AiProfile, chat: ChatInput): Promise<ChatOutput> {
+async function geminiChat(profile: AiProfile, chat: ChatInput, onDelta?: (partial: string) => void): Promise<ChatOutput> {
   const ai = await geminiClient(profile.apiKey);
   try {
     const parts: Array<Record<string, unknown>> = [];
     const input = chat.input as Array<Record<string, unknown>> | string;
     if (typeof input === 'string') parts.push({ text: input });
     else for (const part of input) parts.push(typeof part === 'string' ? { text: part } : { text: String(part?.text || '') });
-    const response = (await withTimeout(
-      ai.models.generateContent({
-        model: profile.model,
-        contents: parts,
-        config: {
-          ...(chat.system ? { systemInstruction: chat.system } : {}),
-          ...(chat.search ? { tools: [{ googleSearch: {} }] } : {}),
-          maxOutputTokens: chat.maxTokens,
-        },
-      } as never),
+    const config = {
+      ...(chat.system ? { systemInstruction: chat.system } : {}),
+      ...(chat.search ? { tools: [{ googleSearch: {} }] } : {}),
+      maxOutputTokens: chat.maxTokens,
+    };
+    if (!onDelta) {
+      const response = (await withTimeout(
+        ai.models.generateContent({ model: profile.model, contents: parts, config } as never),
+        DEFAULT_TIMEOUT_MS,
+        'The AI coach'
+      )) as unknown as {
+        text?: string;
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        usageMetadata?: Record<string, unknown>;
+      };
+      const text =
+        response.text ??
+        (response.candidates || [])
+          .map((c) => (c.content?.parts || []).map((pt) => pt?.text || '').join(''))
+          .join('')
+          .trim();
+      return { text: (text || '').trim(), tokens: readTokens(response) };
+    }
+    // v5.5 stream-to-speak: every chunk is handed to the caller (partial text so far) so the voice
+    // engine can synthesize the first sentence while the model is still writing.
+    const stream = (await withTimeout(
+      Promise.resolve(ai.models.generateContentStream({ model: profile.model, contents: parts, config } as never)),
       DEFAULT_TIMEOUT_MS,
       'The AI coach'
-    )) as unknown as {
-      text?: string;
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      usageMetadata?: Record<string, unknown>;
-    };
-    const text =
-      response.text ??
-      (response.candidates || [])
-        .map((c) => (c.content?.parts || []).map((pt) => pt?.text || '').join(''))
-        .join('')
-        .trim();
-    return { text: (text || '').trim(), tokens: readTokens(response) };
+    )) as unknown as AsyncIterable<{ text?: string; usageMetadata?: Record<string, unknown> }>;
+    let text = '';
+    let last: { text?: string; usageMetadata?: Record<string, unknown> } = {};
+    const consume = (async () => {
+      for await (const chunk of stream) {
+        const piece = chunk?.text ?? '';
+        if (piece) {
+          text += piece;
+          onDelta(text);
+        }
+        if (chunk?.usageMetadata) last = { text: '', usageMetadata: chunk.usageMetadata };
+      }
+    })();
+    await withTimeout(consume, Math.max(DEFAULT_TIMEOUT_MS * 4, 180_000), 'The AI coach');
+    return { text: text.trim(), tokens: readTokens(last) };
   } catch (err) {
     if (err instanceof AiError) throw err;
     throw formatGeminiError(err, profile.label);
@@ -587,13 +609,14 @@ async function chatAny(
   profile: AiProfile,
   chat: ChatInput,
   image?: ImagePart,
-  timeoutMs = DEFAULT_TIMEOUT_MS
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  onDelta?: (partial: string) => void
 ): Promise<ChatOutput> {
   if (profile.provider === 'gemini') {
     // Gemini's default timeout is applied inside geminiChat; keep the public timeout for parity.
     void timeoutMs;
     if (image) return geminiChat(profile, { ...chat, input: geminiImageParts(chat.input, image) as never });
-    return geminiChat(profile, chat);
+    return geminiChat(profile, chat, onDelta);
   }
   return openAiChat(profile, chat, image);
 }
@@ -722,7 +745,12 @@ export function buildAgentConversation(body: Json, smart: boolean, settings: Par
   return { system, input };
 }
 
-export async function handleDirect(path: string, body: Json, profile: AiProfile, smart: boolean, settings: Partial<ConvSettings>): Promise<unknown> {
+/** v5.5: `onDelta` receives the partial reply text as it streams (Gemini chat only; others ignore it). */
+export interface DirectStreamOptions {
+  onDelta?: (partial: string) => void;
+}
+
+export async function handleDirect(path: string, body: Json, profile: AiProfile, smart: boolean, settings: Partial<ConvSettings>, stream: DirectStreamOptions = {}): Promise<unknown> {
   switch (path) {
     case '/api/agent': {
       const { system, input } = buildAgentConversation(body, smart, settings);
@@ -741,7 +769,9 @@ export async function handleDirect(path: string, body: Json, profile: AiProfile,
             }
           : { system, input, maxTokens },
         photo,
-        60000
+        60000,
+        // a streamed reply is spoken sentence by sentence while it arrives
+        !photo ? stream.onDelta : undefined
       );
       const actions = parseActions(out.text);
       const reply = stripActions(out.text) || (actions.length ? 'Done — updated right inside Core.' : "Locked in and ready. Tell me what you want to conquer next.");
@@ -908,6 +938,23 @@ export async function handleDirect(path: string, body: Json, profile: AiProfile,
       const note = String(body.note || '').trim();
       const name = String(body.name || 'Buddy').trim();
       if (!imageBase64) throw new AiError('Proof image is required.', 'server', 400);
+      // v5.5 captures (Memory, Challenge, Habit, …) are described, not judged.
+      if (!JUDGED_CATEGORIES.includes(category as ProofCategory)) {
+        const prompt = [
+          `This is a photo ${name} saved as "${category}"${note ? ` with the note "${note.slice(0, 200)}"` : ''}.`,
+          'Describe in one short sentence what the photo shows (be specific: objects, place, light, action). Then add one warm, honest sentence from a grounded male discipline coach about it. No markdown, no emojis.',
+          'Return strict JSON only: {"caption": string (one sentence, max 24 words), "coachComment": string (one sentence)}.',
+        ].join('\n');
+        const parsed = await generateJson<Json>(profile, prompt, 'You are a precise photo describer and a grounded coach. Return only valid JSON.', 160, { data: imageBase64, mimeType });
+        return {
+          verified: undefined,
+          score: undefined,
+          verdict: 'Captured',
+          coachComment: parsed?.coachComment ? textOf(parsed.coachComment, 240) : '',
+          caption: parsed?.caption ? textOf(parsed.caption, 240) : '',
+          provider: profile.label,
+        };
+      }
       const prompt = [
         `Athlete: ${name}. Claimed task category: "${category}".`,
         note ? `User note: "${note}".` : '',

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Droplets, Minus, Moon, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { Check, Droplets, Minus, Moon, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { ANCHOR_SUGGESTIONS, OBSTACLE_SUGGESTIONS, intentionSentence, planSentence } from '../utils/habitIntent';
 import { MiniRing } from '../components/Charts';
 import { CoreData, Counter, DailyMetrics, Habit, HabitCategory, HabitFrequency } from '../types/core';
 import { habitMissedPeriods, habitProgress, habitStreak, habitFrequency } from '../utils/recurrence';
@@ -20,6 +21,8 @@ interface TrackersViewProps {
   data: CoreData;
   selectedDate: string;
   onAddHabit: (habit: Omit<Habit, 'id' | 'createdAt'>) => void;
+  /** v5.5: edit a habit's plan (cue / why / backup). */
+  onUpdateHabit?: (id: string, patch: Partial<Habit>) => void;
   onDeleteHabit: (id: string) => void;
   onToggleHabit: (dateKey: string, habit: Habit) => void;
   onSetHabitValue: (dateKey: string, habitId: string, value: number) => void;
@@ -39,6 +42,7 @@ export const TrackersView: React.FC<TrackersViewProps> = ({
   selectedDate,
   onAddHabit,
   onDeleteHabit,
+  onUpdateHabit,
   onToggleHabit,
   onSetHabitValue,
   onAddCounter,
@@ -63,7 +67,15 @@ export const TrackersView: React.FC<TrackersViewProps> = ({
   const [hUnit, setHUnit] = useState('min');
   // v5: daily (default) / weekly / monthly — "target times per period".
   const [hFreq, setHFreq] = useState<HabitFrequency>('daily');
-  const [showTemplates, setShowTemplates] = useState(false);
+  // v5.5 implementation intention: when (cue), why, and a backup plan for bad days.
+  const [hCue, setHCue] = useState('');
+  const [hWhy, setHWhy] = useState('');
+  const [hBackup, setHBackup] = useState('');
+  const [editingHabit, setEditingHabit] = useState<Habit | null>(null);
+  const showTemplatesInit = useState(false);
+  const setShowTemplates = showTemplatesInit[1];
+  const showTemplates = showTemplatesInit[0];
+  const [showTemplatesOld, setShowTemplatesOld] = useState(false);
 
   // New counter form state
   const [cTitle, setCTitle] = useState('');
@@ -101,10 +113,55 @@ export const TrackersView: React.FC<TrackersViewProps> = ({
       target: hType === 'boolean' ? 1 : Math.max(1, Number(hTarget) || 1),
       unit: hType === 'boolean' ? 'done' : hUnit.trim() || 'units',
       frequency: hFreq,
+      ...(hCue.trim() || hWhy.trim() || hBackup.trim()
+        ? { cue: hCue.trim() || undefined, why: hWhy.trim() || undefined, backup: hBackup.trim() || undefined }
+        : {}),
     });
     setHTitle('');
     setShowNewHabit(false);
     setHFreq('daily');
+    setHCue('');
+    setHWhy('');
+    setHBackup('');
+  };
+
+  /** v5.5: open the same form to edit an existing habit's plan. */
+  const startEditHabit = (habit: Habit) => {
+    setEditingHabit(habit);
+    setHTitle(habit.title);
+    setHCat(habit.category);
+    setHType(habit.type);
+    setHTarget(habit.target || 1);
+    setHUnit(habit.unit);
+    setHFreq(habit.frequency || 'daily');
+    setHCue(habit.cue || '');
+    setHWhy(habit.why || '');
+    setHBackup(habit.backup || '');
+    setShowNewHabit(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleEditHabit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingHabit || !hTitle.trim()) return;
+    onUpdateHabit?.(editingHabit.id, {
+      title: hTitle.trim(),
+      category: hCat,
+      type: hType,
+      target: hType === 'boolean' ? 1 : Math.max(1, Number(hTarget) || 1),
+      unit: hType === 'boolean' ? 'done' : hUnit.trim() || 'units',
+      frequency: hFreq,
+      cue: hCue.trim() || undefined,
+      why: hWhy.trim() || undefined,
+      backup: hBackup.trim() || undefined,
+    });
+    setEditingHabit(null);
+    setHTitle('');
+    setShowNewHabit(false);
+    setHFreq('daily');
+    setHCue('');
+    setHWhy('');
+    setHBackup('');
   };
 
   const handleCreateCounter = (e: React.FormEvent) => {
@@ -255,7 +312,7 @@ export const TrackersView: React.FC<TrackersViewProps> = ({
 
           {showNewHabit && (
             <form
-              onSubmit={handleCreateHabit}
+              onSubmit={editingHabit ? handleEditHabit : handleCreateHabit}
               className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4"
             >
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -315,13 +372,36 @@ export const TrackersView: React.FC<TrackersViewProps> = ({
                   <option value="weekly">Every week</option>
                   <option value="monthly">Every month</option>
                 </select>
-                {hFreq !== 'daily' && hType === 'boolean' && (
+                <div className="w-full rounded-xl border border-teal-200 dark:border-teal-500/20 bg-teal-50/60 dark:bg-teal-500/5 p-3 space-y-2">
+                  <p className="text-[11px] font-semibold text-teal-700 dark:text-teal-300">
+                    Make it automatic — a plan for when, why, and the bad days <span className="font-normal opacity-70">(optional, but this is what makes habits stick)</span>
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <label className="block">
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400">After I … (the cue)</span>
+                      <input list="core-cue-list" value={hCue} onChange={(e) => setHCue(e.target.value)} maxLength={80} placeholder="my morning coffee" className="mt-0.5 w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/60 text-xs" />
+                      <datalist id="core-cue-list">{ANCHOR_SUGGESTIONS.map((a) => <option key={a} value={a} />)}</datalist>
+                    </label>
+                    <label className="block">
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400">Because … (your why)</span>
+                      <input value={hWhy} onChange={(e) => setHWhy(e.target.value)} maxLength={120} placeholder="I want a sharper mind" className="mt-0.5 w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/60 text-xs" />
+                    </label>
+                    <label className="block">
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400">If I can't, then …</span>
+                      <input list="core-obstacle-list" value={hBackup} onChange={(e) => setHBackup(e.target.value)} maxLength={120} placeholder="I run out of time → 2 pages instead" className="mt-0.5 w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/60 text-xs" />
+                      <datalist id="core-obstacle-list">{OBSTACLE_SUGGESTIONS.map((a) => <option key={a} value={a} />)}</datalist>
+                    </label>
+                  </div>
+                  {planSentence(hTitle.trim() || '…', hCue, hBackup) && (
+                    <p className="text-[11px] text-teal-800 dark:text-teal-200 font-medium">“{planSentence(hTitle.trim() || '…', hCue, hBackup)}”</p>
+                  )}
+                </div>                {hFreq !== 'daily' && hType === 'boolean' && (
                   <span className="text-[11px] text-slate-500 dark:text-slate-400">Counts as done each time you tick it — tick it on any day of the {hFreq === 'weekly' ? 'week' : 'month'}.</span>
                 )}
                 <div className="flex items-center gap-2 ml-auto">
                   <button
                     type="button"
-                    onClick={() => setShowNewHabit(false)}
+                    onClick={() => { setShowNewHabit(false); setEditingHabit(null); }}
                     className="px-4 py-2 text-xs font-medium text-slate-600 dark:text-slate-300"
                   >
                     Cancel
@@ -330,7 +410,7 @@ export const TrackersView: React.FC<TrackersViewProps> = ({
                     type="submit"
                     className="px-4 py-2 text-xs font-medium rounded-xl bg-slate-900 dark:bg-teal-500 text-white dark:text-slate-950"
                   >
-                    Save Habit
+                    {editingHabit ? 'Save changes' : 'Save Habit'}
                   </button>
                 </div>
               </div>
@@ -392,12 +472,26 @@ export const TrackersView: React.FC<TrackersViewProps> = ({
                               {habit.createdAt ? ` · since ${formatAge(habit.createdAt, todayKey)} ago` : ''}
                             </p>
                           )}
+                          {(habit.cue || habit.why) && (
+                            <p className="mt-0.5 text-[11px] text-teal-700 dark:text-teal-300/80 truncate" title={intentionSentence(habit) || habit.why}>
+                              {habit.cue ? `After ${habit.cue}, I will ${habit.title.toLowerCase()}` : `Why: ${habit.why}`}
+                              {habit.backup ? ` · if not: ${habit.backup}` : ''}
+                            </p>
+                          )}
                           {freq === 'daily' && habit.createdAt && (
                             <p className="mt-0.5 text-[11px] text-slate-400 dark:text-slate-500 font-mono tabular-nums">since {formatAge(habit.createdAt, todayKey)} ago · {last14Done}/14d</p>
                           )}
                         </div>
                       </button>
 
+                      <button
+                        type="button"
+                        onClick={() => startEditHabit(habit)}
+                        aria-label={`Edit ${habit.title}`}
+                        className="p-2 rounded-lg text-slate-400 hover:text-teal-600 hover:bg-teal-50 dark:hover:bg-teal-950/30 transition-colors"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
                       <button
                         type="button"
                         onClick={() => onDeleteHabit(habit.id)}

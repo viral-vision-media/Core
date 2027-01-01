@@ -11,6 +11,7 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  Flame,
   Volume2,
   Waves,
   Wind,
@@ -58,6 +59,9 @@ const SOUNDS: Array<{ id: AmbientSoundId; label: string; desc: string; icon: typ
   { id: 'ocean', label: 'Ocean Waves', desc: 'Slow tidal swell', icon: Waves },
   { id: 'brown', label: 'Brown Noise', desc: 'Deep warm focus blanket', icon: Wind },
   { id: 'drone', label: 'Night Drone', desc: '108 Hz calm meditation tone', icon: Radio },
+  // v5.5: two more bedtime soundscapes (procedurally synthesized, no downloads)
+  { id: 'night', label: 'Summer Night', desc: 'Crickets and a soft breeze', icon: Moon },
+  { id: 'fire', label: 'Fireplace', desc: 'Crackling logs, warm room', icon: Flame },
 ];
 
 export const SleepPage: React.FC<SleepPageProps> = ({

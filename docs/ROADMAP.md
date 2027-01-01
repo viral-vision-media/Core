@@ -1,8 +1,22 @@
 # Core — Roadmap
 
-The upgrade list for v3 and beyond. Items under **✅ v5.0**, **✅ v4.0** and **✅ v3.0** have shipped; the rest are queued in priority order.
+The upgrade list for v3 and beyond. Items under **✅ v5.5**, **✅ v5.4**, **✅ v5.0**, **✅ v4.0** and **✅ v3.0** have shipped; the rest are queued in priority order.
 
 ---
+
+## ✅ Shipping in v5.5
+
+1. **Challenge Hub** — up to 3 challenges at once, 15 templates + custom builder (3–365 days), live timer from the start, strict (one unbroken run) or flexible (3 free days, rest days), milestones, photo of the day, restart / history, AI check-in and start from chat.
+2. **Capture** — one photo sheet for 14 kinds of moments; time, note, link and AI description kept with every capture; per-habit felt rating / note / photo; Journey gallery.
+3. **If-then plans** — cue / why / backup on every habit with a live plan sentence; forgiving 28-day consistency %; identity votes; habit editing.
+4. **Day review** — evening 1–10 rating, the one win, the photo of the day, fed to the coach.
+5. **Stream-to-speech** — sentences spoken while the answer is written; interruptible.
+6. **Ten synthesized soundscapes** (rain, ocean, brown noise, drone, fireplace, forest, café, summer night, city, 40 Hz deep-work pulse) and 11 new SFX.
+7. **Insights bento grid** on Home (heatmap, challenge, journey, identity, review, focus).
+
+## ✅ Shipping in v5.4
+
+1. **Voice engine** — nine measured deep male voices on Speechify neural TTS (default Rob, 86 Hz), two built-in voice keys with rotation, sentence pipelining (~0.6 s to first voice), persistent IndexedDB voice cache, live captions, pace 80–120 %, interrupt-by-voice (experimental). Details in the CHANGELOG.
 
 ## ✅ Shipping in v5.0
 
@@ -75,10 +89,17 @@ The upgrade list for v3 and beyond. Items under **✅ v5.0**, **✅ v4.0** and *
 
 ---
 
-## Queued (v3.1 → v4)
+## Queued (next)
+
+- **Accountability partner / sharing** — the strongest unmet need found in the v5.5 market review (`docs/MARKET-GAP-ANALYSIS.md`): "someone that notices when you go quiet and helps you start again".
+- **Guided multi-day journeys** — a scripted routine per day of a challenge (Fabulous-style), on top of the v5.5 challenges.
+- **Android Home-screen widget** — the active challenge and its timer without opening the app.
+- **Opt-in stakes** — money-on-the-line commitments for people who want the opposite of the forgiving default.
+
+### Carried over from v3
 
 - Home-screen app widgets (score ring, water, next dose) and Wear OS companion
-- Streaming agent replies and on-device speech-to-text for offline Voice Talk
+- ~~Streaming agent replies~~ (shipped in v5.5) · on-device speech-to-text for offline Voice Talk
 - Guided onboarding for medicines / music / scripts inside the wizard
 - Multiple profiles per device · family / accountability partner sharing
 - CSV import and Google Drive auto-backup (encrypted backup file shipped in v4.0)

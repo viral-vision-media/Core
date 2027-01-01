@@ -1,5 +1,51 @@
 # Changelog
 
+## v5.5.0 — challenges with a live clock, a photo for everything, if-then plans, real-time voice, soundscapes
+
+### Challenges — start one today and the clock starts today
+- **Multiple challenges at once** (up to 3 active): the old single "Challenge" card is now a **Challenge Hub** with Active / Start / History tabs. Every challenge keeps its own day log, resets, best run, photos and start time.
+- **15 ready templates in 6 categories** — Morning Reset (7 d), Iron 75 (75 d, strict), No-Spend (30 d), Cold Shower (30 d), No Sugar (21 d), Hydration (10 d), Sleep Window (14 d), Strength (30 d), Walk (21 d), Stoic Week (7 d), Deep Work (14 d), Reading (30 d), Still Mind (21 d), Digital Sunset (14 d), Dopamine Detox (7 d, strict) — plus a **custom builder** (title, days 3–365, your own rules).
+- **Two modes.** **Strict** counts one unbroken run — a missed day does not end it but puts you back to day 1 (the "75 Hard" rule). **Flexible** (the default) counts every day you kept: **3 free days** for the whole run, and the challenge only fails on the 4th missed day.
+- **A live timer from the moment you start it** ("since 12 h 04 m"), day dots for the whole run, milestones (25 / 50 / 75 %, halfway, last day) with their own fanfare, a calendar view of every day (done / rest / free / missed), the projected end date, and a coach line that speaks your next best step.
+- **Photo of the day**: each challenge day can take a photo straight from the challenge; it is linked to that day and lands in the Journey gallery with its time and an AI caption.
+- **Rest day** button for flexible challenges (training, travel, sickness) — a rest day is planned, not a miss: it counts as a kept day and moves the end date one day later. Never two rest days in a row.
+- Restart (fresh clock, resets kept), abandon (kept in History), delete. Completed and failed challenges settle automatically when the day turns.
+- The AI coach can check you in ("mark day 4 of my reading challenge done") and start a challenge from chat ("start a 21 day no sugar challenge").
+
+### A photo for everything — Capture
+- **One Capture sheet for the whole app** (Home → **Capture**): choose what the photo is about — Memory, Challenge, Habit, Meal, Workout, Body progress, Focus, Book, Journal, Meditation, Cold shower, Skill, Wake-up, Make bed — take it or pick it, add a note.
+- **Every capture keeps everything**: the time (and "this morning / this evening"), the note, the link to the habit / challenge / journal entry it belongs to, an **AI description of the photo** and the coach's comment. The ten task categories are still judged (verified / score / verdict); the others are described.
+- **Journey gallery on Home** — the latest six moments of your life, tap to open the day.
+- **Per-habit details**: tap the ⓘ next to a habit on Home for **how it felt** (Brutal → Great), a note and a photo — kept for that day, that habit ("the story of the habit survives, not just the tick").
+
+### Habits that stick — the science part
+- **Implementation intentions ("After … I will … If … then …")**: the habit form now has the cue, the why and a backup plan for bad days, with suggestions, and shows the sentence as you type. A meta-analysis of 94 tests found this medium-to-large effect (d = 0.65) on actually doing the thing (Gollwitzer & Sheeran, 2006). The plan shows on Home under the habit until it is done.
+- **Forgiving consistency**: a 28-day consistency % (a missed day costs 1/28, not the whole streak) instead of all-or-nothing, and **identity votes** — every tick is a vote for the kind of person you are becoming ("12 votes for being an athlete").
+- **Edit a habit** (pencil) without losing its history. The coach reads your plans and progress and uses them in its answers.
+- Research note behind these choices: `docs/MARKET-GAP-ANALYSIS.md`.
+
+### Evening day review
+- **Rate the day 1–10, name the one win, attach the photo of the day** — ten honest seconds. Nights-in-a-row counter, a different prompt each time, and a "tonight" line the coach can speak. The review goes into the coach's memory of your day.
+
+### Voice — real time
+- **Stream-to-speech**: while the AI is still writing, every finished sentence is already being spoken (first sentence in well under a second on a good link); the chat bubble fills in live with a caret. Interrupt at any time — the queue stops and the mic re-arms. Falls back to the v5.4 sentence pipeline when a provider cannot stream or the device voice is used.
+- Two more bedtime soundscapes and all ten soundscapes in the focus screen (see below).
+- The coach's commentary on photos, challenge milestones and the day review is spoken when auto-speak is on.
+
+### Sound — SFX and soundscapes (all synthesized on the device, nothing downloaded)
+- **10 soundscapes**: Soft Rain, Ocean Waves, Brown Noise, Night Drone, **Fireplace, Forest, Café, Summer Night, City Traffic, Deep Work Pulse** (40 Hz focus rhythm). Start one from the Home focus widget, the Sleep page or the focus screen.
+- **11 new SFX**: challenge start, day checked, challenge complete, challenge failed, milestone, rest, stamp (review), capture, focus start / end, ignite — 49 in total.
+
+### Home — the desktop look
+- **Insights bento grid** on Home: 26-week heatmap of discipline, the live challenge widget, the Journey gallery, identity votes, the day review and a focus + soundscape widget. On a phone they stack; on a desktop they form a dashboard row.
+
+### Fixed
+- A unit test for the quit-clock count was pinned to a calendar date and failed once the date rolled over; it now derives its expectation.
+
+### Also
+- `utils/challengeEngine.ts` (pure engine), `utils/streamText.ts` (sentence feed), `utils/captures.ts`, `utils/habitIntent.ts`, `utils/dayReview.ts`, `components/challenges/ChallengeHub.tsx`, `components/CaptureSheet.tsx`, `components/HabitDetailSheet.tsx`, `components/v5/HomeInsightsGrid.tsx`.
+- Tests: 252 (was 231) — challenge engine (start today, strict vs flexible, grace days, rest days, settle, milestones, coach lines), sentence feed, consistency, identity votes, captures.
+
 ## v5.4.0 — the voice engine: a real deep male coach voice, instant replies, captions, a cache that pays once
 
 ### The coach voice

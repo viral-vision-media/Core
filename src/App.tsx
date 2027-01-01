@@ -72,7 +72,8 @@ import {
 import { createSchedulerState, runSchedulerTick } from './utils/scheduler';
 import { formatFocusClock, useFocusTimer } from './utils/focusTimer';
 import { assetUrl } from './utils/assetUrl';
-import { CoreData, CustomAlarm, NavTab, Reminder } from './types/core';
+import { CaptureLink, CoreData, CustomAlarm, NavTab, ProofCategory, Reminder } from './types/core';
+import { CaptureSheet } from './components/CaptureSheet';
 import {
   playBatteryAlertTone,
   playHourlyChime,
@@ -532,6 +533,10 @@ export default function App() {
   const [locked, setLocked] = useState(() => Boolean(hasPin() && data.settings.pinLockEnabled));
   const [wizardOpen, setWizardOpen] = useState(() => !data.settings.onboarded);
   const [showPlanner, setShowPlanner] = useState(false);
+  /** v5.5: the universal Capture sheet (photo for anything) + what it was opened for. */
+  const [capture, setCapture] = useState<{ open: boolean; category?: ProofCategory; link?: CaptureLink }>({ open: false });
+  const openCapture = useCallback((category?: ProofCategory, link?: CaptureLink) => setCapture({ open: true, category, link }), []);
+  const closeCapture = useCallback(() => setCapture((c) => ({ ...c, open: false })), []);
   const [audit, setAudit] = useState<AuditRequest | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
@@ -596,6 +601,8 @@ export default function App() {
   const reviewPromptRef = useRef('');
   const hiddenAtRef = useRef(0);
   const initiativeBusyRef = useRef(false);
+  // v5.5: settle challenge outcomes (completed / failed) once data or the clock changes; idempotent.
+  useEffect(() => { store.settleChallenges(); }, [data.challenges, data.settings.networkTimeSync, store.settleChallenges]);
   const initiativeRemindersRef = useRef({ date: '', count: 0 });
   const snapshotRef = useRef('');
   const runInitiativeRef = useRef<() => Promise<void>>(async () => {});
@@ -1644,6 +1651,7 @@ export default function App() {
       if (locked) return true; // v3: the PIN gate cannot be dismissed
       if (lockAlertRef.current) return true; // lock modals are non-dismissable via back
       if (paletteOpen) { setPaletteOpen(false); return true; }
+      if (capture.open) { closeCapture(); return true; }
       if (showPlanner) { setShowPlanner(false); return true; }
       if (auditOpenRef.current) return true; // surprise audit: photo or admit
       if (drawerOpen) { setDrawerOpen(false); return true; }
@@ -1658,7 +1666,7 @@ export default function App() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, checkInOpen, showBedEscapeModal, showPanicModal, showPagesHub, showInstallModal, activeAlert, navigate, locked, paletteOpen, showPlanner]);
+  }, [activeTab, checkInOpen, showBedEscapeModal, showPanicModal, showPagesHub, showInstallModal, activeAlert, navigate, locked, paletteOpen, showPlanner, capture.open, closeCapture]);
 
   // Roll the selected day forward at midnight so nothing is logged to "yesterday" by accident.
   const knownTodayRef = useRef(toDateKey());
@@ -1918,13 +1926,19 @@ export default function App() {
                 onPlanDay={() => setShowPlanner(true)}
                 onClearDayPlan={() => store.setDayPlan(toDateKey(), [])}
                 onLogReminderOutcome={store.logReminderOutcome}
+                onOpenCapture={openCapture}
+                onCheckInChallenge={store.checkInChallengeDay}
+                onRestChallenge={store.restChallengeDay}
+                onSaveDayReview={(dateKey, review) => store.saveDayReview(dateKey, review)}
+                onSetHabitDetail={store.setHabitDetail}
+                onAddProof={store.addProofPhoto}
               />
             )}
             {activeTab === 'habits' && (
-              <TrackersView forcedSection="habits" data={data} selectedDate={selectedDate} onAddHabit={store.addHabit} onDeleteHabit={store.deleteHabit} onToggleHabit={store.toggleHabit} onSetHabitValue={store.setHabitValue} onAddCounter={store.addCounter} onStepCounter={store.stepCounter} onResetCounter={store.resetCounter} onDeleteCounter={store.deleteCounter} onAddWater={store.addWater} onUpdateDaily={store.updateDailyMetrics} />
+              <TrackersView forcedSection="habits" data={data} selectedDate={selectedDate} onAddHabit={store.addHabit} onUpdateHabit={store.updateHabit} onDeleteHabit={store.deleteHabit} onToggleHabit={store.toggleHabit} onSetHabitValue={store.setHabitValue} onAddCounter={store.addCounter} onStepCounter={store.stepCounter} onResetCounter={store.resetCounter} onDeleteCounter={store.deleteCounter} onAddWater={store.addWater} onUpdateDaily={store.updateDailyMetrics} />
             )}
             {activeTab === 'counters' && (
-              <TrackersView forcedSection="counters" data={data} selectedDate={selectedDate} onAddHabit={store.addHabit} onDeleteHabit={store.deleteHabit} onToggleHabit={store.toggleHabit} onSetHabitValue={store.setHabitValue} onAddCounter={store.addCounter} onStepCounter={store.stepCounter} onResetCounter={store.resetCounter} onDeleteCounter={store.deleteCounter} onAddWater={store.addWater} onUpdateDaily={store.updateDailyMetrics} />
+              <TrackersView forcedSection="counters" data={data} selectedDate={selectedDate} onAddHabit={store.addHabit} onUpdateHabit={store.updateHabit} onDeleteHabit={store.deleteHabit} onToggleHabit={store.toggleHabit} onSetHabitValue={store.setHabitValue} onAddCounter={store.addCounter} onStepCounter={store.stepCounter} onResetCounter={store.resetCounter} onDeleteCounter={store.deleteCounter} onAddWater={store.addWater} onUpdateDaily={store.updateDailyMetrics} />
             )}
             {['tasks', 'routines', 'goals'].includes(activeTab) && (
               <TasksView forcedSection={activeTab as 'tasks' | 'routines' | 'goals'} data={data} onAddTask={store.addTask} onToggleTask={store.toggleTask} onDeleteTask={store.deleteTask} onAddGoal={store.addGoal} onUpdateGoalProgress={store.updateGoalProgress} onToggleMilestone={store.toggleMilestone} onAddMilestone={store.addMilestone} onDeleteGoal={store.deleteGoal} onToggleRoutineStep={store.toggleRoutineStep} onResetRoutine={store.resetRoutine} onAddRoutineStep={store.addRoutineStep} onDeleteRoutineStep={store.deleteRoutineStep} onAddRoutine={store.addRoutine} />
@@ -1950,7 +1964,7 @@ export default function App() {
                   store.setReviewScript(review.id, scriptId);
                   emitWhenReady('playScript', { scriptId });
                 }}
-                onSaveContract={store.saveMorningContract} onSaveNightAudit={store.saveNightAudit} onAddTrigger={store.addTriggerLog} onDeleteTrigger={store.deleteTriggerLog} onAddProof={store.addProofPhoto} onUpdateProofVerification={store.updateProofVerification} onDeleteProof={store.deleteProofPhoto} onAddExpense={store.addExpense} onDeleteExpense={store.deleteExpense} onToggleNoSpend={store.toggleNoSpendDay} onUpdateDailyMetrics={store.updateDailyMetrics} onToggleCareCheck={store.toggleCareCheck} onUpdateSettings={store.updateSettings} onAddMeasurement={store.addMeasurement} onDeleteMeasurement={store.deleteMeasurement} onStartChallenge={store.startChallenge} onCheckInChallenge={store.checkInChallengeDay} onResetChallenge={store.resetChallenge} onAddBook={store.addBook} onLogBookPages={store.logBookPages} onDeleteBook={store.deleteBook} />
+                onSaveContract={store.saveMorningContract} onSaveNightAudit={store.saveNightAudit} onAddTrigger={store.addTriggerLog} onDeleteTrigger={store.deleteTriggerLog} onAddProof={store.addProofPhoto} onUpdateProofVerification={store.updateProofVerification} onDeleteProof={store.deleteProofPhoto} onAddExpense={store.addExpense} onDeleteExpense={store.deleteExpense} onToggleNoSpend={store.toggleNoSpendDay} onUpdateDailyMetrics={store.updateDailyMetrics} onToggleCareCheck={store.toggleCareCheck} onUpdateSettings={store.updateSettings} onAddMeasurement={store.addMeasurement} onDeleteMeasurement={store.deleteMeasurement} onStartChallenge={store.startChallenge} onCheckInChallenge={store.checkInChallengeDay} onRestChallenge={store.restChallengeDay} onRestartChallenge={store.restartChallenge} onAbandonChallenge={store.abandonChallenge} onDeleteChallenge={store.deleteChallenge} onLinkChallengePhoto={store.linkChallengePhoto} onAddBook={store.addBook} onLogBookPages={store.logBookPages} onDeleteBook={store.deleteBook} />
             )}
             {activeTab === 'quit' && (
               <AddictionPage data={data} onAddQuitHabit={store.addQuitHabit} onDeleteQuitHabit={store.deleteQuitHabit} onRecordCravingDefeated={store.recordCravingDefeated} onResetQuitHabit={store.resetQuitHabit} onToggleBooster={store.toggleBooster} onAddHealthBooster={store.addHealthBooster} onDeleteHealthBooster={store.deleteHealthBooster} onSetBedStatus={store.setBedStatus} onUpdateBedEscapeSettings={store.updateBedEscapeSettings} onOpenBedEscape={() => setShowBedEscapeModal(true)} onOpenPanicReset={() => setShowPanicModal(true)} onNavigate={navigate} onSetQuitPlan={store.setQuitPlan} onUpdateSettings={store.updateSettings} onAddReminder={store.addReminder} onRenewPledge={store.renewQuitPledge} onCelebrateMilestones={store.celebrateQuitMilestones} />
@@ -2133,7 +2147,19 @@ export default function App() {
         <PagesHubModal open={showPagesHub} activeTab={activeTab} data={data} onSelect={navigate} onClose={() => setShowPagesHub(false)} onOpenPanic={openPanic} />
         <InstallModal open={showInstallModal} onClose={() => setShowInstallModal(false)} isInstallable={isInstallable} isInstalled={isInstalled} isIOS={isIOS} onInstallNative={install} />
       </Suspense>
+      {/* v5.5 Capture sheet — one photo flow for every part of the app */}
+      <CaptureSheet
+        open={capture.open}
+        onClose={closeCapture}
+        data={data}
+        initialCategory={capture.category}
+        initialLink={capture.link}
+        onAddProof={store.addProofPhoto}
+        onUpdateProofVerification={store.updateProofVerification}
+        onToast={showToast}
+      />
     </div>
+
   );
 }
 

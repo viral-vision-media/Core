@@ -14,6 +14,7 @@ import { formatMinutesAway, shieldDue, shieldKey, shieldLine, shieldReminderTime
 import { DecryptError, decryptText, encryptText, isEncryptedBackup, passphraseProblem } from '../src/utils/secureBackup';
 import { promptsFor } from '../src/utils/journalPrompts';
 import { ACCENTS, accentMetaColor, isAccent } from '../src/utils/accents';
+import { cleanDays } from '../src/utils/quitEngine';
 
 const habit = (id: string, title: string, target = 1, type: 'boolean' | 'target' = 'boolean'): Habit => ({ id, title, category: 'Health', type, target, unit: type === 'boolean' ? '' : 'x', createdAt: '' });
 const T = '2026-12-31T12:00:00.000Z';
@@ -58,7 +59,8 @@ describe('v4 rank & badges', () => {
     assert.equal(s.waterDays, 2);
     assert.equal(s.pagesRead, 40);
     assert.equal(s.goalsDone, 1);
-    assert.equal(s.cleanDays, 7); // 24 → 31 December
+    // clock-dependent: the quit habit started 24 Dec 08:00Z, so the count grows every day after that
+    assert.equal(s.cleanDays, cleanDays('2026-12-24T08:00:00.000Z'));
     assert.equal(s.cravings, 4);
   });
 

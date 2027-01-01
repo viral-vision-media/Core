@@ -1,5 +1,4 @@
 import { CommitNumberInput } from '../components/CommitNumberInput';
-import { SinceTimer } from '../components/v5/SinceTimer';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 const RankCard = React.lazy(() => import('../components/v4/RankCard').then((m) => ({ default: m.RankCard })));
 import {
@@ -44,10 +43,11 @@ import { ShareCardButton } from '../components/v3/ShareCardButton';
 import { emptyDailyMetrics, toDateKey } from '../utils/date';
 import { BookTrackerCard } from '../components/BookTrackerCard';
 import { ProofVaultSection } from '../components/ProofVaultSection';
+import { ChallengeHub } from '../components/challenges/ChallengeHub';
+import type { NewChallengeInput } from '../utils/challengeEngine';
 import {
   buildVoiceBriefingText,
   calculateDisciplineScore,
-  DEFAULT_CHALLENGE_PRESETS,
   getMissedYesterdayHabits,
   getWeeklyBossReview,
 } from '../utils/discipline';
@@ -75,7 +75,7 @@ interface DisciplinePageProps {
   ) => string;
   onUpdateProofVerification?: (
     id: string,
-    result: { verified: boolean; score: number; verdict: string; coachComment: string }
+    result: { verified?: boolean; score?: number; verdict?: string; coachComment?: string; caption?: string }
   ) => void;
   onDeleteProof: (id: string) => void;
   onAddExpense: (entry: { date: string; amount: number; label: string; category: ExpenseEntry['category'] }) => void;
@@ -86,9 +86,14 @@ interface DisciplinePageProps {
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
   onAddMeasurement: (entry: { date: string; weightKg: number; waistCm?: number; chestCm?: number; armsCm?: number }) => void;
   onDeleteMeasurement: (id: string) => void;
-  onStartChallenge: (title: string, targetDays: 7 | 30 | 75, rules: string[]) => void;
-  onCheckInChallenge: (dateKey: string) => void;
-  onResetChallenge: () => void;
+  /** ---- v5.5 challenges (multi, start-timer) ---- */
+  onStartChallenge: (input: NewChallengeInput) => void;
+  onCheckInChallenge: (id: string, dateKey: string) => void;
+  onRestChallenge: (id: string, dateKey: string) => void;
+  onRestartChallenge: (id: string) => void;
+  onAbandonChallenge: (id: string) => void;
+  onDeleteChallenge: (id: string) => void;
+  onLinkChallengePhoto: (id: string, dateKey: string, proofId: string) => void;
   onAddBook: (title: string, author: string, totalPages: number) => void;
   onLogBookPages: (bookId: string, pages: number, dateKey?: string) => void;
   onDeleteBook: (bookId: string) => void;
@@ -132,7 +137,11 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
   onDeleteMeasurement,
   onStartChallenge,
   onCheckInChallenge,
-  onResetChallenge,
+  onRestChallenge,
+  onRestartChallenge,
+  onAbandonChallenge,
+  onDeleteChallenge,
+  onLinkChallengePhoto,
   onAddBook,
   onLogBookPages,
   onDeleteBook,
@@ -185,12 +194,7 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [today]);
 
-  // Friction countdown for resetting Challenge
-  const [resetCooldown, setResetCooldown] = useState<number | null>(null);
-  const resetCooldownTimerRef = useRef<number | null>(null);
   const [proofDefaultCat, setProofDefaultCat] = useState<ProofCategory>('Make Bed');
-  const pendingChallengeRef = useRef<{ title: string; targetDays: 7 | 30 | 75; rules: string[] } | null>(null);
-  const delaySec = Math.max(5, Math.min(60, data.settings.frictionDelaySeconds ?? 30));
 
   // Expenses state
   const [expAmount, setExpAmount] = useState('');
@@ -223,11 +227,6 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
     100,
     Math.round(((data.settings.savingsCurrent || 0) / Math.max(1, data.settings.savingsGoal || 1000)) * 100)
   );
-
-  // Challenge progress calculation
-  const challenge = data.challenge;
-  const challengeDoneCount = challenge ? Object.values(challenge.checkIns || {}).filter(Boolean).length : 0;
-  const challengeTodayDone = Boolean(challenge?.checkIns?.[today]);
 
   // Trigger hour histogram
   const hourCounts = useMemo(() => {
@@ -286,32 +285,6 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
     });
     setAuditSavedMsg(true);
     window.setTimeout(() => setAuditSavedMsg(false), 3000);
-  };
-
-  useEffect(
-    () => () => {
-      if (resetCooldownTimerRef.current) window.clearInterval(resetCooldownTimerRef.current);
-    },
-    []
-  );
-
-  const startResetCountdown = () => {
-    setResetCooldown(delaySec);
-    if (resetCooldownTimerRef.current) window.clearInterval(resetCooldownTimerRef.current);
-    const timer = window.setInterval(() => {
-      setResetCooldown((prev) => {
-        if (prev === null) {
-          window.clearInterval(timer);
-          return null;
-        }
-        if (prev <= 1) {
-          window.clearInterval(timer);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    resetCooldownTimerRef.current = timer;
   };
 
   const rankAccent =
@@ -684,150 +657,22 @@ export const DisciplinePage: React.FC<DisciplinePageProps> = ({
       )}
 
       {/* ======================================================= */}
-      {/* CHALLENGE: 7 / 30 / 75-DAY STRICT MODE                  */}
+      {/* CHALLENGE HUB (v5.5) — start today, timer, check-ins   */}
       {/* ======================================================= */}
       {section === 'challenge' && (
-        <div className="space-y-4">
-          {challenge ? (
-            <section className="rounded-3xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <p className="text-[11px] font-mono uppercase tracking-widest text-teal-600 dark:text-teal-400">
-                    <span className="inline-flex items-center gap-2">Active Challenge · <SinceTimer sinceIso={new Date(challenge.startDate).toISOString()} label="running" tone="amber" size="sm" /></span>
-                  </p>
-                  <h2 className="text-xl font-bold text-slate-900 dark:text-white">{challenge.title}</h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 font-mono mt-0.5">
-                    Day {challengeDoneCount} of {challenge.targetDays} · Resets: {challenge.resets || 0}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onCheckInChallenge(today)}
-                  className={`h-12 px-5 rounded-2xl text-xs font-bold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition ${
-                    challengeTodayDone
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-slate-900 dark:bg-teal-500 text-white dark:text-slate-950'
-                  }`}
-                >
-                  <Check className="w-4 h-4" />
-                  {challengeTodayDone ? 'Today Checked In' : 'Complete Day Today'}
-                </button>
-              </div>
-
-              <div className="h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-emerald-500 transition-all"
-                  style={{
-                    width: `${Math.min(100, Math.round((challengeDoneCount / Math.max(1, challenge.targetDays)) * 100))}%`,
-                  }}
-                />
-              </div>
-
-              <div className="space-y-2 pt-1">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Daily Non-Negotiable Rules
-                </p>
-                <ul className="space-y-1.5">
-                  {challenge.rules.map((r, i) => (
-                    <li
-                      key={i}
-                      className="text-xs text-slate-700 dark:text-slate-200 flex items-center gap-2"
-                    >
-                      <span className="h-1.5 w-1.5 rounded-full bg-teal-500 shrink-0" />
-                      {r}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Reset requires a {delaySec}s friction cooldown so you think twice.
-                </span>
-                {resetCooldown === null ? (
-                  <button
-                    type="button"
-                    onClick={startResetCountdown}
-                    className="h-9 px-3 rounded-xl border border-rose-300 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-semibold inline-flex items-center gap-1.5"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    Reset to Day 0
-                  </button>
-                ) : resetCooldown > 0 ? (
-                  <span className="text-xs font-mono font-bold text-amber-600 dark:text-amber-400">
-                    Cooling down… {resetCooldown}s
-                  </span>
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const pending = pendingChallengeRef.current;
-                        if (pending) {
-                          onStartChallenge(pending.title, pending.targetDays, pending.rules);
-                          pendingChallengeRef.current = null;
-                        } else {
-                          onResetChallenge();
-                        }
-                        setResetCooldown(null);
-                      }}
-                      className="h-9 px-3 rounded-xl bg-rose-600 text-white text-xs font-bold"
-                    >
-                      {pendingChallengeRef.current ? 'Confirm Switch' : 'Confirm Reset'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        pendingChallengeRef.current = null;
-                        setResetCooldown(null);
-                      }}
-                      className="h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-xs"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                )}
-              </div>
-            </section>
-          ) : null}
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            {DEFAULT_CHALLENGE_PRESETS.map((preset) => (
-              <div
-                key={preset.targetDays}
-                className="rounded-3xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 p-5 flex flex-col justify-between gap-4"
-              >
-                <div className="space-y-2">
-                  <p className="text-[11px] font-mono uppercase tracking-widest text-teal-600 dark:text-teal-400">
-                    {preset.targetDays}-Day Standard
-                  </p>
-                  <h3 className="text-base font-bold text-slate-900 dark:text-white">{preset.title}</h3>
-                  <ul className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
-                    {preset.rules.map((r, i) => (
-                      <li key={i}>· {r}</li>
-                    ))}
-                  </ul>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    // Switching modes mid-challenge is a reset in disguise → apply the same cooldown friction.
-                    if (data.challenge) {
-                      startResetCountdown();
-                      setResetCooldown(delaySec);
-                      pendingChallengeRef.current = preset;
-                      return;
-                    }
-                    onStartChallenge(preset.title, preset.targetDays, preset.rules);
-                  }}
-                  className="w-full h-10 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-semibold"
-                >
-                  {data.challenge ? `Switch to ${preset.targetDays}-Day (hold)` : `Start ${preset.targetDays}-Day Mode`}
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
+        <ChallengeHub
+          data={data}
+          onStart={onStartChallenge}
+          onCheckIn={onCheckInChallenge}
+          onRest={onRestChallenge}
+          onRestart={onRestartChallenge}
+          onAbandon={onAbandonChallenge}
+          onDelete={onDeleteChallenge}
+          onLinkPhoto={onLinkChallengePhoto}
+          onAddProof={onAddProof}
+          onUpdateProofVerification={onUpdateProofVerification}
+          onToast={onToast}
+        />
       )}
 
       {/* ======================================================= */}

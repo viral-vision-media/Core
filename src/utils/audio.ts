@@ -1,6 +1,6 @@
 import { aiRequest } from '../services/ai';
 import { DEFAULT_VOICE_ID, isCoachVoice, isSpeechifyVoice, voiceById } from '../services/voices';
-import type { TimedWord } from './voiceText';
+import type { SpeechUnit, TimedWord } from './voiceText';
 import { countWords, evenWordTimings, pauseAfterUnit, splitSpeechUnits, wordIndexAt } from './voiceText';
 import { cacheGet, cachePut, clipCacheKey } from './ttsCache';
 import { duckMusic } from './music';
@@ -328,12 +328,53 @@ export function stopAlarmSound() {
   }
 }
 
-// Offline Web Audio Ambient Soundscapes for Sleep & Focus
-export type AmbientSoundId = 'none' | 'rain' | 'ocean' | 'brown' | 'drone';
+// ---------------------------------------------------------------------------
+// Offline Web Audio Ambient Soundscapes — sleep, focus, calm (no audio files, no network)
+//   v5.2: rain · ocean · brown noise · night drone
+//   v5.5 "work sounds": fireplace, forest, café, summer night, city, 40 Hz deep-work pulse
+// ---------------------------------------------------------------------------
+
+export type AmbientSoundId =
+  | 'none'
+  | 'rain'
+  | 'ocean'
+  | 'brown'
+  | 'drone'
+  // ---- v5.5 ----
+  | 'fire'
+  | 'forest'
+  | 'cafe'
+  | 'night'
+  | 'city'
+  | 'gamma';
+
+export interface AmbientSoundDef {
+  id: Exclude<AmbientSoundId, 'none'>;
+  label: string;
+  desc: string;
+  /** 'sleep' for wind-down, 'focus' for work, 'calm' for both. */
+  mood: 'sleep' | 'focus' | 'calm';
+}
+
+/** Every soundscape, in the order the pickers show them. */
+export const AMBIENT_SOUNDS: AmbientSoundDef[] = [
+  { id: 'rain', label: 'Soft Rain', desc: 'Gentle steady rainfall', mood: 'calm' },
+  { id: 'ocean', label: 'Ocean Waves', desc: 'Slow tidal swell', mood: 'sleep' },
+  { id: 'brown', label: 'Brown Noise', desc: 'Deep warm focus blanket', mood: 'focus' },
+  { id: 'drone', label: 'Night Drone', desc: '108 Hz calm meditation tone', mood: 'calm' },
+  { id: 'fire', label: 'Fireplace', desc: 'Crackling logs, warm room', mood: 'calm' },
+  { id: 'forest', label: 'Forest', desc: 'Birds, leaves and a light wind', mood: 'calm' },
+  { id: 'cafe', label: 'Café', desc: 'Distant murmur, cups, quiet hiss', mood: 'focus' },
+  { id: 'night', label: 'Summer Night', desc: 'Crickets and a soft breeze', mood: 'sleep' },
+  { id: 'city', label: 'City Traffic', desc: 'A distant hum of the street', mood: 'focus' },
+  { id: 'gamma', label: 'Deep Work Pulse', desc: '40 Hz focus rhythm over a soft pad', mood: 'focus' },
+];
 
 let ambientCtx: AudioContext | null = null;
 let ambientNodes: AudioNode[] = [];
 let ambientGain: GainNode | null = null;
+let ambientTimers: number[] = [];
+let ambientSource: AudioNode | null = null;
 
 export function setAmbientVolume(volume: number) {
   if (ambientGain && ambientCtx) {
@@ -357,11 +398,98 @@ export function stopAmbientSound() {
     }
   }
   ambientNodes = [];
+  ambientTimers.forEach((id) => {
+    window.clearTimeout(id);
+    window.clearInterval(id);
+  });
+  ambientTimers = [];
+  ambientSource = null;
   ambientGain = null;
   if (ambientCtx) {
     ambientCtx.close().catch(() => {});
     ambientCtx = null;
   }
+}
+
+/** Schedules `fn` between minMs and maxMs from now, repeating until the soundscape stops. */
+function every(minMs: number, maxMs: number, fn: () => void): void {
+  const loop = () => {
+    if (!ambientCtx) return;
+    fn();
+    ambientTimers.push(window.setTimeout(loop, minMs + Math.random() * (maxMs - minMs)));
+  };
+  ambientTimers.push(window.setTimeout(loop, minMs + Math.random() * (maxMs - minMs)));
+}
+
+/** Brown noise sample buffer (3 s) shared by the rumble-type soundscapes. */
+function brownBuffer(ctx: AudioContext, seconds = 3, depth = 0.02): AudioBuffer {
+  const bufferSize = ctx.sampleRate * seconds;
+  const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+  const output = buffer.getChannelData(0);
+  let lastOut = 0;
+  for (let i = 0; i < bufferSize; i++) {
+    const white = Math.random() * 2 - 1;
+    output[i] = (lastOut + depth * white) / (1 + depth);
+    lastOut = output[i];
+    output[i] *= 3.2;
+  }
+  return buffer;
+}
+
+function loopingSource(ctx: AudioContext, buffer: AudioBuffer): AudioBufferSourceNode {
+  const src = ctx.createBufferSource();
+  src.buffer = buffer;
+  src.loop = true;
+  src.start();
+  ambientNodes.push(src);
+  ambientSource = src;
+  return src;
+}
+
+function lfoTo(ctx: AudioContext, target: AudioParam, rateHz: number, depth: number): void {
+  const lfo = ctx.createOscillator();
+  const gain = ctx.createGain();
+  lfo.frequency.value = rateHz;
+  gain.gain.value = depth;
+  lfo.connect(gain);
+  gain.connect(target);
+  lfo.start();
+  ambientNodes.push(lfo, gain);
+}
+
+/** A short chirp / clink / crackle. */
+function blip(ctx: AudioContext, out: AudioNode, freq: number, at: number, dur: number, peak: number, glide?: number): void {
+  const osc = ctx.createOscillator();
+  const g = ctx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(freq, at);
+  if (glide) osc.frequency.exponentialRampToValueAtTime(glide, at + dur);
+  g.gain.setValueAtTime(0.0001, at);
+  g.gain.linearRampToValueAtTime(peak, at + dur * 0.2);
+  g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+  osc.connect(g).connect(out);
+  osc.start(at);
+  osc.stop(at + dur + 0.05);
+}
+
+function pop(ctx: AudioContext, out: AudioNode, at: number, hz: number, dur: number, peak: number): void {
+  const src = ctx.createBufferSource();
+  const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < data.length; i++) {
+    const env = Math.exp((-6 * i) / data.length);
+    data[i] = (Math.random() * 2 - 1) * env;
+  }
+  src.buffer = buf;
+  const filt = ctx.createBiquadFilter();
+  filt.type = 'bandpass';
+  filt.frequency.value = hz;
+  filt.Q.value = 1.2;
+  const g = ctx.createGain();
+  g.gain.value = peak;
+  src.connect(filt).connect(g).connect(out);
+  src.start(at);
+  src.stop(at + dur + 0.02);
 }
 
 export function startAmbientSound(type: AmbientSoundId, volume = 0.55) {
@@ -371,7 +499,7 @@ export function startAmbientSound(type: AmbientSoundId, volume = 0.55) {
   try {
     const AudioCtx =
       window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
     const ctx = new AudioCtx();
@@ -382,6 +510,169 @@ export function startAmbientSound(type: AmbientSoundId, volume = 0.55) {
     ambientGain = master;
     ambientNodes.push(master);
 
+    // ---- v5.5 soundscapes ----
+    if (type === 'fire') {
+      // Low roar + random crackles baked into the loop and extra live pops.
+      const src = loopingSource(ctx, brownBuffer(ctx, 4, 0.035));
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 420;
+      src.connect(lp).connect(master);
+      lfoTo(ctx, master.gain, 0.17, 0.02);
+      every(90, 520, () => {
+        if (!ambientCtx) return;
+        const at = ctx.currentTime + 0.01;
+        pop(ctx, master, at, 1800 + Math.random() * 2200, 0.05 + Math.random() * 0.06, 0.05 + Math.random() * 0.09);
+        if (Math.random() < 0.18) pop(ctx, master, at + 0.06, 900, 0.09, 0.05);
+      });
+      return;
+    }
+    if (type === 'forest') {
+      // Wind in the leaves + bird calls.
+      const src = loopingSource(ctx, brownBuffer(ctx, 5, 0.05));
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 600;
+      bp.Q.value = 0.6;
+      src.connect(bp).connect(master);
+      lfoTo(ctx, bp.frequency, 0.09, 260);
+      lfoTo(ctx, master.gain, 0.05, 0.015);
+      every(700, 2600, () => {
+        if (!ambientCtx) return;
+        const base = 2200 + Math.random() * 1500;
+        const notes = 2 + Math.floor(Math.random() * 3);
+        let at = ctx.currentTime + 0.02;
+        for (let i = 0; i < notes; i++) {
+          blip(ctx, master, base * (0.9 + Math.random() * 0.3), at, 0.08 + Math.random() * 0.1, 0.022, base * (1.1 + Math.random() * 0.4));
+          at += 0.13 + Math.random() * 0.12;
+        }
+      });
+      return;
+    }
+    if (type === 'cafe') {
+      // Murmur, a hiss of the machine, cups.
+      const src = loopingSource(ctx, brownBuffer(ctx, 5, 0.045));
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 520;
+      bp.Q.value = 0.9;
+      src.connect(bp).connect(master);
+      lfoTo(ctx, master.gain, 0.4, 0.025);
+      lfoTo(ctx, bp.frequency, 0.13, 180);
+      const white = ctx.createBufferSource();
+      white.buffer = (() => {
+        const buf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+        const d = buf.getChannelData(0);
+        for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+        return buf;
+      })();
+      white.loop = true;
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 5000;
+      const hissGain = ctx.createGain();
+      hissGain.gain.value = 0.012;
+      white.connect(hp).connect(hissGain).connect(master);
+      white.start();
+      ambientNodes.push(white, hp, hissGain);
+      every(2500, 9000, () => {
+        if (!ambientCtx) return;
+        const at = ctx.currentTime + 0.02;
+        blip(ctx, master, 2400 + Math.random() * 900, at, 0.09, 0.02, 2600 + Math.random() * 600);
+        if (Math.random() < 0.4) blip(ctx, master, 1800 + Math.random() * 700, at + 0.12, 0.07, 0.012);
+      });
+      return;
+    }
+    if (type === 'night') {
+      // Crickets: pulsed high sine bursts, a faint breeze underneath.
+      const src = loopingSource(ctx, brownBuffer(ctx, 5, 0.04));
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 300;
+      src.connect(lp).connect(master);
+      lfoTo(ctx, master.gain, 0.07, 0.02);
+      const cricket = () => {
+        if (!ambientCtx) return;
+        const osc = ctx.createOscillator();
+        osc.frequency.value = 4300 + Math.random() * 300;
+        const g = ctx.createGain();
+        g.gain.value = 0;
+        osc.connect(g).connect(master);
+        osc.start();
+        let at = ctx.currentTime + 0.02;
+        for (let i = 0; i < 3; i++) {
+          g.gain.setValueAtTime(0, at);
+          g.gain.linearRampToValueAtTime(0.018, at + 0.012);
+          g.gain.linearRampToValueAtTime(0, at + 0.03);
+          at += 0.05;
+        }
+        osc.stop(at + 0.05);
+      };
+      every(700, 1900, cricket);
+      every(1100, 2300, () => {
+        if (!ambientCtx) return;
+        window.setTimeout(cricket, 180 + Math.random() * 200);
+      });
+      return;
+    }
+    if (type === 'city') {
+      // Traffic rumble with the occasional passing car and a far-away horn.
+      const src = loopingSource(ctx, brownBuffer(ctx, 5, 0.03));
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 260;
+      src.connect(lp).connect(master);
+      lfoTo(ctx, master.gain, 0.11, 0.03);
+      every(4000, 11000, () => {
+        if (!ambientCtx) return;
+        const at = ctx.currentTime + 0.02;
+        const n = ctx.createBufferSource();
+        n.buffer = brownBuffer(ctx, 3, 0.05);
+        const f = ctx.createBiquadFilter();
+        f.type = 'bandpass';
+        f.Q.value = 0.8;
+        f.frequency.setValueAtTime(300, at);
+        f.frequency.exponentialRampToValueAtTime(900, at + 1.4);
+        f.frequency.exponentialRampToValueAtTime(260, at + 2.8);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, at);
+        g.gain.linearRampToValueAtTime(0.06, at + 1.2);
+        g.gain.exponentialRampToValueAtTime(0.0001, at + 2.9);
+        n.connect(f).connect(g).connect(master);
+        n.start(at);
+        n.stop(at + 3);
+      });
+      every(14000, 32000, () => {
+        if (!ambientCtx) return;
+        blip(ctx, master, 330, ctx.currentTime + 0.02, 0.5, 0.012, 300);
+      });
+      return;
+    }
+    if (type === 'gamma') {
+      // 40 Hz rhythm on a 200 Hz tone over a soft pad — the deep-work pulse.
+      const carrier = ctx.createOscillator();
+      carrier.frequency.value = 200;
+      const pulse = ctx.createGain();
+      pulse.gain.value = 0;
+      carrier.connect(pulse).connect(master);
+      carrier.start();
+      ambientNodes.push(carrier, pulse);
+      lfoTo(ctx, pulse.gain, 40, 0.045);
+      [110, 165].forEach((f, i) => {
+        const pad = ctx.createOscillator();
+        pad.type = i === 0 ? 'sine' : 'triangle';
+        pad.frequency.value = f;
+        const g = ctx.createGain();
+        g.gain.value = i === 0 ? 0.045 : 0.018;
+        pad.connect(g).connect(master);
+        pad.start();
+        ambientNodes.push(pad, g);
+      });
+      lfoTo(ctx, master.gain, 0.08, 0.02);
+      return;
+    }
+
+    // ---- v5.2 soundscapes ----
     if (type === 'drone') {
       const freqs = [108, 162, 216];
       const lfo = ctx.createOscillator();
@@ -451,6 +742,7 @@ export function startAmbientSound(type: AmbientSoundId, volume = 0.55) {
     filter.connect(master);
     noise.start();
     ambientNodes.push(noise, filter);
+    ambientSource = noise;
   } catch {
     stopAmbientSound();
   }
@@ -1025,6 +1317,97 @@ export async function speakPipelined(text: string, voice: string, style: string,
   } finally {
     if (release) release();
   }
+}
+
+// ---------------------------------------------------------------------------
+// v5.5 stream-to-speak — the reply is spoken while the model is still writing it
+// ---------------------------------------------------------------------------
+
+export interface StreamSpeech {
+  /** Queue more text; it is cut into sentence units here. */
+  push(text: string): void;
+  /** No more text. Waits until everything queued has been spoken; rejects when nothing could be synthesized. */
+  finish(): Promise<void>;
+  /** Stop right now (same as stopActiveSpeech, scoped to this stream). */
+  stop(): void;
+  /** True once at least one unit has actually started playing. */
+  started(): boolean;
+}
+
+/**
+ * A speak queue that is fed incrementally (from an LLM stream). Each pushed sentence is synthesized
+ * immediately and played in order, so the first sentence is heard as soon as it exists.
+ */
+export function startStreamSpeech(settings: Partial<UserSettings>, style: string, opts: SpeakOptions = {}): StreamSpeech {
+  stopActiveSpeech();
+  const session = speakSession;
+  const voice: VoiceName = isCoachVoice(settings.voiceName) ? settings.voiceName : DEFAULT_VOICE_ID;
+  const pace = Math.max(0.8, Math.min(1.2, Number(settings.coachPace) || 1));
+  const units: SpeechUnit[] = [];
+  const queue: Array<Promise<LoadedClip | null>> = [];
+  const errors: unknown[] = [];
+  let closed = false;
+  let started = false;
+  let playedAny = false;
+  let release: (() => void) | null = null;
+  let wordOffset = 0;
+  let done: Promise<void> | null = null;
+
+  const consume = async (): Promise<void> => {
+    try {
+      for (let i = 0; ; i++) {
+        if (session !== speakSession) break;
+        while (i >= queue.length && !closed && session === speakSession) await sleep(30);
+        if (i >= queue.length) break;
+        const clip = await queue[i];
+        if (session !== speakSession) break;
+        if (!clip) {
+          if (!playedAny) throw errors[0] instanceof Error ? errors[0] : new Error('The voice is unavailable.');
+          wordOffset += countWords(units[i].text);
+          continue;
+        }
+        if (!started) {
+          started = true;
+          release = beginAppPlayback();
+          opts.onProvider?.({ provider: clip.provider, voice: clip.voice, fromCache: clip.fromCache });
+          opts.onStart?.();
+        }
+        const completed = await playClip(clip, { pace, wordOffset, text: units[i].text, onWord: opts.onWord });
+        playedAny = true;
+        wordOffset += countWords(units[i].text);
+        if (!completed) break;
+        await sleep(pauseAfterUnit(units[i]));
+      }
+    } finally {
+      if (release) release();
+    }
+  };
+  const ensure = () => {
+    if (!done) done = consume();
+  };
+
+  return {
+    push(text) {
+      for (const unit of splitSpeechUnits(text)) {
+        units.push(unit);
+        queue.push(loadClip(unit.text, voice, style).catch((err: unknown) => {
+          errors.push(err);
+          return null;
+        }));
+      }
+      ensure();
+    },
+    async finish() {
+      closed = true;
+      ensure();
+      await done;
+    },
+    stop() {
+      closed = true;
+      stopActiveSpeech();
+    },
+    started: () => started,
+  };
 }
 
 /**

@@ -359,4 +359,13 @@ export const PROOF_CATEGORIES: ProofCategory[] = [
   'Book Reading',
   'Clean Room',
   'Shampoo',
+  // ---- v5.5 captures (described by the AI, not judged) ----
+  'Memory',
+  'Challenge',
+  'Habit',
+  'Focus',
+  'Journal',
+  'Skill',
+  'Cold Shower',
+  'Meditation',
 ];

@@ -33,6 +33,9 @@ import {
   Volume2,
   Wind,
   MapPin,
+  Camera,
+  NotebookPen,
+  Info,
 } from 'lucide-react';
 import { calculateDisciplineScore } from '../utils/discipline';
 import { BarChart, MiniRing } from '../components/Charts';
@@ -40,7 +43,13 @@ import { LifeWidgets } from '../components/LifeWidgets';
 import { getDailyStoicQuote, getRandomStoicQuote } from '../data/stoic';
 import { BatteryState } from '../hooks/useBattery';
 import { WeatherState } from '../hooks/useWeather';
-import { CoreData, DailyChecklist, DailyMetrics, Habit, NavTab } from '../types/core';
+import { CaptureLink, CoreData, DailyChecklist, DailyMetrics, Habit, HabitCompletionDetail, NavTab, ProofCategory } from '../types/core';
+import { HomeInsightsGrid } from '../components/v5/HomeInsightsGrid';
+import { HabitDetailSheet } from '../components/HabitDetailSheet';
+import { identityVotes, intentionSentence } from '../utils/habitIntent';
+import { proofById } from '../utils/captures';
+import { speakCoachSpeech, stopActiveSpeech } from '../utils/audio';
+import { playSfx } from '../utils/sfx';
 import {
   addDays,
   emptyDailyMetrics,
@@ -110,6 +119,16 @@ interface TodayViewProps {
   /** v3: AI day planner (Today's plan card). */
   onPlanDay?: () => void;
   onClearDayPlan?: () => void;
+  /** v5.5: open the universal Capture sheet (category + link pre-selected). */
+  onOpenCapture?: (category?: ProofCategory, link?: CaptureLink) => void;
+  /** v5.5: check in / rest a challenge day from the Home challenge widget. */
+  onCheckInChallenge?: (id: string, dateKey: string) => void;
+  onRestChallenge?: (id: string, dateKey: string) => void;
+  /** v5.5: evening day review (1-10 + the win of the day). */
+  onSaveDayReview?: (dateKey: string, review: { rating: number; win: string; photoId?: string }) => void;
+  /** v5.5: per-day habit details (felt rating, note, photo). */
+  onSetHabitDetail?: (dateKey: string, habitId: string, detail: Partial<HabitCompletionDetail> | null) => void;
+  onAddProof: (dateKey: string, category: ProofCategory, dataUrl: string, note: string) => string;
 }
 
 export const TodayView: React.FC<TodayViewProps> = ({
@@ -143,6 +162,12 @@ export const TodayView: React.FC<TodayViewProps> = ({
   onPlanDay,
   onClearDayPlan,
   onLogDose,
+  onOpenCapture,
+  onCheckInChallenge,
+  onRestChallenge,
+  onSaveDayReview,
+  onSetHabitDetail,
+  onAddProof,
 }) => {
   // v2 perf: this large tree only re-renders every 15 s; the hero clock ticks on its own.
   const liveNow = useNow(1000);
@@ -152,6 +177,8 @@ export const TodayView: React.FC<TodayViewProps> = ({
   const [quickIdea, setQuickIdea] = useState('');
   const [ideaSaved, setIdeaSaved] = useState(false);
   const [execTab, setExecTab] = useState<'habits' | 'tasks' | 'routines' | 'goals'>('habits');
+  /** v5.5: habit whose details sheet is open (per-day note / felt rating / photo). */
+  const [detailHabit, setDetailHabit] = useState<Habit | null>(null);
   const [quote, setQuote] = useState(() => getDailyStoicQuote());
   const [loadingAIQuote, setLoadingAIQuote] = useState(false);
   const [news, setNews] = useState<NewsItem[]>(() => {
@@ -692,6 +719,17 @@ export const TodayView: React.FC<TodayViewProps> = ({
           >
             Snap Proof Vault
           </button>
+          {onOpenCapture && (
+            <button
+              type="button"
+              onClick={() => onOpenCapture()}
+              aria-label="Capture a photo"
+              className="h-11 px-4 rounded-2xl bg-slate-900 dark:bg-teal-500 text-white dark:text-slate-950 text-xs font-bold hover:opacity-90 whitespace-nowrap shrink-0 inline-flex items-center gap-2 active:scale-95 transition"
+            >
+              <Camera className="w-4 h-4" />
+              Capture
+            </button>
+          )}
         </div>
       </section>
 
@@ -934,8 +972,34 @@ export const TodayView: React.FC<TodayViewProps> = ({
                                 {habit.category} · {streak.current}d streak
                                 {habit.type === 'target' ? ` · ${value}/${habit.target} ${habit.unit}` : ''}
                               </p>
+                              {(habit.cue || habit.why) && !done && (
+                                <p className="text-[10px] text-teal-700 dark:text-teal-300/80 truncate" title={intentionSentence(habit) || undefined}>
+                                  {habit.cue ? intentionSentence(habit) : `Why: ${habit.why}`}
+                                </p>
+                              )}
+                              {(() => {
+                                const saved = data.habitDetails?.[`${selectedDate}:${habit.id}`];
+                                if (!saved?.note) return null;
+                                return (
+                                  <p className="text-[10px] text-slate-400 dark:text-slate-500 truncate inline-flex items-center gap-1" title={saved.note}>
+                                    <NotebookPen className="w-2.5 h-2.5 shrink-0" />
+                                    {saved.rating ? `${'★'.repeat(saved.rating)} ` : ''}{saved.note}
+                                  </p>
+                                );
+                              })()}
                             </div>
                           </button>
+                          {onSetHabitDetail && (
+                            <button
+                              type="button"
+                              onClick={() => { playSfx('tap'); setDetailHabit(habit); }}
+                              aria-label={`Details for ${habit.title}`}
+                              title={identityVotes(habit, data.habitLogs) > 0 ? `${identityVotes(habit, data.habitLogs)} identity votes — add a note, felt rating or photo` : 'Add a note, felt rating or photo'}
+                              className="shrink-0 h-8 w-8 rounded-xl text-slate-400 hover:text-teal-600 inline-flex items-center justify-center"
+                            >
+                              <Info className="w-3.5 h-3.5" />
+                            </button>
+                          )}
 
                           {habit.type === 'target' && (
                             <button
@@ -1265,6 +1329,16 @@ export const TodayView: React.FC<TodayViewProps> = ({
         </div>
       </div>
 
+      {/* 3.5 v5.5 INSIGHTS GRID — heatmap, challenges, journey, identity votes, day review, focus sounds */}
+      <HomeInsightsGrid
+        data={data}
+        onNavigate={onNavigate}
+        onOpenCapture={(category, link) => (onOpenCapture ? onOpenCapture(category, link) : onNavigate('discipline'))}
+        onCheckInChallenge={(id, dateKey) => (onCheckInChallenge ? onCheckInChallenge(id, dateKey) : onNavigate('discipline'))}
+        onSaveDayReview={(dateKey, review) => onSaveDayReview?.(dateKey, review)}
+        onSpeak={(line) => { stopActiveSpeech(); void speakCoachSpeech(line, data.settings, undefined, { isCue: true }).catch(() => undefined); }}
+      />
+
       {/* 4. STOIC MENTOR + IMPORTANT NEWS + 7-DAY MOMENTUM */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         <div className="lg:col-span-5 flex flex-col gap-5">
@@ -1416,6 +1490,20 @@ export const TodayView: React.FC<TodayViewProps> = ({
           })}
         </div>
       </section>
+      {detailHabit && onSetHabitDetail && (
+        <HabitDetailSheet
+          habit={detailHabit}
+          dateKey={selectedDate}
+          detail={data.habitDetails?.[`${selectedDate}:${detailHabit.id}`]}
+          photoUrl={(() => {
+            const pid = data.habitDetails?.[`${selectedDate}:${detailHabit.id}`]?.photoId;
+            return pid ? (proofById(data.proofs, pid)?.dataUrl || undefined) : undefined;
+          })()}
+          onClose={() => setDetailHabit(null)}
+          onSave={onSetHabitDetail}
+          onAddProof={onAddProof}
+        />
+      )}
     </div>
   );
 };

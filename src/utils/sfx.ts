@@ -43,7 +43,19 @@ type SfxName =
   | 'navData'
   | 'navBody'
   | 'contract'
-  | 'goal';
+  | 'goal'
+  // ---- v5.5 ----
+  | 'challengeStart'
+  | 'challengeDay'
+  | 'challengeComplete'
+  | 'challengeFail'
+  | 'milestone'
+  | 'rest'
+  | 'stamp'
+  | 'capture'
+  | 'focusStart'
+  | 'focusEnd'
+  | 'ignite';
 
 let ctx: AudioContext | null = null;
 /** v5.2: every play gets a slightly different pitch so repeated sounds never feel robotic. */
@@ -281,6 +293,78 @@ const RECIPES: Record<SfxName, (c: AudioContext, out: GainNode, t: number) => vo
   },
   send: (c, o, t) => tone(c, o, 600, t, 0.18, 0.1, 'sine', 1400),
   receive: (c, o, t) => tone(c, o, 1400, t, 0.18, 0.1, 'sine', 600),
+  // ---- v5.5 ----
+  // A challenge begins: ignition sweep + three rising notes.
+  challengeStart: (c, o, t) => {
+    kick(c, o, t, 0.6);
+    noise(c, o, t, 0.35, 0.07, 300, 3200, 0.8);
+    tone(c, o, 196, t, 0.5, 0.12, 'sawtooth', 392);
+    [392, 523, 784].forEach((f, i) => tone(c, o, f, t + 0.14 + i * 0.11, 0.3, 0.14, 'triangle'));
+  },
+  // One more day banked: a crisp two-note check.
+  challengeDay: (c, o, t) => {
+    tone(c, o, 880, t, 0.08, 0.12, 'triangle');
+    tone(c, o, 1319, t + 0.08, 0.3, 0.12, 'triangle');
+    noise(c, o, t + 0.02, 0.12, 0.04, 6000, 8000, 1.5);
+  },
+  // The challenge is done: a full fanfare with bell shimmer.
+  challengeComplete: (c, o, t) => {
+    chord(c, o, [523, 659, 784], t, 0.08, 0.28, 0.13);
+    chord(c, o, [587, 740, 880], t + 0.28, 0.08, 0.28, 0.13);
+    chord(c, o, [659, 784, 988], t + 0.56, 0.08, 0.3, 0.13);
+    chord(c, o, [784, 988, 1175, 1568], t + 0.86, 0.12, 1.4, 0.14);
+    bell(c, o, 1568, t + 0.86, 0.07);
+    bell(c, o, 2093, t + 1.05, 0.05);
+    kick(c, o, t + 0.86, 0.7);
+    noise(c, o, t + 0.9, 0.9, 0.04, 5000, 9000, 1.5);
+  },
+  // A run ended: low, soft, never harsh.
+  challengeFail: (c, o, t) => {
+    tone(c, o, 392, t, 0.35, 0.1, 'sine', 330);
+    tone(c, o, 294, t + 0.3, 0.6, 0.1, 'sine', 220);
+  },
+  // Milestone reached (3, 7, 14, 21, 30 … days).
+  milestone: (c, o, t) => {
+    bell(c, o, 1047, t, 0.09);
+    bell(c, o, 1319, t + 0.12, 0.08);
+    bell(c, o, 1568, t + 0.24, 0.08);
+    chord(c, o, [784, 1047, 1319], t + 0.4, 0.08, 0.9, 0.12);
+  },
+  // A rest day, taken on purpose: a soft exhale.
+  rest: (c, o, t) => {
+    noise(c, o, t, 0.6, 0.06, 1400, 300, 0.7);
+    tone(c, o, 392, t + 0.1, 0.5, 0.07, 'sine', 330);
+  },
+  // The day review is saved: a paper stamp.
+  stamp: (c, o, t) => {
+    noise(c, o, t, 0.06, 0.14, 900, 300, 0.9);
+    kick(c, o, t, 0.4);
+    tone(c, o, 1047, t + 0.07, 0.14, 0.07, 'triangle');
+  },
+  // Capture anywhere: camera snap + sparkle.
+  capture: (c, o, t) => {
+    noise(c, o, t, 0.03, 0.12, 4000, 2500, 1);
+    noise(c, o, t + 0.07, 0.04, 0.08, 2000, 3500, 1);
+    tone(c, o, 1568, t + 0.12, 0.12, 0.07, 'sine', 2093);
+    tone(c, o, 2093, t + 0.22, 0.2, 0.06, 'sine', 2637);
+  },
+  // A focus block begins: a gong with a chime.
+  focusStart: (c, o, t) => {
+    bell(c, o, 196, t, 0.1);
+    tone(c, o, 392, t + 0.05, 0.9, 0.08, 'sine', 370);
+    tone(c, o, 1175, t + 0.1, 0.4, 0.06, 'sine');
+  },
+  // The block ends: two gentle notes.
+  focusEnd: (c, o, t) => {
+    tone(c, o, 1047, t, 0.25, 0.1, 'sine');
+    tone(c, o, 784, t + 0.2, 0.45, 0.1, 'sine');
+  },
+  // "Start the day" ignition sweep.
+  ignite: (c, o, t) => {
+    noise(c, o, t, 0.25, 0.06, 400, 2600, 0.9);
+    tone(c, o, 262, t, 0.25, 0.1, 'sawtooth', 784);
+    tone(c, o, 784, t + 0.22, 0.3, 0.1, 'triangle', 1047);
+  },
 };
 
 /** Plays a sound effect. Never throws; silent when effects are off or audio is unavailable. */

@@ -140,6 +140,29 @@ export interface Habit {
    * reaches `target`, and missed when the period ends below it.
    */
   frequency?: HabitFrequency;
+  /** v5.5 implementation intention: the anchor — "After I have my morning coffee, …" (habit stacking). */
+  cue?: string;
+  /** v5.5 identity statement: why this habit matters — "I am someone who trains." */
+  why?: string;
+  /** v5.5 if-then backup plan for obstacles: "If it rains, then I train indoors for 10 minutes." */
+  backup?: string;
+}
+
+/** v5.5: details kept with one habit completion (note, felt rating, photo). */
+export interface HabitCompletionDetail {
+  note: string;
+  rating?: number; // 1-5
+  photoId?: string; // proof id
+  at: string; // ISO
+}
+
+/** v5.5 day review: rate the day, one win, photo of the day. */
+export interface DayReview {
+  date: string; // YYYY-MM-DD
+  rating: number; // 1-10
+  win: string;
+  photoId?: string; // proof id
+  createdAt: string; // ISO
 }
 
 export interface Counter {
@@ -291,7 +314,24 @@ export type ProofCategory =
   | 'Face Wash'
   | 'Book Reading'
   | 'Clean Room'
-  | 'Shampoo';
+  | 'Shampoo'
+  // ---- v5.5 "capture everything" ----
+  | 'Memory'
+  | 'Challenge'
+  | 'Habit'
+  | 'Focus'
+  | 'Journal'
+  | 'Skill'
+  | 'Cold Shower'
+  | 'Meditation';
+
+/** What a capture belongs to (v5.5). */
+export interface CaptureLink {
+  kind: 'habit' | 'challenge' | 'review' | 'journal' | 'day';
+  id?: string;
+  /** Label shown in the gallery, e.g. "Day 12 of 30-Day Standard" or the habit title. */
+  label?: string;
+}
 
 export interface ProofPhoto {
   id: string;
@@ -305,6 +345,12 @@ export interface ProofPhoto {
   aiScore?: number;
   aiVerdict?: string;
   aiFeedback?: string;
+  /** v5.5: the moment (ISO) is in createdAt; this is where the capture belongs. */
+  link?: CaptureLink;
+  /** v5.5: AI description of what the photo shows (generic categories). */
+  caption?: string;
+  /** v5.5: local time label HH:MM when captured. */
+  timeOfDay?: string;
 }
 
 export interface ShampooTracker {
@@ -386,6 +432,44 @@ export interface ChallengeState {
   rules: string[];
   checkIns: Record<string, boolean>; // dateKey -> completed
   resets: number;
+}
+
+/** v5.5 multi-challenge system. */
+export type ChallengeCategory = 'discipline' | 'health' | 'fitness' | 'mind' | 'digital' | 'custom';
+/**
+ * strict: one missed day restarts the run (75 Hard / "Hard Mode").
+ * flexible: up to 3 missed days ("free days") and explicit rest days are allowed — the challenge
+ * simply extends; one missed day never erases the work (the forgiving model users keep).
+ */
+export type ChallengeMode = 'strict' | 'flexible';
+export type ChallengeDayStatus = 'done' | 'rest' | 'free';
+export type ChallengeStatus = 'active' | 'completed' | 'failed' | 'abandoned';
+
+export interface Challenge {
+  id: string;
+  title: string;
+  days: number;
+  category: ChallengeCategory;
+  mode: ChallengeMode;
+  /** First day of the current run (YYYY-MM-DD). */
+  startDate: string;
+  /** Moment the start button was pressed — powers the live timer. */
+  startedAt: string; // ISO
+  rules: string[];
+  templateId?: string;
+  /** dateKey → status. A date between startDate and yesterday with no entry counts as missed. */
+  log: Record<string, ChallengeDayStatus>;
+  resets: number;
+  /** Farthest run reached before a restart (strict mode). */
+  bestRun: number;
+  status: ChallengeStatus;
+  endedAt?: string; // ISO
+  /** Farthest completed day count when it ended (completed → days). */
+  finalDays?: number;
+  /** dateKey → proof id: the photo taken for that day. */
+  photos?: Record<string, string>;
+  lastCheckInAt?: string; // ISO
+  createdAt: string; // ISO
 }
 
 export interface ExerciseOverloadEntry {
@@ -1006,6 +1090,15 @@ export interface CoreData {
   quitPledges?: Record<string, Record<string, string>>;
   /** v5.3: milestone days (1, 3, 7…) already celebrated, per quit clock. */
   quitMilestonesSeen?: Record<string, number[]>;
+  // ---- v5.5 ----
+  /** v5.5: every challenge (active, finished, abandoned). Legacy `challenge` is migrated in. */
+  challenges?: Challenge[];
+  /** dateKey → the evening review of that day. */
+  dayReviews?: Record<string, DayReview>;
+  /** `${dateKey}:${habitId}` → note / rating / photo kept with a completion. */
+  habitDetails?: Record<string, HabitCompletionDetail>;
+  /** ISO of the last time a challenge milestone fanfare played (so it plays once). */
+  lastChallengeCelebration?: string;
 }
 
 /** v5: data shape version written by this release. */

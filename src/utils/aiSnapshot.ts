@@ -3,6 +3,8 @@
  * Split out of AgentView so every v3 AI feature describes the same day in the same words.
  */
 import type { CoreData } from '../types/core';
+import { activeChallenges, evaluateChallenge } from './challengeEngine';
+import { intentionSentence } from './habitIntent';
 import { formatTime12h, isHabitComplete, toDateKey } from './date';
 import { memoryToText } from './agentMemory';
 import { rewardsToText } from './rewards';
@@ -64,6 +66,31 @@ export function v3ContextLines(data: CoreData, now: Date = new Date()): string[]
   } catch {
     // never block the snapshot
   }
+  // v5.5: challenges, day review, habit intentions
+  try {
+    lines.push(...v55ContextLines(data, today));
+  } catch {
+    // never block the snapshot
+  }
+  return lines;
+}
+
+/** v5.5: active challenges (with what the coach should say about them), the day review, habit anchors. */
+export function v55ContextLines(data: CoreData, today: string): string[] {
+  const lines: string[] = [];
+  for (const ch of activeChallenges(data.challenges)) {
+    const p = evaluateChallenge(ch, today);
+    const rest = ch.mode === 'flexible' ? `, ${p.freeLeft} free day${p.freeLeft === 1 ? '' : 's'} left` : ', strict: one miss restarts';
+    lines.push(
+      `Challenge "${ch.title}": day ${p.daysDone} of ${ch.days} (${p.progressPct}%), started ${ch.startDate}, ${p.calendarDay} calendar days in${rest}; today ${p.todayIsRest ? 'is a rest day' : p.todayKept ? 'checked in' : 'NOT checked in yet'}${p.failed ? ', FAILED (too many missed days)' : ''}${p.completed ? ', COMPLETE' : ''}. Rules: ${ch.rules.join('; ')}.`
+    );
+  }
+  const done = (data.challenges || []).filter((c) => c.status === 'completed').length;
+  if (done) lines.push(`Challenges completed so far: ${done}.`);
+  const review = data.dayReviews?.[today];
+  lines.push(review ? `Day review today: ${review.rating}/10, win: ${review.win || '—'}` : 'Day review for today: not written yet (rate the day, one win, one photo).');
+  const anchored = (data.habits || []).filter((h) => h.cue || h.backup).slice(0, 6);
+  if (anchored.length) lines.push(`Habit anchors: ${anchored.map((h) => `${h.title} — ${intentionSentence(h) || ''}`).join(' | ')}.`);
   return lines;
 }
 
