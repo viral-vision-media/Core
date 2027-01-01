@@ -52,9 +52,10 @@ import { AGENT_TOOL_NAMES, type AgentAction, type AgentToolName } from '../servi
 import { focusActions, getFocusState } from '../utils/focusTimer';
 import { getMusicState, next as musicNext, playByRequest, playProcedural, previous as musicPrevious, PROCEDURAL_META, proceduralForScope, searchMusic, stopMusic, type ProceduralKind } from '../utils/music';
 import { emit, emitWhenReady } from '../utils/appBus';
+import { CARE_PROOF_CATEGORY, hasProofFor } from '../utils/proofPrompts';
 import { habitStreak } from '../utils/recurrence';
 import { setMusicVolume } from '../utils/music';
-import { adherence, dosesForDate, normalizeHhmmList, stockDaysLeft } from '../utils/medicines';
+import { adherence, adherenceLabel, dosesForDate, normalizeHhmmList, stockDaysLeft } from '../utils/medicines';
 import { addDays, createId, emptyDailyMetrics, fromDateKey, keyDiffDays, toDateKey, weekStartKey } from '../utils/date';
 import { getRandomStoicQuote } from '../data/stoic';
 import { habitMissedPeriods, isHabitCompleteOn, isReminderDueOn, outcomeStats } from '../utils/recurrence';
@@ -448,19 +449,6 @@ const GOAL_SETTINGS: Record<string, keyof UserSettings> = {
 };
 
 const CARE_ITEMS: Array<keyof DailyChecklist> = ['bath', 'skincareAm', 'skincarePm', 'makeBed', 'openWindows', 'cleanRoom', 'sunlight', 'coldShower', 'stepsDone', 'brushAm', 'brushEve', 'brushNight', 'faceWashAm', 'faceWashEve', 'faceWashNight'];
-/** v7: the care items that are proven with a photo, and the proof-vault category each one needs. */
-const PROOF_CATEGORY_FOR_CARE: Partial<Record<keyof DailyChecklist, string>> = {
-  makeBed: 'Make Bed',
-  cleanRoom: 'Clean Room',
-  brushAm: 'Brush Teeth',
-  brushEve: 'Brush Teeth',
-  brushNight: 'Brush Teeth',
-  faceWashAm: 'Face Wash',
-  faceWashEve: 'Face Wash',
-  faceWashNight: 'Face Wash',
-  coldShower: 'Cold Shower',
-};
-
 const STAKE_CATEGORIES: Stake['category'][] = ['Health', 'Focus', 'Money', 'Sleep', 'Habit', 'Other'];
 const MEMORY_CATEGORIES: AgentMemoryCategory[] = ['goal', 'struggle', 'preference', 'health', 'routine', 'other'];
 const REWARD_TYPES: RewardRequirement[] = ['streak', 'cleanDays', 'score', 'checkins'];
@@ -643,12 +631,11 @@ const HANDLERS: Record<AgentToolName, Handler> = {
     const prev = Boolean(data.dailyLogs[today]?.dailyChecklist?.[item]);
     store.toggleCareCheck(today, item, done);
     const result = mutate(ctx, `${item}: ${done ? 'done' : 'pending'}`, `${item}: ${prev ? 'done' : 'pending'}`, () => store.toggleCareCheck(today, item, prev));
-    // v7: these items are proven with a photo. When there is none for today the coach asks for it.
-    const proofCategory = done ? PROOF_CATEGORY_FOR_CARE[item] : undefined;
+    // v7: these items are proven with a photo. When there is none for today the coach asks for it
+    // (the shell opens the camera through its own checklist watcher — see utils/proofPrompts).
+    const proofCategory = done ? CARE_PROOF_CATEGORY[item] : undefined;
     if (!proofCategory) return result;
-    const hasPhoto = (data.proofs || []).some((p) => p.date === today && p.category === proofCategory);
-    if (hasPhoto) return result;
-    emit('proofPrompt', { category: proofCategory, item });
+    if (hasProofFor(data.proofs, proofCategory, today)) return result;
     return {
       ...result,
       label: `${item}: done — no photo yet`,
@@ -2829,7 +2816,7 @@ function todaySummary(ctx: Ctx): string {
   lines.push(
     !doses.length && !medicines.length
       ? 'Medicines: none'
-      : `Medicines: ${doses.filter((d) => d.status === 'taken').length} taken · ${doses.filter((d) => !d.status).length} due${nextDose ? ` (next: ${nextDose.medicine.name} ${nextDose.time})` : ''}${doses.length ? ` · 7-day adherence ${adherence(medicines, data.medicationLogs, today, 7).percent}%` : ''}${lowStock.length ? ` · low stock: ${lowStock.map((m) => `${m.name} (${m.stock} left)`).join(', ')}` : ''}`
+      : `Medicines: ${doses.filter((d) => d.status === 'taken').length} taken · ${doses.filter((d) => !d.status).length} due${nextDose ? ` (next: ${nextDose.medicine.name} ${nextDose.time})` : ''}${adherence(medicines, data.medicationLogs, today, 7).percent !== null ? ` · 7-day adherence ${adherenceLabel(adherence(medicines, data.medicationLogs, today, 7))}` : ''}${lowStock.length ? ` · low stock: ${lowStock.map((m) => `${m.name} (${m.stock} left)`).join(', ')}` : ''}`
   );
 
   const missedReminders = due.filter((r) => outcomes[r.id]?.status === 'missed');

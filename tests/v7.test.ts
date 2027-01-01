@@ -6,7 +6,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createEmptyData } from '../src/data/seed';
 import type { CoreData, Reminder } from '../src/types/core';
-import { batchReminderLine, buildReminderTimeline, buildTimeContext, dayPart, reminderDelivery } from '../src/utils/timeAwareness';
+import { batchReminderLine, buildReminderTimeline, buildTimeContext, catchUpReminderFor, dayPart, expiredOneOffIds, reminderDelivery } from '../src/utils/timeAwareness';
+import { CARE_PROOF_CATEGORY, newlyDoneWithoutPhoto } from '../src/utils/proofPrompts';
+import { ALL_CAPTURE_CATEGORIES, CAPTURE_OPTIONS } from '../src/utils/captures';
 import { toDateKey } from '../src/utils/date';
 import { buildCoachSnapshot } from '../src/coach/snapshot';
 import { buildAgentSystemInstruction } from '../src/services/agentPrompt';
@@ -255,4 +257,69 @@ test('v7 voice: while a Live session owns the voice nothing is played — import
   assert.equal(speechPriorityOf({ isCue: true }), 'cue');
   assert.equal(speechPriorityOf({ isCue: false }), 'reply');
   assert.equal(speechPriorityOf({ isCue: true, priority: 'announce' }), 'announce');
+});
+
+// ---------------------------------------------------------------------------
+// v7.0.1 follow-ups: catch-up reminders, one-off expiry, photo-proof watcher
+// ---------------------------------------------------------------------------
+
+test('v7 catch-up: a missed reminder comes back once, 30 minutes later, never during sleep', () => {
+  const base = { title: 'Stretch', category: 'Breathing' as const, time: '07:30', intervalMinutes: 0 };
+  const at = (h: number, m: number) => new Date(2027, 0, 2, h, m, 0, 0);
+  const follow = catchUpReminderFor({ reminder: base, now: at(7, 45), bedTime: '22:30', wakeTime: '06:00', todayKey: '2027-01-02', existing: [] });
+  assert.equal(follow?.title, 'Catch up: Stretch');
+  assert.equal(follow?.time, '08:15');
+  assert.equal(follow?.oneOffDate, '2027-01-02');
+  assert.match(follow?.aiNote || '', /missed "Stretch" at 7:30 AM/);
+  // already exists for that day → nothing
+  assert.equal(catchUpReminderFor({ reminder: base, now: at(7, 45), bedTime: '22:30', wakeTime: '06:00', todayKey: '2027-01-02', existing: [{ title: 'Catch up: Stretch', oneOffDate: '2027-01-02' }] }), null);
+  // interval reminders and catch-ups never get a catch-up
+  assert.equal(catchUpReminderFor({ reminder: { ...base, intervalMinutes: 60 }, now: at(7, 45), bedTime: '22:30', wakeTime: '06:00', todayKey: '2027-01-02', existing: [] }), null);
+  assert.equal(catchUpReminderFor({ reminder: { ...base, title: 'Catch up: Stretch' }, now: at(7, 45), bedTime: '22:30', wakeTime: '06:00', todayKey: '2027-01-02', existing: [] }), null);
+  // missed right before bedtime → waits for 30 minutes after wake-up, tomorrow
+  const late = catchUpReminderFor({ reminder: { ...base, time: '22:00' }, now: at(22, 20), bedTime: '22:30', wakeTime: '06:00', todayKey: '2027-01-02', existing: [] });
+  assert.equal(late?.time, '06:30');
+  assert.equal(late?.oneOffDate, '2027-01-03');
+  // awake in the middle of the night → the catch-up is the same day, after wake-up
+  const night = catchUpReminderFor({ reminder: { ...base, time: '01:30' }, now: at(2, 0), bedTime: '22:30', wakeTime: '06:00', todayKey: '2027-01-02', existing: [] });
+  assert.equal(night?.time, '06:30');
+  assert.equal(night?.oneOffDate, '2027-01-02');
+});
+
+test('v7 one-off reminders: expired ones are reported so they can be switched off', () => {
+  const ids = expiredOneOffIds(
+    [
+      { id: 'a', enabled: true, oneOffDate: '2027-01-01' },
+      { id: 'b', enabled: true, oneOffDate: '2027-01-02' },
+      { id: 'c', enabled: true },
+      { id: 'd', enabled: false, oneOffDate: '2027-01-01' },
+    ],
+    '2027-01-02'
+  );
+  assert.deepEqual(ids, ['a']);
+});
+
+test('v7 photo proofs: only newly ticked photo items without a photo are reported, once per category', () => {
+  const proofs = [{ id: 'p', date: '2027-01-02', category: 'Make Bed' as const, note: '', createdAt: '' }];
+  assert.deepEqual(newlyDoneWithoutPhoto(undefined, { makeBed: true }, proofs, '2027-01-02'), []);
+  assert.deepEqual(
+    newlyDoneWithoutPhoto({}, { makeBed: true, faceWashAm: true, brushAm: true, openWindows: true }, proofs, '2027-01-02').sort((a, b) => a.item.localeCompare(b.item)),
+    [
+      { item: 'brushAm', category: 'Brush Teeth' },
+      { item: 'faceWashAm', category: 'Face Wash' },
+    ]
+  );
+  // brushing again in the evening is a new tick → asks once more for that category
+  assert.deepEqual(newlyDoneWithoutPhoto({ brushAm: true }, { brushAm: true, brushEve: true }, [], '2027-01-02'), [{ item: 'brushEve', category: 'Brush Teeth' }]);
+  // two items of one category ticked in the same change ask once
+  assert.deepEqual(newlyDoneWithoutPhoto({}, { brushAm: true, brushEve: true }, [], '2027-01-02'), [{ item: 'brushAm', category: 'Brush Teeth' }]);
+  // switching an item off and on again the same day still asks once (no photo yet)
+  assert.deepEqual(newlyDoneWithoutPhoto({ makeBed: true }, { makeBed: true }, [], '2027-01-02'), []);
+  assert.deepEqual(newlyDoneWithoutPhoto({ makeBed: false }, { makeBed: true }, [], '2027-01-02'), [{ item: 'makeBed', category: 'Make Bed' }]);
+});
+
+test('v7 photo proofs: the capture sheet offers every proof the coach asks for', () => {
+  const offered = new Set(CAPTURE_OPTIONS.map((o) => o.category));
+  for (const category of Object.values(CARE_PROOF_CATEGORY)) assert.ok(offered.has(category), `missing tile for ${category}`);
+  assert.ok(CAPTURE_OPTIONS.every((o) => ALL_CAPTURE_CATEGORIES.includes(o.category)));
 });

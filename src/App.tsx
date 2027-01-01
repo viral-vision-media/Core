@@ -75,7 +75,7 @@ import {
 import { createSchedulerState, runSchedulerTick } from './utils/scheduler';
 import { formatFocusClock, useFocusTimer } from './utils/focusTimer';
 import { assetUrl } from './utils/assetUrl';
-import { CaptureLink, CoreData, CustomAlarm, NavTab, ProofCategory, Reminder } from './types/core';
+import { CaptureLink, CoreData, CustomAlarm, DailyChecklist, NavTab, ProofCategory, Reminder } from './types/core';
 import { CaptureSheet } from './components/CaptureSheet';
 import {
   playBatteryAlertTone,
@@ -90,7 +90,7 @@ import {
   unlockAudio,
   onTtsFailure,
 } from './utils/audio';
-import { batchReminderLine } from './utils/timeAwareness';
+import { batchReminderLine, catchUpReminderFor, expiredOneOffIds } from './utils/timeAwareness';
 import { getFocusState } from './utils/focusTimer';
 import { onCoachCue, requestCoachCue } from './utils/coachCue';
 import { installMusicVisibilityGuard, playSting } from './utils/music';
@@ -128,7 +128,8 @@ import { isoWeekKey } from './utils/weekly';
 import { alarmGainFor, auditsPerDay, effectiveCheckinMinutes, effectiveFrictionSeconds, strictnessProfile, windDownMinutes } from './utils/strictness';
 import { proteinGoalFor } from './utils/smartTargets';
 import type { WeeklyReview } from './types/core';
-import { on as busOn, emitWhenReady } from './utils/appBus';
+import { emit, on as busOn, emitWhenReady } from './utils/appBus';
+import { newlyDoneWithoutPhoto } from './utils/proofPrompts';
 // v6: the always-on coach (Live voice + Voice Talk survive page changes) and its floating mini-bar
 import { CoachProvider } from './coach/CoachProvider';
 import { FloatingVoiceBar } from './coach/FloatingVoiceBar';
@@ -342,34 +343,39 @@ const PERMS_ASKED_KEY = 'core_perms_asked_v2';
 let wakeAlarmIds: number[] = [];
 function buildWakeAlarmPlan(d: CoreData, now: Date = new Date()): Array<{ id: number; title: string; body: string; at: Date }> {
   const out: Array<{ id: number; title: string; body: string; at: Date }> = [];
-  const next = (time: string, repeatDays?: number[]): Date | null => {
+  // Same day walk as buildNotificationPlan, so a native alarm reuses the id of the plain
+  // notification for that occurrence: the full-screen alarm then REPLACES that notification
+  // instead of ringing twice.
+  const next = (key: string, time: string, repeatDays?: number[]): { at: Date; id: number } | null => {
     const [h, m] = time.split(':').map(Number);
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 14; i++) {
       const at = new Date(now);
       at.setDate(at.getDate() + i);
-      at.setHours(h || 0, m || 0, 0, 0);
       if (repeatDays && repeatDays.length && repeatDays.length < 7 && !repeatDays.includes(at.getDay())) continue;
-      if (at.getTime() > Date.now() + 60000) return at;
+      at.setHours(h || 0, m || 0, 0, 0);
+      if (at.getTime() <= Date.now() + 60000) continue;
+      return { at, id: hashId(`${key}_${i}_${at.toDateString()}_${time}`) };
     }
     return null;
   };
   const name = d.settings.name || 'Champion';
   if (d.settings.alarmEnabled && d.settings.wakeTime) {
-    const at = next(d.settings.wakeTime);
-    if (at) out.push({ id: hashId('wake_fullscreen'), title: `⏰ Core Alarm — ${d.settings.alarmLabel || 'Rise & Win'}`, body: `Wake up, ${name}. Core is opening — solve the challenge to silence it.`, at });
+    const hit = next('wake', d.settings.wakeTime);
+    if (hit) out.push({ ...hit, title: `⏰ Core Alarm — ${d.settings.alarmLabel || 'Rise & Win'}`, body: `Wake up, ${name}. Core is opening — solve the challenge to silence it.`, at: hit.at });
   }
   for (const alm of d.customAlarms || []) {
     if (!alm.enabled || !alm.time || (d.settings.alarmEnabled && alm.time === d.settings.wakeTime)) continue;
-    const at = next(alm.time, alm.repeatDays);
-    if (at) out.push({ id: hashId(`alm_fullscreen_${alm.id}`), title: `⏰ Core Alarm — ${alm.label}`, body: `Tap to start: ${alm.label}.`, at });
+    const hit = next(`alm_${alm.id}`, alm.time, alm.repeatDays);
+    if (hit) out.push({ id: hit.id, at: hit.at, title: `⏰ Core Alarm — ${alm.label}`, body: `Tap to start: ${alm.label}.` });
   }
   return out.slice(0, 6);
 }
 
 function syncNativeAlerts(d: CoreData): void {
-  void syncScheduledNotifications(buildNotificationPlan(d));
+  const now = new Date();
+  void syncScheduledNotifications(buildNotificationPlan(d, now));
   if (!isNativeApp()) return;
-  const plan = buildWakeAlarmPlan(d);
+  const plan = buildWakeAlarmPlan(d, now);
   const ids = plan.map((p) => p.id);
   const stale = wakeAlarmIds.filter((id) => !ids.includes(id));
   wakeAlarmIds = ids;
@@ -693,6 +699,22 @@ export default function App() {
     return off;
   }, []);
 
+  // v7 photo proofs: when a photo-proven habit (making the bed, face wash, teeth, a clean room) is
+  // switched on — on a page or by the coach — and there is no photo of it today, offer the camera.
+  // One watcher for every path, so nothing is asked twice.
+  const careChecklistRef = useRef<Partial<DailyChecklist> | undefined>(undefined);
+  useEffect(() => {
+    const todayKey = toDateKey(wall());
+    const next = dataRef.current.dailyLogs?.[todayKey]?.dailyChecklist || {};
+    const prev = careChecklistRef.current;
+    careChecklistRef.current = next;
+    if (!prev) return;
+    for (const gap of newlyDoneWithoutPhoto(prev, next, dataRef.current.proofs, todayKey)) {
+      emit('proofPrompt', { category: gap.category, item: gap.item });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data.dailyLogs]);
+
   const openPanic = useCallback(() => {
     playSfx('panic');
     setShowPanicModal(true);
@@ -930,15 +952,16 @@ export default function App() {
   }, []);
 
   const fireReminder = useCallback(
-    (rem: Reminder) => {
+    (rem: Reminder, opts?: { immediate?: boolean }) => {
       const q = getRandomStoicQuote();
       const latest = dataRef.current;
       const todayKey = toDateKey(wall());
       // Already done or skipped today → nothing to announce (it still shows as done on the page).
+      // The Test button always announces, so the user can hear what a reminder sounds like.
       const outcome = latest.reminderLogs?.[todayKey]?.[rem.id];
-      if (outcome && outcome.status !== 'missed') return;
-      const focusing = getFocusState().running;
-      const firstOfBurst = Date.now() - lastReminderChimeRef.current > 45_000;
+      if (outcome && outcome.status !== 'missed' && !opts?.immediate) return;
+      const focusing = opts?.immediate ? false : getFocusState().running;
+      const firstOfBurst = opts?.immediate || Date.now() - lastReminderChimeRef.current > 45_000;
       const postNotification = () => {
         if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
         try {
@@ -977,9 +1000,13 @@ export default function App() {
         }
       }
       if (latest.settings.stoicAutoVoice && rem.speakAI && !focusing) {
-        const batch = reminderSpeechRef.current;
-        batch.items.push(rem);
-        if (batch.timer === null) batch.timer = window.setTimeout(flushReminderSpeech, REMINDER_SPEECH_WINDOW_MS);
+        if (opts?.immediate) {
+          speakForReminderRef.current(rem);
+        } else {
+          const batch = reminderSpeechRef.current;
+          batch.items.push(rem);
+          if (batch.timer === null) batch.timer = window.setTimeout(flushReminderSpeech, REMINDER_SPEECH_WINDOW_MS);
+        }
       }
     },
     [flushReminderSpeech, pushLockAlert]
@@ -1368,33 +1395,18 @@ export default function App() {
           // catch-up reminder later today (never twice, never for interval or catch-up reminders).
           if (latest.settings.autoFollowUpMissed !== false) {
             // `wall()` is the user's location clock — the same clock the scheduler fires on.
-            const followAt = new Date(wall().getTime() + 30 * 60000);
-            const hh = String(followAt.getHours()).padStart(2, '0');
-            const mm = String(followAt.getMinutes()).padStart(2, '0');
-            const followTime = `${hh}:${mm}`;
-            // Inside the sleep window the catch-up moves to 30 minutes after wake-up (tomorrow).
-            const inSleep = isWithinSleepWindow(followAt, latest.settings.bedTime, latest.settings.wakeTime);
-            const wakeMin = parseHHMMToMinutes(latest.settings.wakeTime, 6 * 60) + 30;
-            const wakeTime = `${String(Math.floor((wakeMin % 1440) / 60)).padStart(2, '0')}:${String(wakeMin % 60).padStart(2, '0')}`;
+            const now = wall();
+            const todayKey = toDateKey(now);
             for (const id of missedIds) {
               const rem = latest.reminders.find((r) => r.id === id);
-              if (!rem || rem.intervalMinutes > 0 || rem.title.startsWith('Catch up:')) continue;
-              const title = `Catch up: ${rem.title}`;
-              const dayKey = toDateKey(followAt);
-              if (latest.reminders.some((r) => r.title === title && (r.oneOffDate || '') === dayKey)) continue;
-              store.addReminder({
-                title,
-                category: rem.category,
-                time: inSleep ? wakeTime : followTime,
-                intervalMinutes: 0,
-                enabled: true,
-                oneOffDate: inSleep ? addDays(dayKey, 1) : dayKey,
-                aiNote: `You missed "${rem.title}" at ${formatHHMM12h(rem.time)}. Do it now — two minutes, then it is done.`,
-                createdByAi: true,
-                speakAI: true,
-              });
+              if (!rem) continue;
+              const follow = catchUpReminderFor({ reminder: rem, now, bedTime: latest.settings.bedTime, wakeTime: latest.settings.wakeTime, todayKey, existing: latest.reminders });
+              if (follow) store.addReminder({ ...follow, intervalMinutes: 0, enabled: true, createdByAi: true, speakAI: true });
             }
           }
+          // v7: a one-off reminder whose day is over is switched off, so it stops counting as active.
+          const expired = expiredOneOffIds(latest.reminders, toDateKey(wall()));
+          if (expired.length) store.disableReminders(expired);
           if (missedIds.length) {
             const just = missedIds.map((id) => latest.reminders.find((r) => r.id === id)).filter((r): r is Reminder => Boolean(r)).map((r) => ({ id: r.id, title: r.title, time: formatHHMM12h(r.time) }));
             // The store write lands on the next render; the nudge reads the live ref a moment later.
@@ -2196,7 +2208,7 @@ export default function App() {
             )}
             {activeTab === 'timers' && <TimersPage data={data} onAddWorkoutMinutes={store.addWorkoutMinutes} onToast={showToast} />}
             {activeTab === 'reminders' && (
-              <RemindersPage data={data} onAddReminder={store.addReminder} onUpdateReminder={store.updateReminder} onLogOutcome={store.logReminderOutcome} onToggleReminder={store.toggleReminder} onDeleteReminder={store.deleteReminder} onUpdateSettings={store.updateSettings} onRestorePresets={store.restoreDefaultReminders} onTestReminder={fireReminder} />
+              <RemindersPage data={data} onAddReminder={store.addReminder} onUpdateReminder={store.updateReminder} onLogOutcome={store.logReminderOutcome} onToggleReminder={store.toggleReminder} onDeleteReminder={store.deleteReminder} onUpdateSettings={store.updateSettings} onRestorePresets={store.restoreDefaultReminders} onTestReminder={(rem) => fireReminder(rem, { immediate: true })} />
             )}
             {activeTab === 'meals' && (
               <MealsPage meals={data.meals || []} checklist={data.dailyLogs[selectedDate]?.dailyChecklist || {}} calorieGoal={data.settings.calorieGoal ?? 2200} proteinGoalGrams={proteinGoalFor(data, data.settings)} fasting={data.fasting} fastLogs={data.fastLogs} onFasting={store.setFasting} onLogFast={store.logFast} onClearFast={store.clearFast} shampoo={data.shampoo} onAddMeal={store.addMeal} onDeleteMeal={store.deleteMeal} onToggleCare={(field) => store.toggleCareCheck(selectedDate, field)} onLogShampoo={store.logShampooWash} onRemoveShampoo={store.removeShampooWash} onSetShampooCadence={store.setShampooCadence} onOpenProof={() => navigate('discipline')} />

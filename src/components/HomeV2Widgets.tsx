@@ -4,7 +4,7 @@ import type { CoreData, NavTab } from '../types/core';
 import { toDateKey } from '../utils/date';
 import { buildNextUp, evaluateMoment, formatMinutesUntil } from '../utils/coachEngine';
 import { buildInput } from '../utils/aiBackground';
-import { adherence, dosesToday, dueWindow } from '../utils/medicines';
+import { adherence, adherenceLabel, dosesToday, dueWindow } from '../utils/medicines';
 import { summarizeActivity } from '../utils/activity';
 import { useNow } from '../hooks/useAgentExecutor';
 
@@ -153,7 +153,7 @@ export const HomeV2Widgets: React.FC<HomeV2WidgetsProps> = ({ data, onNavigate, 
             <>
               <div className="flex items-center justify-between text-xs">
                 <span className="font-semibold text-slate-900 dark:text-white">{taken}/{doses.length} taken today</span>
-                <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">7d {adh.percent}%</span>
+                <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">7d {adherenceLabel(adh)}</span>
               </div>
               <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                 <div className="h-full bg-teal-500 transition-all" style={{ width: `${doses.length ? (taken / doses.length) * 100 : 0}%` }} />

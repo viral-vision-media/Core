@@ -7,7 +7,7 @@
  * day it was — so it suggested workouts at midnight and reminded about things already finished.
  */
 import type { CoreData, Reminder } from '../types/core';
-import { formatHHMM12h, isWithinSleepWindow, parseHHMMToMinutes, toDateKey } from './date';
+import { addDays, formatHHMM12h, parseHHMMToMinutes, toDateKey } from './date';
 import { isReminderDueOn, reminderOutcomeOn } from './recurrence';
 import { wallMinutes } from './clock';
 
@@ -221,13 +221,66 @@ export function reminderDelivery(rem: Pick<Reminder, 'strict' | 'intervalMinutes
   return { notify: true, chime: true, speak: true, deferSpeech: false };
 }
 
-/** True when the wall clock is inside the user's sleep window (helper for callers that only have strings). */
-export function sleepWindowNow(now: Date, bedTime: string, wakeTime: string): boolean {
-  return isWithinSleepWindow(now, bedTime, wakeTime);
-}
-
 /** The `timeRule` prompt field: the full time context for the user's settings at `now`. */
 export function coachTimeRule(settings: { bedTime?: string; wakeTime?: string }, now: Date): string {
   const today = toDateKey(now);
   return buildTimeContext({ wallMinutes: wallMinutes(now), bedTime: settings.bedTime, wakeTime: settings.wakeTime, todayKey: today, weekday: englishWeekday(today) }).lines.join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// v7 catch-up reminders ("if I miss, remind me again") — pure so the rule is testable
+// ---------------------------------------------------------------------------
+
+export interface CatchUpInput {
+  /** The reminder that was just marked missed. */
+  reminder: Pick<Reminder, 'title' | 'category' | 'time' | 'intervalMinutes'>;
+  /** The user's location clock right now. */
+  now: Date;
+  bedTime?: string;
+  wakeTime?: string;
+  todayKey: string;
+  /** One-off reminders that already exist (title + date), so nothing is created twice. */
+  existing: Array<Pick<Reminder, 'title' | 'oneOffDate'>>;
+  /** Minutes after the miss before the catch-up fires (default 30). */
+  delayMinutes?: number;
+}
+
+/** The reminder to create, or null when none is needed (interval reminder, a catch-up itself, or one already exists). */
+export function catchUpReminderFor(input: CatchUpInput): { title: string; category: Reminder['category']; time: string; oneOffDate: string; aiNote: string } | null {
+  const rem = input.reminder;
+  if (rem.intervalMinutes > 0) return null;
+  if (rem.title.startsWith('Catch up:')) return null;
+  const delay = input.delayMinutes ?? 30;
+  const at = new Date(input.now.getTime() + delay * 60000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  let time = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
+  let dateKey = input.todayKey;
+  // Inside the sleep window the catch-up waits for 30 minutes after wake-up — tomorrow when
+  // bedtime is before midnight and the window crosses it.
+  const bed = parseHHMMToMinutes(input.bedTime, 22 * 60 + 30);
+  const wake = parseHHMMToMinutes(input.wakeTime, 6 * 60);
+  const atMin = at.getHours() * 60 + at.getMinutes();
+  const inSleep = bed !== wake && (bed > wake ? atMin >= bed || atMin < wake : atMin >= bed && atMin < wake);
+  if (inSleep) {
+    const wakePlus = wake + 30;
+    time = `${pad(Math.floor((wakePlus % 1440) / 60))}:${pad(wakePlus % 60)}`;
+    // The catch-up lands on the day of the next wake-up: when the window crosses midnight and the
+    // follow-up falls after bedtime, that wake-up is tomorrow.
+    dateKey = toDateKey(at);
+    if (bed > wake && atMin >= bed) dateKey = addDays(dateKey, 1);
+  }
+  const title = `Catch up: ${rem.title}`;
+  if (input.existing.some((r) => r.title === title && (r.oneOffDate || '') === dateKey)) return null;
+  return {
+    title,
+    category: rem.category,
+    time,
+    oneOffDate: dateKey,
+    aiNote: `You missed "${rem.title}" at ${formatHHMM12h(rem.time)}. Do it now — two minutes, then it is done.`,
+  };
+}
+
+/** One-off reminders whose date has passed are switched off so they stop counting as active. */
+export function expiredOneOffIds(reminders: Array<Pick<Reminder, 'id' | 'enabled' | 'oneOffDate'>>, todayKey: string): string[] {
+  return reminders.filter((r) => r.enabled && r.oneOffDate && r.oneOffDate < todayKey).map((r) => r.id);
 }

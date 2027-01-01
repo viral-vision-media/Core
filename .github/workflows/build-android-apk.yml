@@ -134,6 +134,9 @@ jobs:
             echo "### Changes in this build"
             git log -n 20 --pretty='- %s (`%h`)'
             echo
+            echo "### v7.0.1 — fixes from the second pass"
+            echo "Photo proofs are asked for on every path (checkboxes included) with the missing Brush teeth / Face wash / Clean room / Shampoo tiles in the capture sheet; the reminder Test button always announces; one-off reminders switch themselves off after their date; one wake-up notification instead of two; Voice Talk checks the server before refusing; the welcome line uses your name; medicine adherence shows — instead of 100 % with no doses."
+            echo
             echo "### v7.0 — one voice at a time, a coach that knows the clock, music for every session"
             echo "**One voice at a time** — every spoken line goes through one controller: replies take over, reminders wait their turn and are spoken one after another, short cues only play when the voice is free. While a Live Call is open nothing is played over it. The rep counter yields to the coach. Interrupt in Live Call really stops the old turn (the relay now forwards it), and the opening cue is no longer dropped on the APK."
             echo "**A coach that knows the clock** — every reply is built on a live TIME block (part of day, sleep window, time to bedtime) and a REMINDERS TODAY list with live status (done / missed / due now / in 2h). It never reminds about what is done, offers do-it-now-or-reschedule for what is missed, and creates reminders itself when you ask. Replies are faster: the first sentence is the answer."

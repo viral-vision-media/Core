@@ -1125,6 +1125,12 @@ export function useCoreStore() {
     setData((prev) => ({ ...prev, reminders: [next, ...prev.reminders] }));
   }, []);
 
+  /** v7: switch several reminders off at once (used for one-off reminders whose day is over). */
+  const disableReminders = useCallback((ids: string[]) => {
+    if (!ids.length) return;
+    setData((prev) => ({ ...prev, reminders: prev.reminders.map((r) => (ids.includes(r.id) && r.enabled ? { ...r, enabled: false } : r)) }));
+  }, []);
+
   /** v5: edit an existing reminder (title, time, frequency, days…). */
   const updateReminder = useCallback((id: string, patch: Partial<Reminder>) => {
     setData((prev) => ({
@@ -2370,6 +2376,7 @@ export function useCoreStore() {
     toggleReminder,
     deleteReminder,
     markReminderTriggered,
+    disableReminders,
     snoozeReminder,
     restoreDefaultReminders,
     logFocusSession,

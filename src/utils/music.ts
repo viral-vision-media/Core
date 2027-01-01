@@ -207,9 +207,14 @@ interface ProceduralCtx {
 let proc: ProceduralCtx | null = null;
 
 function sharedAudioCtx(): AudioContext | null {
+  if (typeof window === 'undefined') return null; // tests / server-side rendering
   const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!AC) return null;
-  return new AC();
+  try {
+    return new AC();
+  } catch {
+    return null; // too many contexts, or audio blocked — the caller reports "Audio is not available"
+  }
 }
 
 function midiHz(m: number): number {

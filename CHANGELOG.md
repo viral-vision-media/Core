@@ -1,5 +1,19 @@
 # Changelog
 
+## v7.0.1 — fixes from the second pass
+
+- **Photo proofs ask on every path.** Ticking "Brush AM", "Face wash", "Bed made" or "Clean room" on a page now offers the camera too (it only worked when the coach logged it), and the capture sheet has the missing Brush teeth, Face wash, Clean room and Shampoo tiles — the prompted one is pre-selected.
+- **Reminder "Test" always announces.** Testing two reminders within 45 seconds used to leave the second one silent (it was treated as part of a burst).
+- **One-off reminders switch themselves off** the day after their date, so they stop counting as active — including the catch-up reminders v7 creates.
+- **A single wake-up notification.** The native lock-screen alarm now replaces the plain alarm notification for the same occurrence instead of ringing twice.
+- **Voice Talk on a server deployment.** The speech-to-text check now asks `/api/health` first when it has not been probed yet; before, Voice Talk could refuse with "add a key" although the server was able to transcribe.
+- **Echo guard for queued lines.** A reminder that waited in the speech queue is registered as "our own voice" when it actually starts, so Voice Talk cannot mistake it for the user speaking.
+- **Catch-up reminder rule is a tested pure function** (`catchUpReminderFor`): a miss right before bedtime moves the catch-up to 30 minutes after wake-up on the right day.
+- The coach's welcome line uses your current name (it kept the pre-onboarding "Friend" forever).
+- Medicine adherence reads "—" instead of "100 %" when no dose was due (page, Home widget, voice briefing and the coach's answer).
+- The music engine no longer throws without Web Audio (tests, restricted WebViews); a dead helper was removed.
+- 8 new tests (395 total).
+
 ## v7.0.0 — one voice at a time, a coach that knows the clock, music for every session
 
 ### One voice at a time (the voice arbiter)

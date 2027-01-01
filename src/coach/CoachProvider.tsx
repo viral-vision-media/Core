@@ -4,7 +4,7 @@ import type { WeatherState } from '../hooks/useWeather';
 import type { StoreApi } from '../services/agentExecutor';
 import { AGENT_TOOL_NAMES, stripActions, type AgentAction } from '../services/agentTools';
 import { useGeminiLiveCoach, type LiveCoachStatus, type LiveToolCall, type LiveToolResult } from '../hooks/useGeminiLiveCoach';
-import { aiRequest, serverAiAvailable } from '../services/ai';
+import { aiRequest, refreshServerAiStatus, serverAiAvailable } from '../services/ai';
 import { getAiProfiles } from '../services/aiProfiles';
 import { isSpeechifyVoice, voiceById } from '../services/voices';
 import { isEchoOf } from '../utils/voiceText';
@@ -17,6 +17,7 @@ import {
   isAppAudioPlaying,
   micSafeToOpen,
   onLocalVoicesChanged,
+  onSpokenLineStart,
   setLiveVoiceGate,
   speakCoachSpeech,
   startStreamSpeech,
@@ -260,17 +261,31 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
   activeTabRef.current = activeTab;
 
   // ---- conversation state ----
+  // v7.0.1: the welcome line always carries the current name. It used to be written once, before
+  // onboarding set the name, and then kept saying "Ready, Friend" forever.
+  const welcomeMessage = useCallback(
+    (name: string): ChatMessage => ({
+      id: 'welcome',
+      role: 'assistant',
+      text: `Ready, ${name}. I can log anything, update what I logged, list what's left, set reminders and alarms, open any page, plan your day and undo my last action. Send a meal photo and I'll read it. Start Live Call or Voice Talk to just talk — I keep listening while you browse other pages.`,
+    }),
+    []
+  );
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
-    const saved = loadChat();
-    if (saved.length) return saved;
-    return [
-      {
-        id: 'welcome',
-        role: 'assistant',
-        text: `Ready, ${data.settings.name}. I can log anything, update what I logged, list what's left, set reminders and alarms, open any page, plan your day and undo my last action. Send a meal photo and I'll read it. Start Live Call or Voice Talk to just talk — I keep listening while you browse other pages.`,
-      },
-    ];
+    const saved = loadChat().filter((m) => m.id !== 'welcome');
+    return [welcomeMessage(data.settings.name), ...saved];
   });
+  const coachName = data.settings.name;
+  useEffect(() => {
+    setMessages((prev) => {
+      const idx = prev.findIndex((m) => m.id === 'welcome');
+      const text = welcomeMessage(coachName || 'Friend').text;
+      if (idx === -1 || prev[idx].text === text) return prev;
+      const next = [...prev];
+      next[idx] = { ...next[idx], text };
+      return next;
+    });
+  }, [coachName, welcomeMessage]);
   const [input, setInput] = useState('');
   const [textThinking, setTextThinking] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -861,6 +876,17 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
 
   /** True when speech-to-text can run: a profile with an STT key on this device, or the bundled server (which holds the key). */
   const sttAvailable = useCallback((): boolean => hasSttProvider(getAiProfiles()) || serverAiAvailable().sttAvailable, []);
+  /**
+   * v7.0.1: the same check, but when the server has not been probed yet (`/api/health` was only
+   * ever asked from the Settings panel) it asks first — otherwise Voice Talk refused with "add a
+   * key" on a server deployment that was perfectly able to transcribe.
+   */
+  const sttAvailableNow = useCallback(async (): Promise<boolean> => {
+    if (hasSttProvider(getAiProfiles())) return true;
+    let status = serverAiAvailable();
+    if (!status.checked) status = await refreshServerAiStatus();
+    return status.sttAvailable;
+  }, []);
 
   /** v5 engine 2 — record with the microphone and transcribe through the AI provider. */
   const startProviderListeningRef = useRef<() => void>(() => undefined);
@@ -870,18 +896,19 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
       stopVoiceTalkRef.current();
       return;
     }
-    // v7: a server deployment keeps its Gemini key on the Express side — `/api/health` reports
-    // `sttAvailable`, so Voice Talk must not refuse there just because no client profile has a key.
-    if (!sttAvailable()) {
-      setVoiceTalkError('This device has no working built-in speech engine. Add an AI key with speech-to-text (Gemini or Groq Whisper) in Settings → AI Providers and Core will transcribe your voice with it.');
-      stopVoiceTalkRef.current();
-      return;
-    }
     voiceTalkOnRef.current = true;
     providerStopRef.current = false;
     setVoiceTalk(true);
     setHeardText('Listening… just speak, it stops when you pause.');
     void (async () => {
+      // v7: a server deployment keeps its Gemini key on the Express side — `/api/health` reports
+      // `sttAvailable`, so Voice Talk must not refuse there just because no client profile has a key.
+      if (!(await sttAvailableNow())) {
+        if (!voiceTalkOnRef.current) return;
+        setVoiceTalkError('This device has no working built-in speech engine. Add an AI key with speech-to-text (Gemini or Groq Whisper) in Settings → AI Providers and Core will transcribe your voice with it.');
+        stopVoiceTalkRef.current();
+        return;
+      }
       // Never open the microphone while our own voice is still playing (echo) or within its tail.
       for (let i = 0; i < 50 && !micSafeToOpen(); i++) await new Promise((r) => setTimeout(r, 200));
       if (!voiceTalkOnRef.current) return;
@@ -930,7 +957,7 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
         stopVoiceTalkRef.current();
       }
     })();
-  }, [acceptTranscript, rearmVoiceTalk, settings.sttLanguage, sttAvailable]);
+  }, [acceptTranscript, rearmVoiceTalk, settings.sttLanguage, sttAvailableNow]);
   startProviderListeningRef.current = startProviderListening;
 
   const startVoiceTalk = useCallback(() => {
@@ -1056,6 +1083,12 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
     lastScreenCueRef.current = now;
     liveSendTextCue(buildScreenCue(PAGE_LABELS[activeTab] || activeTab, pageItems(activeTab, dataRef.current)));
   }, [activeTab, isLive, liveSendTextCue]);
+
+  // v7: whatever the voice is saying right now is "our own voice" for the echo guard — including a
+  // reminder that waited in the queue and only starts now.
+  useEffect(() => onSpokenLineStart((text) => {
+    coachLastLineRef.current = text;
+  }), []);
 
   // ---- bridge for the app shell: reminders → live cue, context pushes, "open Coach" ----
   useEffect(() => {

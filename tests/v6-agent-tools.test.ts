@@ -965,3 +965,43 @@ describe('v6 agent tools — navigation, modals, declarations', () => {
     assert.ok(!store.tasks.some((t) => t.title === 'Pay rent'));
   });
 });
+
+describe('v7 music tools', () => {
+  const run = runner();
+  it('search_music needs words and explains when nothing matches', () => {
+    const data = fixture();
+    const blank = run([{ name: 'search_music', args: { query: '' } }], undefined, data);
+    assert.equal(blank.results[0].ok, false);
+    assert.equal(blank.results[0].error, 'invalid');
+    const miss = run([{ name: 'search_music', args: { query: 'zzzqqq' } }], undefined, data);
+    assert.equal(miss.results[0].ok, false);
+    assert.equal(miss.results[0].error, 'not_found');
+  });
+  it('search_music prefers an uploaded track and otherwise picks the matching station', () => {
+    const data = fixture();
+    data.musicTracks = [{ id: 'm1', name: 'Legs Day Mix', scope: 'workout', mediaId: 'x', mimeType: 'audio/mpeg', sizeBytes: 10, addedAt: '', tags: ['hype'] }] as never;
+    const track = run([{ name: 'search_music', args: { query: 'legs' } }], undefined, data);
+    assert.equal(track.results[0].ok, true);
+    assert.match(track.results[0].label, /Playing "Legs Day Mix"/);
+    const station = run([{ name: 'search_music', args: { query: 'something for a run' } }], undefined, data);
+    assert.equal(station.results[0].ok, true);
+    assert.match(station.results[0].label, /Cardio Run/);
+  });
+  it('next_music / previous_music are honest when nothing is playing', () => {
+    const next = run([{ name: 'next_music', args: {} }]);
+    assert.equal(next.results[0].ok, true);
+    assert.match(next.results[0].label, /Nothing is playing/);
+    const prev = run([{ name: 'previous_music', args: {} }]);
+    assert.equal(prev.results[0].ok, true);
+    assert.match(prev.results[0].label, /Nothing is playing/);
+  });
+  it('log_care asks for the photo proof the vault still needs', () => {
+    const data = fixture();
+    const withPhoto = { ...data, proofs: [{ id: 'p', date: TODAY, category: 'Make Bed', note: '', createdAt: '' }] } as never;
+    const missing = run([{ name: 'log_care', args: { item: 'makeBed', done: true } }], undefined, data);
+    assert.equal(missing.results[0].ok, true);
+    assert.match(missing.results[0].output || '', /open_capture/);
+    const covered = run([{ name: 'log_care', args: { item: 'makeBed', done: true } }], undefined, withPhoto);
+    assert.equal(covered.results[0].output, undefined);
+  });
+});

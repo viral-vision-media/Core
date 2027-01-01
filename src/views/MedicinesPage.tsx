@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { AlertTriangle, CalendarCheck2, Edit3, Pill, Play, Plus, Sparkles, Stethoscope, Trash2, X } from 'lucide-react';
 import type { CoreData, FoodTiming, Medicine } from '../types/core';
 import { aiRequest } from '../services/ai';
-import { adherence, dueWindow, foodRuleLabel, medicineStreak, medicinesToText, normalizeHhmmList, stockDaysLeft } from '../utils/medicines';
+import { adherence, adherenceLabel, dueWindow, foodRuleLabel, medicineStreak, medicinesToText, normalizeHhmmList, stockDaysLeft } from '../utils/medicines';
 import { formatHHMM12h, formatTime12h, toDateKey } from '../utils/date';
 import { speakCoachSpeech } from '../utils/audio';
 const ShoppingCard = React.lazy(() => import('../components/v3/ShoppingCard').then((m) => ({ default: m.ShoppingCard })));
@@ -146,7 +146,7 @@ export const MedicinesPage: React.FC<MedicinesPageProps> = ({ data, onAdd, onUpd
     try {
       const res = await aiRequest<Analysis>('/api/medicine/analyze', {
         medicines: medicines.map((m) => `${m.name} — ${m.dose}, ${m.times.map(formatHHMM12h).join(' + ')}, ${foodRuleLabel(m)}, days: ${m.weekdays?.length ? m.weekdays.map((d) => WEEKDAY_OPTIONS.find((w) => w.d === d)?.l).join('/') : 'every day'}${m.purpose ? `, for: ${m.purpose}` : ''}${m.notes ? `, notes: ${m.notes}` : ''}`).join('\n'),
-        adherence: `7-day adherence ${adh.percent}% (${adh.taken} taken, ${adh.skipped} skipped, ${adh.missed} missed). ${medicines.map((m) => `${m.name}: ${medicineStreak(m, logs, today)}-day streak`).join('; ')}`,
+        adherence: `7-day adherence ${adherenceLabel(adh)} (${adh.taken} taken, ${adh.skipped} skipped, ${adh.missed} missed). ${medicines.map((m) => `${m.name}: ${medicineStreak(m, logs, today)}-day streak`).join('; ')}`,
       });
       setAnalysis(res);
     } catch (err) {
@@ -222,7 +222,7 @@ export const MedicinesPage: React.FC<MedicinesPageProps> = ({ data, onAdd, onUpd
           </ul>
         )}
         <div className="grid grid-cols-3 gap-2 text-center">
-          <Stat label="7-day adherence" value={adh.taken + adh.missed > 0 ? `${adh.percent}%` : '—'} />
+          <Stat label="7-day adherence" value={adherenceLabel(adh)} />
           <Stat label="Taken (7d)" value={String(adh.taken)} />
           <Stat label="Missed (7d)" value={String(adh.missed)} accent={adh.missed > 0} />
         </div>

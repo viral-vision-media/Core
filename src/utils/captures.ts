@@ -34,6 +34,11 @@ export const CAPTURE_OPTIONS: CaptureOption[] = [
   { category: 'Skill', label: 'Skill', hint: 'What you practised' },
   { category: 'Wake Up', label: 'Wake up', hint: 'Out of bed, lights on' },
   { category: 'Make Bed', label: 'Bed made', hint: 'AI checks it' },
+  // v7: the daily hygiene proofs the coach asks for (log_care / the Home checklist open the sheet here)
+  { category: 'Brush Teeth', label: 'Brush teeth', hint: 'AI checks it' },
+  { category: 'Face Wash', label: 'Face wash', hint: 'AI checks it' },
+  { category: 'Clean Room', label: 'Clean room', hint: 'AI checks it' },
+  { category: 'Shampoo', label: 'Shampoo', hint: 'AI checks it' },
 ];
 
 /** True when the AI should judge the photo against a task; false → describe it. */

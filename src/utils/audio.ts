@@ -169,6 +169,30 @@ export function clearSpeechQueue(): void {
   dropQueuedLines();
 }
 
+const lineStartListeners = new Set<(text: string) => void>();
+
+/**
+ * v7: fires with the exact text of every line the moment it really starts (not when it was
+ * requested). The coach provider uses it for the echo guard: a reminder that waited in the queue
+ * must be known as "our own voice" when it is finally spoken, not when it was queued.
+ */
+export function onSpokenLineStart(listener: (text: string) => void): () => void {
+  lineStartListeners.add(listener);
+  return () => {
+    lineStartListeners.delete(listener);
+  };
+}
+
+function notifyLineStart(text: string): void {
+  lineStartListeners.forEach((fn) => {
+    try {
+      fn(text);
+    } catch {
+      // A listener must never break the voice.
+    }
+  });
+}
+
 /**
  * The user stopped the voice (or a Live session is starting): stop what plays AND forget the
  * lines still waiting — otherwise the next reminder would start the moment they press stop.
@@ -1666,6 +1690,7 @@ export async function speakCoachSpeech(
   const token = ++speechToken;
   currentSpeech = { priority, token, at: Date.now() };
   if (priority === 'announce') lastAnnounceText = clean;
+  notifyLineStart(clean);
   const restore = () => {
     // Only the line that owns the voice lifts the ducking — an interrupted line must not bring
     // the music back up while its successor is already speaking.

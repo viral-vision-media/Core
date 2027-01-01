@@ -108,7 +108,8 @@ export function logDose(logs: MedicationLog | undefined, dateKey: string, key: s
 }
 
 export interface AdherenceResult {
-  percent: number;
+  /** Share of due doses taken, or null when no dose was due in the window (nothing to report). */
+  percent: number | null;
   taken: number;
   skipped: number;
   missed: number;
@@ -133,7 +134,13 @@ export function adherence(medicines: Medicine[], logs: MedicationLog | undefined
     }
   }
   const denom = taken + skipped + missed;
-  return { percent: denom ? Math.round((taken / denom) * 100) : 100, taken, skipped, missed };
+  // v7.0.1: no dose due in the window is "nothing to report", not 100 %.
+  return { percent: denom ? Math.round((taken / denom) * 100) : null, taken, skipped, missed };
+}
+
+/** "85%" for a real adherence figure, "—" when no dose was due. */
+export function adherenceLabel(adh: AdherenceResult): string {
+  return adh.percent === null ? '—' : `${adh.percent}%`;
 }
 
 /** Consecutive days (ending yesterday or today) on which every scheduled dose was taken. */
@@ -178,7 +185,7 @@ export function medicinesToText(medicines: Medicine[], logs: MedicationLog | und
     })
     .filter(Boolean);
   const adh = adherence(medicines, logs, todayKey, 7, now);
-  return `Medicines (7-day adherence ${adh.percent}%): ${parts.join(' | ')}${stocks.length ? ` | Stock: ${stocks.join(', ')}` : ''}`;
+  return `Medicines (7-day adherence ${adherenceLabel(adh)}): ${parts.join(' | ')}${stocks.length ? ` | Stock: ${stocks.join(', ')}` : ''}`;
 }
 
 /** Every medicine dose for a date as scheduler-ready reminder-like items. */
