@@ -109,7 +109,8 @@ const PATTERNS: BreathPattern[] = [
 
 const MeditationMusicBar: React.FC<{ data: CoreData }> = ({ data }) => {
   const player = useMusicPlayer();
-  const queue = tracksForScope(data.musicTracks, 'meditation');
+  // v7: yoga and breathing share the yoga section (yoga stations + meditation tracks).
+  const queue = [...tracksForScope(data.musicTracks, 'yoga'), ...tracksForScope(data.musicTracks, 'meditation').filter((t) => t.scope === 'meditation')];
   const playingCalm = player.source === 'procedural' && player.kind === 'calm';
   return (
     <div className="rounded-2xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 p-3 flex flex-wrap items-center gap-2">
@@ -338,7 +339,7 @@ export const BreathingPage: React.FC<BreathingPageProps> = ({ data, onOpenRemind
       }
       // v2: meditation-scope music starts with the session (uploaded track, else the Calm Mind mix).
       if (data.settings.autoWorkoutMusic !== false && getMusicState().source === 'none') {
-        playByRequest({ scope: 'meditation' }, data.musicTracks);
+        playByRequest({ scope: 'yoga' }, data.musicTracks);
       }
       setRunning(true);
     } else {

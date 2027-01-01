@@ -17,6 +17,8 @@ interface CoreDeviceModule {
     openNotificationSettings(): Promise<void>;
     openAppSettings(): Promise<void>;
     getLaunchAction(): Promise<{ action: string | null }>;
+    scheduleWakeAlarm(o: { id: number; at: number; title: string; body: string }): Promise<{ scheduled: boolean; exact?: boolean }>;
+    cancelWakeAlarm(o: { id: number }): Promise<void>;
   };
 }
 
@@ -108,6 +110,21 @@ export function takeLaunchAction(): Promise<string | null> {
   return call(async (m) => {
     const r = await m.CoreDevice.getLaunchAction();
     const action = r && typeof r.action === 'string' ? r.action : null;
-    return action === 'checkin' || action === 'panic' || action === 'coach' || action === 'today' ? action : null;
+    return action === 'checkin' || action === 'panic' || action === 'coach' || action === 'today' || action === 'alarm' ? action : null;
   }, null);
+}
+
+/** v7: one wake-up alarm that opens Core over the lock screen (no-op on the web or without the native plugin). */
+export async function scheduleWakeAlarm(alarm: { id: number; at: number; title: string; body: string }): Promise<boolean> {
+  return call(async (m) => {
+    const r = await m.CoreDevice.scheduleWakeAlarm(alarm);
+    return Boolean(r && r.scheduled);
+  }, false);
+}
+
+/** v7: remove a wake-up alarm (no-op on the web). */
+export function cancelWakeAlarm(id: number): Promise<void> {
+  return call(async (m) => {
+    await m.CoreDevice.cancelWakeAlarm({ id });
+  }, undefined);
 }

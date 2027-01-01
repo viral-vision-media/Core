@@ -77,7 +77,7 @@ export const LiveStatsStrip: React.FC<LiveStatsStripProps> = ({ data, todayKey, 
           <Tile label="Reminders" value={`${stats.done}/${stats.dueToday}`} sub={`${stats.pending} pending`} tone={stats.missed.length ? 'rose' : 'teal'} />
           <Tile label="Habits" value={stats.habitsTotal ? `${stats.habitsDone}/${stats.habitsTotal}` : '—'} sub={stats.habitsTotal ? `${Math.round((stats.habitsDone / stats.habitsTotal) * 100)}%` : 'add a habit'} tone="indigo" />
           <Tile label="Score now" value={stats.tracked ? `${stats.score}` : '—'} sub={!stats.tracked ? 'log something to start' : stats.yesterdayTracked ? `yesterday ${stats.yesterday}` : 'first tracked day'} tone={stats.score >= stats.yesterday ? 'emerald' : 'amber'} />
-          <Tile label="Focus" value={`${stats.day?.focusMinutes || 0}m`} sub={`${stats.day?.waterMl || 0} ml water`} tone="sky" />
+          <Tile label="Focus" value={`${stats.day?.focusMinutes || 0}m`} sub={stats.day?.focusMinutes ? 'deep work today' : 'no focus logged yet'} tone="sky" />
           <button type="button" onClick={() => onNavigate('reminders')} className="col-span-2 rounded-2xl border border-slate-200 dark:border-slate-700/80 px-3 py-2 text-left flex items-center justify-between hover:border-teal-500/50 transition" aria-label="Open reminders">
             <span className="text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5">
               {stats.missed.length ? <AlertTriangle className="w-3.5 h-3.5 text-rose-500" /> : <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />}

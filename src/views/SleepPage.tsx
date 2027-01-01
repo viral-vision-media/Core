@@ -337,7 +337,7 @@ export const SleepPage: React.FC<SleepPageProps> = ({
                 Ideal bedtimes for {formatHHMM12h(data.settings.wakeTime)} wake-up (90-min cycles)
               </p>
               <span className="text-[11px] font-mono text-indigo-500 font-semibold">
-                10d Avg: {sleep10Avg}h
+                10d Avg: {sleep10Avg || '—'}{sleep10Avg ? 'h' : ''}
               </span>
             </div>
             <div className="grid grid-cols-3 gap-2">

@@ -222,7 +222,7 @@ export const MedicinesPage: React.FC<MedicinesPageProps> = ({ data, onAdd, onUpd
           </ul>
         )}
         <div className="grid grid-cols-3 gap-2 text-center">
-          <Stat label="7-day adherence" value={`${adh.percent}%`} />
+          <Stat label="7-day adherence" value={adh.taken + adh.missed > 0 ? `${adh.percent}%` : '—'} />
           <Stat label="Taken (7d)" value={String(adh.taken)} />
           <Stat label="Missed (7d)" value={String(adh.missed)} accent={adh.missed > 0} />
         </div>

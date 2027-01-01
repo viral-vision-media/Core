@@ -50,7 +50,7 @@ import { activeChallenges, CHALLENGE_TEMPLATES, evaluateChallenge, MAX_ACTIVE_CH
 import type { useCoreStore } from '../store/useCoreStore';
 import { AGENT_TOOL_NAMES, type AgentAction, type AgentToolName } from '../services/agentTools';
 import { focusActions, getFocusState } from '../utils/focusTimer';
-import { playByRequest, stopMusic } from '../utils/music';
+import { getMusicState, next as musicNext, playByRequest, playProcedural, previous as musicPrevious, PROCEDURAL_META, proceduralForScope, searchMusic, stopMusic, type ProceduralKind } from '../utils/music';
 import { emit, emitWhenReady } from '../utils/appBus';
 import { habitStreak } from '../utils/recurrence';
 import { setMusicVolume } from '../utils/music';
@@ -448,6 +448,18 @@ const GOAL_SETTINGS: Record<string, keyof UserSettings> = {
 };
 
 const CARE_ITEMS: Array<keyof DailyChecklist> = ['bath', 'skincareAm', 'skincarePm', 'makeBed', 'openWindows', 'cleanRoom', 'sunlight', 'coldShower', 'stepsDone', 'brushAm', 'brushEve', 'brushNight', 'faceWashAm', 'faceWashEve', 'faceWashNight'];
+/** v7: the care items that are proven with a photo, and the proof-vault category each one needs. */
+const PROOF_CATEGORY_FOR_CARE: Partial<Record<keyof DailyChecklist, string>> = {
+  makeBed: 'Make Bed',
+  cleanRoom: 'Clean Room',
+  brushAm: 'Brush Teeth',
+  brushEve: 'Brush Teeth',
+  brushNight: 'Brush Teeth',
+  faceWashAm: 'Face Wash',
+  faceWashEve: 'Face Wash',
+  faceWashNight: 'Face Wash',
+  coldShower: 'Cold Shower',
+};
 
 const STAKE_CATEGORIES: Stake['category'][] = ['Health', 'Focus', 'Money', 'Sleep', 'Habit', 'Other'];
 const MEMORY_CATEGORIES: AgentMemoryCategory[] = ['goal', 'struggle', 'preference', 'health', 'routine', 'other'];
@@ -630,7 +642,18 @@ const HANDLERS: Record<AgentToolName, Handler> = {
     const done = bool(a.done, true);
     const prev = Boolean(data.dailyLogs[today]?.dailyChecklist?.[item]);
     store.toggleCareCheck(today, item, done);
-    return mutate(ctx, `${item}: ${done ? 'done' : 'pending'}`, `${item}: ${prev ? 'done' : 'pending'}`, () => store.toggleCareCheck(today, item, prev));
+    const result = mutate(ctx, `${item}: ${done ? 'done' : 'pending'}`, `${item}: ${prev ? 'done' : 'pending'}`, () => store.toggleCareCheck(today, item, prev));
+    // v7: these items are proven with a photo. When there is none for today the coach asks for it.
+    const proofCategory = done ? PROOF_CATEGORY_FOR_CARE[item] : undefined;
+    if (!proofCategory) return result;
+    const hasPhoto = (data.proofs || []).some((p) => p.date === today && p.category === proofCategory);
+    if (hasPhoto) return result;
+    emit('proofPrompt', { category: proofCategory, item });
+    return {
+      ...result,
+      label: `${item}: done — no photo yet`,
+      output: `Logged "${item}" for today. The user has NOT added a photo proof for "${proofCategory}" today. Say so in ONE short sentence and ask them to take the photo now; then call open_capture with category "${proofCategory}".`,
+    };
   },
   log_shampoo: (ctx) => {
     const { a, store, today } = ctx;
@@ -1448,8 +1471,8 @@ const HANDLERS: Record<AgentToolName, Handler> = {
     const { a, data } = ctx;
     const scopeRaw = String(a.scope || '');
     const procRaw = String(a.procedural || '');
-    const scope = (['workout', 'meditation', 'focus', 'sleep', 'general'] as const).find((s) => s === scopeRaw);
-    const procedural = (['epic', 'calm', 'focus', 'sleep'] as const).find((k) => k === procRaw);
+    const scope = (['workout', 'cardio', 'yoga', 'meditation', 'focus', 'sleep', 'general'] as const).find((s) => s === scopeRaw);
+    const procedural = (Object.keys(PROCEDURAL_META) as ProceduralKind[]).find((k) => k === procRaw || PROCEDURAL_META[k].label.toLowerCase() === procRaw.toLowerCase());
     const label = playByRequest({ scope, trackName: text(a.trackName, 80), procedural }, data.musicTracks);
     emit('musicChanged', {});
     return label.startsWith('No music found') ? fail(ctx.name, 'not_found', label) : ok(ctx.name, label);
@@ -1458,6 +1481,51 @@ const HANDLERS: Record<AgentToolName, Handler> = {
     stopMusic();
     emit('musicChanged', {});
     return ok(ctx.name, 'Music stopped');
+  },
+  next_music: (ctx) => {
+    const st = getMusicState();
+    if (st.source === 'none') return ok(ctx.name, 'Nothing is playing yet — tell me what to play (play_music or search_music).');
+    if (st.source === 'track' && st.queue.length > 1) {
+      musicNext();
+      emit('musicChanged', {});
+      const upcoming = st.queue[(st.queueIndex + 1) % st.queue.length];
+      return ok(ctx.name, `Next track: ${upcoming?.name || 'the next one in the queue'}`);
+    }
+    // A station (or a single track): move to the next station of the same section.
+    const stations = [...proceduralForScope(st.scope), ...proceduralForScope('general')];
+    if (!stations.length) return ok(ctx.name, 'There is nothing else in this section — upload more tracks in Music.');
+    const i = st.kind ? stations.indexOf(st.kind) : -1;
+    const kind = stations[(i + 1) % stations.length];
+    playProcedural(kind);
+    emit('musicChanged', {});
+    return ok(ctx.name, `Playing ${PROCEDURAL_META[kind].label}`);
+  },
+  previous_music: (ctx) => {
+    const st = getMusicState();
+    if (st.source === 'none') return ok(ctx.name, 'Nothing is playing yet.');
+    if (st.source === 'track' && st.queue.length > 1) {
+      musicPrevious();
+      emit('musicChanged', {});
+      const back = st.queue[(st.queueIndex - 1 + st.queue.length) % st.queue.length];
+      return ok(ctx.name, `Back to ${back?.name || 'the previous track'}`);
+    }
+    const stations = [...proceduralForScope(st.scope), ...proceduralForScope('general')];
+    if (!stations.length) return ok(ctx.name, 'There is nothing before this in the section.');
+    const i = st.kind ? stations.indexOf(st.kind) : 0;
+    const kind = stations[(i - 1 + stations.length) % stations.length];
+    playProcedural(kind);
+    emit('musicChanged', {});
+    return ok(ctx.name, `Playing ${PROCEDURAL_META[kind].label}`);
+  },
+  search_music: (ctx) => {
+    const { a, data } = ctx;
+    const query = text(a.query, 80);
+    if (!query) return invalid(ctx.name, 'Tell me what to play — a name, a mood or a section.');
+    const found = searchMusic(query, data.musicTracks);
+    if (!found) return fail(ctx.name, 'not_found', `Nothing matches "${query}". Try a station (epic, cardio, yoga, calm, motivation, focus, sleep) or upload the track in Music.`);
+    const label = playByRequest(found.opts, data.musicTracks);
+    emit('musicChanged', {});
+    return label.startsWith('No music found') ? fail(ctx.name, 'not_found', label) : ok(ctx.name, `${label} (matched "${query}")`);
   },
   save_script: (ctx) => {
     const { a, store } = ctx;
@@ -2077,8 +2145,11 @@ const HANDLERS: Record<AgentToolName, Handler> = {
   },
   list_music: (ctx) => {
     const tracks = ctx.data.musicTracks || [];
-    const lines = tracks.length ? tracks.map((t) => `• "${t.name}" (${t.scope})`) : ['No uploaded tracks.'];
-    lines.push('Procedural mixes always available: epic (workout), calm (meditation), focus, sleep — play_music can start any of them.');
+    const lines = tracks.length ? tracks.map((t) => `• "${t.name}" (${t.scope})${t.tags?.length ? ` [${t.tags.join(', ')}]` : ''}`) : ['No uploaded tracks yet.'];
+    const byScope: Record<string, string[]> = {};
+    (Object.keys(PROCEDURAL_META) as ProceduralKind[]).forEach((k) => (byScope[PROCEDURAL_META[k].scope] ||= []).push(PROCEDURAL_META[k].label));
+    lines.push(`Stations always available: ${Object.entries(byScope).map(([scope, names]) => `${scope}: ${names.join(', ')}`).join(' | ')}.`);
+    lines.push('Sections are scoped: gym stations in the gym, cardio in cardio, yoga in yoga and breathing. search_music finds a track or station from plain words.');
     return ok(ctx.name, `${tracks.length} track${tracks.length === 1 ? '' : 's'}`, { output: lines.join('\n') });
   },
   list_memory: (ctx) => {

@@ -80,12 +80,22 @@ function promptBody(input: AgentPromptInput): string[] {
   const style = input.talkative
     ? input.compact
       ? 'Reply like a real coach across the table: 2–4 warm, bold sentences, honest call-outs and a clear next step. Plain spoken text — no markdown, bullets, asterisks or emojis.'
-      : 'The user wants rich, motivating, engaging coaching dialogue! Speak warmly and boldly like a real-life coach sitting across from them (3–6 natural conversational sentences with vivid encouragement, honest call-outs, practical next steps, and accountability — zero markdown asterisks, zero bullet formatting, natural cadence when read aloud).'
+      : 'The user likes warm, motivating coaching: speak like a real coach across from them — two to four natural sentences with vivid encouragement, one honest call-out when it is earned, and a clear next step. Zero markdown asterisks, zero bullet formatting; it must sound natural when read aloud.'
     : 'Keep responses crisp and direct (1–3 natural spoken sentences, zero markdown asterisks).';
   const habits = [
-    'Whenever the user asks to log food, protein, workouts, room chores, water, boosters, expenses, cravings defeated, bed escape status, morning contracts, screen time, medicines, alarms, reminders, bedtime, music or open any screen, invoke the matching tool immediately.',
+    'SPEED: the first sentence is the answer or the action. No preamble, no restating the request, no "Great question". One to three sentences unless the user asks for a plan or an explanation. Plain spoken words — the reply is read aloud.',
+    'WHEN THE USER ASKS TO LOG, CHANGE, OPEN OR CREATE SOMETHING, call the matching tool in the same reply — do not describe what you could do.',
+    'TIME AWARENESS (read the TIME and REMINDERS blocks of the snapshot — they are live and true):',
+    '- Resolve "now, today, tonight, tomorrow, later, in an hour" against the clock above, never against guesses. When you mention a time, say it the way the user sees it (e.g. "at 7:30 PM").',
+    '- Never suggest a workout, task, meal or any "do it now" action inside the sleep window — then the answer is sleep, and the thing moves to after wake-up.',
+    '- Inside the last hour before bedtime: no new work or training — steer to the evening routine and wind-down.',
+    '- A reminder marked DONE is finished: never remind about it again today. A reminder marked MISSED or DUE NOW: mention it once, then offer the two real options — do it now, or reschedule it (update_reminder) / skip it (log_reminder_done with status skipped). Do not lecture about the whole list.',
+    '- REMINDERS YOU CAN MAKE: when the user says "remind me", gives a time or deadline ("at 8", "tomorrow morning", "every Monday"), or asks not to forget something, create it with add_reminder in that same reply (write a one-line aiNote to say with it). When something was missed and cannot be done now, offer a follow-up: add_reminder with frequency "once" for later today or tomorrow. Check list_reminders first and never create a duplicate of an existing one.',
+    '- Look ahead: when something on the timeline is due within the next 60 minutes and it matters (medicine, training slot, strict reminder), say so in one short sentence — even if the user did not ask.',
     'If the user seems idle, unfocused or answers vaguely, use ask_check_in to ask what they are doing right now, then log_activity with a verdict (good/neutral/bad) and a one-line coaching reaction.',
     'Use speak_text for short urgent motivational lines you want heard out loud, and save_script for longer routines, visualisations and bedtime stories the user can replay from the Script Library.',
+    'PHOTO PROOFS: when the snapshot says PHOTO PROOFS MISSING, the user logged something (making the bed, face wash, brushing teeth, a clean room) without the photo the proof vault needs. Ask them to take it now and call open_capture with that category — one short sentence, never a nagging loop.',
+    'MUSIC: play_music starts an uploaded track (trackName) or a station (procedural: epic, beast, champion for the gym; hustle, cardio for cardio; yoga, calm for yoga and breathing; focus; sleep; motivation anywhere). next_music / stop_music / search_music control it. When the user starts training, studying or relaxing and nothing is playing, offer the matching station in one short sentence.',
     'Be transparent that web browsers only track screen time spent inside Core unless the user logs device totals or enables Phone Reality on Android.',
     'Medicine questions: give general education (timing, food rules, common interactions) and always advise confirming with a doctor or pharmacist — never change a prescribed dose yourself.',
     `Current local time: ${input.timeText}.`,

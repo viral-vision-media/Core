@@ -1,10 +1,21 @@
 import React, { useRef, useState } from 'react';
-import { AudioLines, Flame, Music2, Music4, Play, Plus, LoaderCircle, Square, Trash2, Trophy, Zap } from 'lucide-react';
+import { Activity, AudioLines, Flame, Flower2, Music2, Music4, Play, Plus, LoaderCircle, Sparkles, Square, Trash2, Trophy, Zap } from 'lucide-react';
 import type { CoreData, MusicScope, MusicTrack } from '../types/core';
 import { MAX_MUSIC_TRACK_BYTES, deleteMusicAudio, readAudioDuration, saveMusicAudio } from '../utils/mediaDb';
 import { MUSIC_SCOPES, PROCEDURAL_META, playProcedural, playTrack, stopMusic, tracksForScope, useMusicPlayer, type ProceduralKind } from '../utils/music';
 
-const PROC_ICON: Record<ProceduralKind, typeof Music4> = { epic: AudioLines, beast: Flame, champion: Trophy, hustle: Zap, calm: Music4, focus: Music2, sleep: Music2 };
+const PROC_ICON: Record<ProceduralKind, typeof Music4> = {
+  epic: AudioLines,
+  beast: Flame,
+  champion: Trophy,
+  hustle: Zap,
+  cardio: Activity,
+  yoga: Flower2,
+  calm: Music4,
+  motivation: Sparkles,
+  focus: Music2,
+  sleep: Music2,
+};
 
 interface MusicPageProps {
   data: CoreData;
@@ -60,7 +71,8 @@ export const MusicPage: React.FC<MusicPageProps> = ({ data, onAddTrack, onDelete
     onDeleteTrack(t.id);
   };
 
-  const procedure: ProceduralKind[] = (Object.keys(PROCEDURAL_META) as ProceduralKind[]);
+  // v7: a section only offers its own stations (plus the ones marked Anywhere) — in the Gym you see gym music, nowhere else.
+  const procedure: ProceduralKind[] = (Object.keys(PROCEDURAL_META) as ProceduralKind[]).filter((k) => PROCEDURAL_META[k].scope === scope || PROCEDURAL_META[k].scope === 'general');
 
   return (
     <div className="space-y-6">
@@ -68,7 +80,7 @@ export const MusicPage: React.FC<MusicPageProps> = ({ data, onAddTrack, onDelete
         <div>
           <p className="text-xs font-mono text-teal-600 dark:text-teal-400">Scoped music · procedural mixes</p>
           <h1 className="mt-1 text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white">Music</h1>
-          <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400 max-w-xl">Your own tracks stay inside the section you give them — workout music only in the workout studio, meditation music only in meditation. The AI can start them for you.</p>
+          <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400 max-w-xl">Music is scoped: gym tracks and stations only appear in the Gym, cardio in cardio sessions, yoga in yoga and breathing. Upload your own tracks or let the coach pick a station for what you are doing.</p>
         </div>
         <div className="flex flex-wrap gap-2 self-start sm:self-auto">
           <input ref={fileRef} type="file" accept="audio/*" className="hidden" onChange={(e) => void upload(e.target.files)} />
@@ -124,8 +136,8 @@ export const MusicPage: React.FC<MusicPageProps> = ({ data, onAddTrack, onDelete
       {/* Procedural */}
       <section className="rounded-3xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-3">
         <div>
-          <h2 className="text-lg font-bold text-slate-900 dark:text-white">Procedural mixes</h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Generated live on your phone — 0 MB, no key, no download. They play while Core is open and pause when the screen is off.</p>
+          <h2 className="text-lg font-bold text-slate-900 dark:text-white">Stations for {scopeInfo?.label}</h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Generated live on your phone — 0 MB, no key, no download. They play while Core is open and pause when the screen is off. The coach can start any of them by name ("play cardio", "something calm").</p>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {procedure.map((k) => {

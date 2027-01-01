@@ -327,7 +327,7 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
           </div>
 
           {/* 1-Tap Horizontal Quick Strip for every key hidden module */}
-          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+          <div className="flex flex-wrap items-center gap-2 pb-0.5">
             {onOpenPanic && (
               <button
                 type="button"

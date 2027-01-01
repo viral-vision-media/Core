@@ -62,10 +62,12 @@ import {
   syncScheduledNotifications,
 } from './services/native';
 import {
+  cancelWakeAlarm,
   canScheduleExactAlarms,
   hasUsageAccess,
   isIgnoringBatteryOptimizations,
   queryOtherAppUsageToday,
+  scheduleWakeAlarm,
   requestExactAlarms,
   requestIgnoreBatteryOptimization,
   takeLaunchAction,
@@ -84,11 +86,14 @@ import {
   startAlarmSound,
   stopActiveSpeech,
   stopAlarmSound,
+  stopAllSpeech,
   unlockAudio,
   onTtsFailure,
 } from './utils/audio';
-import { onCoachCue } from './utils/coachCue';
-import { installMusicVisibilityGuard } from './utils/music';
+import { batchReminderLine } from './utils/timeAwareness';
+import { getFocusState } from './utils/focusTimer';
+import { onCoachCue, requestCoachCue } from './utils/coachCue';
+import { installMusicVisibilityGuard, playSting } from './utils/music';
 import {
   addDays,
   createId,
@@ -329,6 +334,49 @@ const PERMS_ASKED_KEY = 'core_perms_asked_v2';
  * medicine doses, AI nudges and check-in prompts reach the user when Core is in the background
  * or the screen is off. Bodies carry pre-generated AI lines when available.
  */
+/**
+ * v7: besides the normal notifications, the wake-up alarm and the custom alarms get a native
+ * alarm-clock alarm with a full-screen intent, so Core opens and rings even when the phone is
+ * locked and the screen is off. Only the next occurrence of each is kept (max a handful).
+ */
+let wakeAlarmIds: number[] = [];
+function buildWakeAlarmPlan(d: CoreData, now: Date = new Date()): Array<{ id: number; title: string; body: string; at: Date }> {
+  const out: Array<{ id: number; title: string; body: string; at: Date }> = [];
+  const next = (time: string, repeatDays?: number[]): Date | null => {
+    const [h, m] = time.split(':').map(Number);
+    for (let i = 0; i < 8; i++) {
+      const at = new Date(now);
+      at.setDate(at.getDate() + i);
+      at.setHours(h || 0, m || 0, 0, 0);
+      if (repeatDays && repeatDays.length && repeatDays.length < 7 && !repeatDays.includes(at.getDay())) continue;
+      if (at.getTime() > Date.now() + 60000) return at;
+    }
+    return null;
+  };
+  const name = d.settings.name || 'Champion';
+  if (d.settings.alarmEnabled && d.settings.wakeTime) {
+    const at = next(d.settings.wakeTime);
+    if (at) out.push({ id: hashId('wake_fullscreen'), title: `⏰ Core Alarm — ${d.settings.alarmLabel || 'Rise & Win'}`, body: `Wake up, ${name}. Core is opening — solve the challenge to silence it.`, at });
+  }
+  for (const alm of d.customAlarms || []) {
+    if (!alm.enabled || !alm.time || (d.settings.alarmEnabled && alm.time === d.settings.wakeTime)) continue;
+    const at = next(alm.time, alm.repeatDays);
+    if (at) out.push({ id: hashId(`alm_fullscreen_${alm.id}`), title: `⏰ Core Alarm — ${alm.label}`, body: `Tap to start: ${alm.label}.`, at });
+  }
+  return out.slice(0, 6);
+}
+
+function syncNativeAlerts(d: CoreData): void {
+  void syncScheduledNotifications(buildNotificationPlan(d));
+  if (!isNativeApp()) return;
+  const plan = buildWakeAlarmPlan(d);
+  const ids = plan.map((p) => p.id);
+  const stale = wakeAlarmIds.filter((id) => !ids.includes(id));
+  wakeAlarmIds = ids;
+  for (const id of stale) void cancelWakeAlarm(id).catch(() => undefined);
+  for (const alarm of plan) void scheduleWakeAlarm({ ...alarm, at: alarm.at.getTime() }).catch(() => undefined);
+}
+
 function buildNotificationPlan(d: CoreData, now: Date = new Date()): ScheduledNotification[] {
   const items: ScheduledNotification[] = [];
   const name = d.settings.name || 'Champion';
@@ -601,6 +649,8 @@ export default function App() {
   const tickCountRef = useRef(0);
   const phoneRealityWarnedRef = useRef<Record<string, number>>({});
   const linesTriggeredRef = useRef('');
+  /** v7: reminders that fire within this window are spoken as one sentence. */
+  const REMINDER_SPEECH_WINDOW_MS = 6000;
   // ---- v3 ----
   const auditOpenRef = useRef(false);
   const auditShownRef = useRef('');
@@ -611,7 +661,28 @@ export default function App() {
   const hiddenAtRef = useRef(0);
   const initiativeBusyRef = useRef(false);
   // v5.5: settle challenge outcomes (completed / failed) once data or the clock changes; idempotent.
-  useEffect(() => { store.settleChallenges(); }, [data.challenges, data.settings.networkTimeSync, store.settleChallenges]);
+  // v7: when a challenge ends, the moment gets music — a victory theme when it is completed, the
+  // Reset theme when it failed — and one spoken line. Statuses are compared with the last render,
+  // so each challenge is celebrated / acknowledged exactly once.
+  const challengeStatusRef = useRef<Record<string, string>>({});
+  useEffect(() => {
+    store.settleChallenges();
+    const now: Record<string, string> = {};
+    for (const c of data.challenges || []) {
+      now[c.id] = c.status;
+      const before = challengeStatusRef.current[c.id];
+      if (before !== 'active') continue;
+      if (c.status === 'completed') {
+        playSting('victory');
+        haptic('success', data.settings);
+        requestCoachCue(`${c.title} — challenge complete. You kept your word for every day of it. That is who you are now.`);
+      } else if (c.status === 'failed') {
+        playSting('failure');
+        requestCoachCue(`${c.title} ended without the win. One failed challenge is a lesson, not a verdict. Name what broke it, then start again smaller.`);
+      }
+    }
+    challengeStatusRef.current = now;
+  }, [data.challenges, data.settings, data.settings.networkTimeSync, store.settleChallenges]);
   const initiativeRemindersRef = useRef({ date: '', count: 0 });
   const snapshotRef = useRef('');
   const runInitiativeRef = useRef<() => Promise<void>>(async () => {});
@@ -738,7 +809,7 @@ export default function App() {
       setSpeakingStoic(true);
       lastCoachLineRef.current = Date.now();
       try {
-        await speakCoachSpeech(text, dataRef.current.settings, 'Deep, calm, authoritative, grounded male Stoic mentor voice', { isCue: true });
+        await speakCoachSpeech(text, dataRef.current.settings, 'Deep, calm, authoritative, grounded male Stoic mentor voice', { isCue: true, priority: 'announce' });
       } finally {
         setSpeakingStoic(false);
       }
@@ -767,7 +838,8 @@ export default function App() {
   );
 
   const stopSpeaking = useCallback(() => {
-    stopActiveSpeech();
+    // v7: the user's stop also forgets the reminder lines still waiting to be spoken.
+    stopAllSpeech();
     setSpeakingStoic(false);
   }, []);
 
@@ -781,7 +853,7 @@ export default function App() {
   const focusTimer = useFocusTimer({
     onLogSession: store.logFocusSession,
     onLockWarning: (message) => {
-      void speakCoachSpeech(message, dataRef.current.settings, undefined, { isCue: true });
+      void speakCoachSpeech(message, dataRef.current.settings, undefined, { isCue: true, priority: 'announce' });
     },
   });
 
@@ -822,39 +894,95 @@ export default function App() {
     [speakText, store, weather.condition, weather.tempC]
   );
 
+  const speakForReminderRef = useRef<(rem: Reminder) => void>(() => undefined);
+  useEffect(() => {
+    speakForReminderRef.current = speakForReminder;
+  }, [speakForReminder]);
+
   const topLocalLine = useCallback((): string | null => {
     const latest = dataRef.current;
     const rules = evaluateMoment(buildInput(latest, wall(), 0, 0, lastCoachLineRef.current));
     return rules.find((r) => r.severity !== 'info')?.line || null;
   }, []);
 
+  /**
+   * v7 smart reminder delivery. Reminders that fire in the same minute used to arrive one chime,
+   * one modal and one spoken line per second — five at 7 AM meant five interruptions, each cutting
+   * the previous spoken line off. Now the first of a burst is announced at once and everything that
+   * follows within the window is spoken as ONE calm sentence ("Three reminders: …"). While a focus
+   * session runs, non-strict reminders stay silent, and a reminder the user already handled is not
+   * announced again at all.
+   */
+  const reminderSpeechRef = useRef<{ items: Reminder[]; timer: number | null }>({ items: [], timer: null });
+  const lastReminderChimeRef = useRef(0);
+  const flushReminderSpeech = useCallback(() => {
+    const batch = reminderSpeechRef.current;
+    batch.timer = null;
+    const items = batch.items.splice(0);
+    if (!items.length) return;
+    const latest = dataRef.current;
+    if (!latest.settings.stoicAutoVoice) return;
+    if (items.length === 1) {
+      speakForReminderRef.current(items[0]);
+      return;
+    }
+    void speakTextRef.current(batchReminderLine(items.map((r) => ({ title: r.title, time: r.time }))));
+  }, []);
+
   const fireReminder = useCallback(
     (rem: Reminder) => {
       const q = getRandomStoicQuote();
       const latest = dataRef.current;
-      if (latest.settings.soundAlerts) playReminderChime();
-      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      const todayKey = toDateKey(wall());
+      // Already done or skipped today → nothing to announce (it still shows as done on the page).
+      const outcome = latest.reminderLogs?.[todayKey]?.[rem.id];
+      if (outcome && outcome.status !== 'missed') return;
+      const focusing = getFocusState().running;
+      const firstOfBurst = Date.now() - lastReminderChimeRef.current > 45_000;
+      const postNotification = () => {
+        if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
         try {
           new Notification(`Core — ${rem.category}`, { body: `${rem.title} (${formatTime12h(wall())})`, icon: assetUrl('/pwa-192x192.png') });
         } catch {
           // Ignore notification restrictions inside iframes
         }
-      }
-      if (latest.settings.strictCheckIn && rem.strict) {
-        pushLockAlert({
-          kind: 'reminder',
-          title: rem.title,
-          message: `It’s ${formatTime12h(wall())}. Complete this ${rem.category.toLowerCase()} check-in before moving on.`,
-          reminder: rem,
-          quote: `${q.text} — ${q.author}`,
-        });
+      };
+      if (firstOfBurst) {
+        lastReminderChimeRef.current = Date.now();
+        postNotification();
+        if (latest.settings.soundAlerts && !focusing) playReminderChime();
+        if (latest.settings.strictCheckIn && rem.strict) {
+          pushLockAlert({
+            kind: 'reminder',
+            title: rem.title,
+            message: `It’s ${formatTime12h(wall())}. Complete this ${rem.category.toLowerCase()} check-in before moving on.`,
+            reminder: rem,
+            quote: `${q.text} — ${q.author}`,
+          });
+        } else {
+          setActiveAlert(rem);
+          setActiveAlertAt(new Date());
+        }
       } else {
-        setActiveAlert(rem);
-        setActiveAlertAt(new Date());
+        // A later reminder of the same burst: a silent notification; only a strict one takes the lock.
+        postNotification();
+        if (latest.settings.strictCheckIn && rem.strict) {
+          pushLockAlert({
+            kind: 'reminder',
+            title: rem.title,
+            message: `It’s ${formatTime12h(wall())}. Complete this ${rem.category.toLowerCase()} check-in before moving on.`,
+            reminder: rem,
+            quote: `${q.text} — ${q.author}`,
+          });
+        }
       }
-      if (latest.settings.stoicAutoVoice && rem.speakAI) speakForReminder(rem);
+      if (latest.settings.stoicAutoVoice && rem.speakAI && !focusing) {
+        const batch = reminderSpeechRef.current;
+        batch.items.push(rem);
+        if (batch.timer === null) batch.timer = window.setTimeout(flushReminderSpeech, REMINDER_SPEECH_WINDOW_MS);
+      }
     },
-    [pushLockAlert, speakForReminder]
+    [flushReminderSpeech, pushLockAlert]
   );
 
   const triggerAlarm = useCallback(
@@ -1236,6 +1364,37 @@ export default function App() {
         markMissed: () => {
           const missedIds = store.markMissedReminders();
           if (missedIds.length) playSfx('missed');
+          // v7 "if I miss, remind me again": every reminder that just became missed gets a one-off
+          // catch-up reminder later today (never twice, never for interval or catch-up reminders).
+          if (latest.settings.autoFollowUpMissed !== false) {
+            // `wall()` is the user's location clock — the same clock the scheduler fires on.
+            const followAt = new Date(wall().getTime() + 30 * 60000);
+            const hh = String(followAt.getHours()).padStart(2, '0');
+            const mm = String(followAt.getMinutes()).padStart(2, '0');
+            const followTime = `${hh}:${mm}`;
+            // Inside the sleep window the catch-up moves to 30 minutes after wake-up (tomorrow).
+            const inSleep = isWithinSleepWindow(followAt, latest.settings.bedTime, latest.settings.wakeTime);
+            const wakeMin = parseHHMMToMinutes(latest.settings.wakeTime, 6 * 60) + 30;
+            const wakeTime = `${String(Math.floor((wakeMin % 1440) / 60)).padStart(2, '0')}:${String(wakeMin % 60).padStart(2, '0')}`;
+            for (const id of missedIds) {
+              const rem = latest.reminders.find((r) => r.id === id);
+              if (!rem || rem.intervalMinutes > 0 || rem.title.startsWith('Catch up:')) continue;
+              const title = `Catch up: ${rem.title}`;
+              const dayKey = toDateKey(followAt);
+              if (latest.reminders.some((r) => r.title === title && (r.oneOffDate || '') === dayKey)) continue;
+              store.addReminder({
+                title,
+                category: rem.category,
+                time: inSleep ? wakeTime : followTime,
+                intervalMinutes: 0,
+                enabled: true,
+                oneOffDate: inSleep ? addDays(dayKey, 1) : dayKey,
+                aiNote: `You missed "${rem.title}" at ${formatHHMM12h(rem.time)}. Do it now — two minutes, then it is done.`,
+                createdByAi: true,
+                speakAI: true,
+              });
+            }
+          }
           if (missedIds.length) {
             const just = missedIds.map((id) => latest.reminders.find((r) => r.id === id)).filter((r): r is Reminder => Boolean(r)).map((r) => ({ id: r.id, title: r.title, time: formatHHMM12h(r.time) }));
             // The store write lands on the next render; the nudge reads the live ref a moment later.
@@ -1331,7 +1490,7 @@ export default function App() {
       visibleSinceRef.current = Date.now();
       schedulerTick(true);
       // Re-sync on resume: Android may have rebooted (pending notifications are lost after a reboot).
-      void syncScheduledNotifications(buildNotificationPlan(dataRef.current));
+      syncNativeAlerts(dataRef.current);
       void maybePreGenerate();
     });
     return () => {
@@ -1349,7 +1508,7 @@ export default function App() {
     await new Promise((r) => setTimeout(r, 6000));
     await preGenerateLines(dataRef.current, { tempC: weather.tempC, condition: weather.condition }, battery, new Date(), store.setAiLines);
     // Lines changed → refresh the notification bodies that carry them.
-    void syncScheduledNotifications(buildNotificationPlan(dataRef.current));
+    syncNativeAlerts(dataRef.current);
   }, [battery, store.setAiLines, weather.condition, weather.tempC]);
 
   // ---- Native: schedule real Android notifications for alarms, reminders, doses & nudges ----
@@ -1367,7 +1526,7 @@ export default function App() {
       } catch {
         // Ignore
       }
-      void syncScheduledNotifications(buildNotificationPlan(dataRef.current));
+      syncNativeAlerts(dataRef.current);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data.reminders, data.customAlarms, data.medicines, data.settings.alarmEnabled, data.settings.wakeTime, data.settings.alarmLabel, data.settings.trainingSchedule, data.settings.nudgeEveryMinutes, data.settings.activityCheckinEnabled, data.settings.bedTime]);
@@ -1620,6 +1779,13 @@ export default function App() {
         if (lockAlertRef.current || auditOpenRef.current) return;
         openCapture((category || undefined) as ProofCategory | undefined);
       }),
+      // v7: a photo-proven habit was logged without its photo — offer the camera right away.
+      busOn('proofPrompt', ({ category }) => {
+        if (lockAlertRef.current || auditOpenRef.current) return;
+        if (dataRef.current.settings.photoPrompts === false) return;
+        showToast(`No photo for ${category} yet — add one now`, 'info');
+        window.setTimeout(() => openCapture(category as ProofCategory), 900);
+      }),
       // v6: the coach's open_modal(alarm_test) — a 3-second sample of the wake alarm.
       busOn('alarmTest', () => {
         startAlarmSound();
@@ -1639,6 +1805,8 @@ export default function App() {
         else if (action === 'panic') openPanic();
         else if (action === 'coach') navigate('ai'); // v4 launcher shortcuts
         else if (action === 'today') navigate('today');
+        // v7: the native wake-up alarm opened Core over the lock screen — start ringing now.
+        else if (action === 'alarm') triggerAlarmRef.current();
       });
     };
     const t = window.setTimeout(handle, 800);
@@ -1862,7 +2030,7 @@ export default function App() {
             </svg>
             <span className="text-base font-bold tracking-tight font-[var(--font-display)] text-slate-900 dark:text-white">Core</span>
           </button>
-          <HeaderClock className="text-[11px] font-mono text-slate-400 tabular-nums min-w-0 truncate" />
+          <HeaderClock className="ml-2 text-[11px] font-mono text-slate-400 tabular-nums min-w-0 truncate" />
         </div>
         <div className="flex items-center gap-1 shrink-0">
           {focusTimer.running && (

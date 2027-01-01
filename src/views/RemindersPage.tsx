@@ -366,10 +366,11 @@ export const RemindersPage: React.FC<RemindersPageProps> = ({
           {([
             ['strictCheckIn', 'Force check-in lock'],
             ['stoicAutoVoice', 'Coach voice on alerts'],
+            ['autoFollowUpMissed', 'Follow-up reminder when missed'],
             ['hourlyChime', 'Hourly chime'],
           ] as const).map(([key, label]) => (
             <label key={key} className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
-              <input type="checkbox" checked={Boolean(data.settings[key])} onChange={(e) => onUpdateSettings({ [key]: e.target.checked } as Partial<UserSettings>)} className="accent-teal-600 w-4 h-4" />
+              <input type="checkbox" checked={key === 'autoFollowUpMissed' ? data.settings.autoFollowUpMissed !== false : Boolean(data.settings[key])} onChange={(e) => onUpdateSettings({ [key]: e.target.checked } as Partial<UserSettings>)} className="accent-teal-600 w-4 h-4" />
               {label}
             </label>
           ))}

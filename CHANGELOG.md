@@ -1,5 +1,63 @@
 # Changelog
 
+## v7.0.0 — one voice at a time, a coach that knows the clock, music for every session
+
+### One voice at a time (the voice arbiter)
+- **Every spoken line now goes through one controller** (`speakCoachSpeech` in `utils/audio.ts`). Before v7 each voice path managed itself, so two voices could talk at once: a reminder over a coach reply, the rep counter over a coach line, the app's text-to-speech over the Live voice, three reminders cutting each other off.
+- Lines have a priority. A **reply** (the coach answering you) always takes over. An **announcement** (reminders, warnings, pop-up scripts) waits in a short queue and is spoken after the current line — never on top of it. A **cue** (breathing steps, rep milestones, page flavour) plays only when the voice is free and is skipped otherwise, because a late cue is worse than no cue.
+- **While a Live Call is open the Live model owns the voice.** Cues are skipped and everything important is handed to the model to say in its own voice — nothing is played over the conversation any more (gym lines, breathing cues, modals, medicine confirmations, focus warnings included).
+- The **rep counter** yields to the coach and is stopped like every other voice; the legacy single-clip path no longer talks over a newer line; the stream-to-speak reply registers as the owner of the voice so reminders wait for it.
+- Pressing stop now also forgets the reminder lines still waiting (they used to start the moment you pressed stop).
+- Interrupted lines no longer lift the music ducking while the next line is already speaking.
+
+### Live Call fixes
+- **Interrupt really interrupts.** The Express relay (`/ws/live`) now forwards the interrupt (activity start / end markers) to Gemini; before, the model kept generating the old turn and its audio played next to the new reply. The client keeps the interrupted turn muted until the server confirms or the turn ends (6 s safety net instead of 2.5 s), and chunks that were mid-resume when a session closed no longer play.
+- **Opening cue no longer dropped on APK / static hosts.** `connectDirect()` emitted `ready` from `onopen`, before the transport existed, so the greeting and the first mic frames were lost. `ready` is now emitted after the transport is assigned.
+- Sessions that lost a race (stopped or restarted while connecting) are closed instead of being left open next to the new one; a relay that already lost can never become the transport again.
+- Live playback counts as "the app is speaking", so coach cues stay silent for exactly as long as the model talks.
+
+### Voice Talk fixes (server deployments)
+- Voice Talk no longer refuses to start when the Gemini key lives on the server instead of in a client profile: the check now also accepts `/api/health` → `sttAvailable`.
+- Transcription uses the detailed route: the real error reaches the user and the **spoken language is passed as a hint** (it was dropped before, also in the provider fallback of `listenWithFallback`).
+
+### Server
+- **TTS fallback model.** When the primary voice model fails on quota or a server error, the same sentence is spoken by `AI_MODELS.ttsFallback` before the request fails (it used to fail outright).
+- `express`, `dotenv`, `ws` and `tsx` moved to `dependencies` — `npm ci --omit=dev && npm start` no longer crashes at boot on a production host.
+
+### A coach that knows the clock
+- Every prompt (text chat and Live) now carries a live **TIME block**: part of day, whether you are inside your sleep window, how long until bedtime, how long since wake-up, and what the moment is good for. Bedtime countdowns are computed from your settings, never guessed.
+- Every prompt carries **REMINDERS TODAY**: each reminder due today with its live status — DONE, MISSED, DUE NOW, or "in 2h 10m" — plus adherence for the day. The coach never reminds about something already done, mentions a missed item once and offers the two real options (do it now / reschedule or skip), and gives a one-line heads-up for what is due within the hour.
+- The coach **creates reminders itself** when you say "remind me", give a time or a deadline, or ask not to forget something — and offers a one-off follow-up when something was missed. It checks for duplicates first.
+- Faster replies: the first sentence is the answer or the action, no preamble, one to three sentences by default (two to four with rich talk on).
+
+### Smart reminders
+- **Reminders that fire together are announced together.** The first of a burst chimes and shows at once; everything that follows within the window is spoken as one calm sentence ("Three reminders: Stretch, Breakfast and Gym") instead of five interruptions.
+- **Quiet while you focus.** During a focus session, non-strict reminders stay silent (notification only). A reminder you already handled is not announced again.
+- **"If I miss, remind me again."** A reminder that becomes missed gets a one-off *Catch up* reminder 30 minutes later (moved to after wake-up when you are about to sleep) — never twice, never for interval reminders. Toggle: Settings → *Follow-up reminder when something is missed* (and on the Reminders page).
+
+### Music for every session
+- **Gym, Cardio and Yoga are separate music sections.** Each place only offers its own stations and your own tracks for that section: the Gym shows gym music, cardio sessions show cardio, yoga and breathing show yoga.
+- New stations: **Cardio Run** (128 BPM), **Slow Flow** for yoga (66 BPM warm pads), and **Motivation** — an uplifting theme that plays anywhere (chores, deep work, grey mornings). Hustle moved to the cardio section.
+- **Moments get music**: a *Victory* theme when a challenge is completed, a *Reset* theme when one fails — each with one spoken line from the coach.
+- New tools: **`search_music`** (find a track or station from plain words — "something calm", "cardio", "lofi"), **`next_music`**, **`previous_music`**. `list_music` now lists the stations by section. The coach offers the matching station when you start training, studying or winding down.
+- Six new sound effects: verified, coin, reminder, check, whoosh, drumroll (the verified sound plays when a photo is AI-checked).
+
+### Photo proofs
+- Making the bed, face wash, brushing teeth and a clean room are photo-proven habits. When one is logged without its photo — by voice or on a page — **the coach asks for the photo in one sentence and the camera opens**. The snapshot tells the coach exactly which proofs are missing, so it never nags about a photo you already added. Toggle: Settings → *Ask for photo proofs*.
+
+### Phone
+- **No more zoom.** Pinch and double-tap zoom are locked: viewport, CSS `touch-action`, a gesture guard, and — because Android ignores the viewport for accessibility — the WebView's zoom controls are switched off natively.
+- **The app opens when the phone is locked, when it matters.** The wake-up alarm and custom alarms are now scheduled as native alarm-clock alarms with a full-screen intent: Android wakes the screen and opens Core over the lock screen at the alarm time, like a real alarm clock app.
+
+### Pages
+- AI coach page: the "What the coach knows" card is back to full width (on desktop it was squeezed into a single grid column and wrapped letter by letter); quick prompts wrap instead of being clipped; the header controls sit in a neat 2×2 grid; the voice mode switcher shows which mode Start will use.
+- Pages get extra bottom padding while the floating voice bar is visible, so the last card can always scroll clear of it; the bar's title no longer repeats "Voice Talk".
+- Smaller fixes: the mobile header clock has its gap back, the Pages hub quick strip wraps, the workout plan label and button no longer share one line, "Meals: …" is labelled, the Focus tile no longer says "0 ml water", Medicines and Sleep show "—" instead of 100 % / "−h" with no data, the voice-failure toast no longer repeats its advice.
+
+### For developers
+- New pure modules with tests: `utils/timeAwareness.ts` (time context, reminder timeline, burst line, delivery rules), the voice arbiter in `utils/audio.ts`, music search and stations in `utils/music.ts`. 13 new tests (387 total).
+- New settings: `autoFollowUpMissed`, `photoPrompts`. New app-bus event: `proofPrompt`. New native plugin methods: `scheduleWakeAlarm`, `cancelWakeAlarm` (`WakeAlarmReceiver`).
+
 ## v6.1.0 — full control: the voice coach can read, create and edit everything
 
 ### Read everything (19 new tools)

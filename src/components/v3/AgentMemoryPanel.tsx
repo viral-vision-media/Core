@@ -43,12 +43,12 @@ export const AgentMemoryPanel: React.FC<AgentMemoryPanelProps> = ({ data, compac
       {compact && entries.length > shown.length && (
         <button type="button" onClick={() => setShowAll(true)} className="text-[11px] text-teal-600 dark:text-teal-300">Show all {entries.length}</button>
       )}
-      <form onSubmit={(e) => { e.preventDefault(); if (fact.trim().length >= 4) { onRemember(fact, category, 'user'); setFact(''); } }} className="flex items-center gap-2">
+      <form onSubmit={(e) => { e.preventDefault(); if (fact.trim().length >= 4) { onRemember(fact, category, 'user'); setFact(''); } }} className="flex flex-wrap items-center gap-2">
         <input value={fact} onChange={(e) => setFact(e.target.value)} maxLength={200} placeholder="e.g. My knee hurts on long runs" aria-label="Fact to remember" className={`${inputCls} flex-1`} />
-        <select value={category} onChange={(e) => setCategory(e.target.value as AgentMemoryCategory)} aria-label="Category" className={inputCls}>
+        <select value={category} onChange={(e) => setCategory(e.target.value as AgentMemoryCategory)} aria-label="Category" className={`${inputCls} shrink-0 max-w-[46%]`}>
           {CATEGORIES.map((c) => (<option key={c} value={c}>{MEMORY_CATEGORY_LABEL[c]}</option>))}
         </select>
-        <Btn type="submit" tone="ghost" disabled={fact.trim().length < 4} ariaLabel="Remember this fact"><Plus className="w-3.5 h-3.5" /></Btn>
+        <Btn type="submit" tone="ghost" disabled={fact.trim().length < 4} ariaLabel="Remember this fact" className="shrink-0"><Plus className="w-3.5 h-3.5" /></Btn>
       </form>
     </V3Card>
   );

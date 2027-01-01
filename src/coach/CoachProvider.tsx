@@ -4,7 +4,7 @@ import type { WeatherState } from '../hooks/useWeather';
 import type { StoreApi } from '../services/agentExecutor';
 import { AGENT_TOOL_NAMES, stripActions, type AgentAction } from '../services/agentTools';
 import { useGeminiLiveCoach, type LiveCoachStatus, type LiveToolCall, type LiveToolResult } from '../hooks/useGeminiLiveCoach';
-import { aiRequest } from '../services/ai';
+import { aiRequest, serverAiAvailable } from '../services/ai';
 import { getAiProfiles } from '../services/aiProfiles';
 import { isSpeechifyVoice, voiceById } from '../services/voices';
 import { isEchoOf } from '../utils/voiceText';
@@ -17,17 +17,20 @@ import {
   isAppAudioPlaying,
   micSafeToOpen,
   onLocalVoicesChanged,
+  setLiveVoiceGate,
   speakCoachSpeech,
   startStreamSpeech,
   stopActiveSpeech,
+  stopAllSpeech,
   unlockAudio,
   type LocalVoiceOption,
   type StreamSpeech,
 } from '../utils/audio';
 import { parseQuickLocalCommand } from '../utils/quickCommand';
-import { formatHHMM12h, formatTime12h } from '../utils/date';
-import { canRecord, hasSttProvider, listen, looksLikeEcho, recordUntil, transcribeWithProvider } from '../utils/speech';
+import { formatTime12h } from '../utils/date';
+import { canRecord, hasSttProvider, listen, looksLikeEcho, recordUntil, transcribeWithProviderDetailed } from '../utils/speech';
 import { currentZone, wall } from '../utils/clock';
+import { coachTimeRule } from '../utils/timeAwareness';
 import { on } from '../utils/appBus';
 import { buildCoachSnapshot } from './snapshot';
 import { buildLiveSystemInstruction, buildOpeningCue, buildScreenCue, pageItems, type LiveFocus } from './livePrompt';
@@ -528,7 +531,9 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
 
   const stopAISpeech = useCallback(() => {
     stopStream();
-    stopActiveSpeech();
+    // v7: a user's stop also forgets the reminders waiting to be spoken — otherwise the next
+    // one would start the moment they press stop.
+    stopAllSpeech();
     liveStopPlayback();
     stopBargeIn();
     speakingIdRef.current = null;
@@ -681,7 +686,8 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
         name: latest.settings.name,
         timeText: formatTime12h(wall()),
         zone: currentZone(),
-        timeRule: `The user sleeps ${formatHHMM12h(latest.settings.bedTime)} → ${formatHHMM12h(latest.settings.wakeTime)}. Right now it is ${formatTime12h(wall())}. Never suggest workouts, tasks, meals or any "do it now" action during those sleep hours — if it is night, tell them to sleep and schedule it for tomorrow after ${formatHHMM12h(latest.settings.wakeTime)}. Judge every time you mention against the actual clock.`,
+        // v7: the live time block (part of day, sleep window, time to bedtime) instead of one flat sentence.
+        timeRule: coachTimeRule(latest.settings, wall()),
         weather: latestWeather.tempC !== null ? `${latestWeather.tempC}°C ${latestWeather.condition}` : '',
         place: latest.settings.placeMode,
         currentPage: PAGE_LABELS[activeTabRef.current] || activeTabRef.current,
@@ -853,6 +859,9 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
     }, 350);
   }, []);
 
+  /** True when speech-to-text can run: a profile with an STT key on this device, or the bundled server (which holds the key). */
+  const sttAvailable = useCallback((): boolean => hasSttProvider(getAiProfiles()) || serverAiAvailable().sttAvailable, []);
+
   /** v5 engine 2 — record with the microphone and transcribe through the AI provider. */
   const startProviderListeningRef = useRef<() => void>(() => undefined);
   const startProviderListening = useCallback(() => {
@@ -861,7 +870,9 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
       stopVoiceTalkRef.current();
       return;
     }
-    if (!hasSttProvider(getAiProfiles())) {
+    // v7: a server deployment keeps its Gemini key on the Express side — `/api/health` reports
+    // `sttAvailable`, so Voice Talk must not refuse there just because no client profile has a key.
+    if (!sttAvailable()) {
       setVoiceTalkError('This device has no working built-in speech engine. Add an AI key with speech-to-text (Gemini or Groq Whisper) in Settings → AI Providers and Core will transcribe your voice with it.');
       stopVoiceTalkRef.current();
       return;
@@ -895,13 +906,17 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
         return;
       }
       setHeardText('Transcribing…');
-      const text = await transcribeWithProvider(rec);
+      // v7: the detailed route keeps the real error and passes the spoken language as a hint.
+      const { text, error } = await transcribeWithProviderDetailed(rec, settings.sttLanguage || 'en-US');
       if (!voiceTalkOnRef.current) return;
       setHeardText('');
       if (text && acceptTranscript(text)) {
         rearmVoiceTalk();
       } else if (text) {
         if (voiceTalkOnRef.current) startProviderListeningRef.current(); // our own echo — keep listening, no turn burned
+      } else if (error && /no ai provider|no key|not configured|api key|503/i.test(error)) {
+        setVoiceTalkError('Speech-to-text is not available on this route — add a Gemini or Groq key in Settings → AI Providers, or type your answer.');
+        stopVoiceTalkRef.current();
       } else if ((rec as { tooShort?: boolean }).tooShort || rec.durationMs < 2500) {
         emptyTurnsRef.current++;
         if (emptyTurnsRef.current >= 4 && !oneShotRef.current) {
@@ -915,12 +930,12 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
         stopVoiceTalkRef.current();
       }
     })();
-  }, [acceptTranscript, rearmVoiceTalk]);
+  }, [acceptTranscript, rearmVoiceTalk, settings.sttLanguage, sttAvailable]);
   startProviderListeningRef.current = startProviderListening;
 
   const startVoiceTalk = useCallback(() => {
     const lang = settings.sttLanguage || 'en-US';
-    const providerAvailable = hasSttProvider(getAiProfiles());
+    const providerAvailable = sttAvailable();
     let started = false;
     let gotResult = false;
     // v6: show the listening state immediately — the browser engine can take a moment to start.
@@ -988,7 +1003,7 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
       return;
     }
     speechRecoRef.current = session;
-  }, [acceptTranscript, rearmVoiceTalk, settings.sttLanguage]);
+  }, [acceptTranscript, rearmVoiceTalk, settings.sttLanguage, sttAvailable]);
   startVoiceTalkRef.current = startVoiceTalk;
 
   const toggleVoiceTalk = useCallback(() => {
@@ -1068,7 +1083,16 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
       },
       openCoach: () => onNavigate('ai'),
     });
-    return () => setCoachBridge(null);
+    // v7: while a Live session is open the model owns the voice — every text-to-speech line in the
+    // app (cues, pop-up scripts, gym lines, reminders…) is routed here instead of playing over it.
+    setLiveVoiceGate({
+      active: () => liveOpenRef.current,
+      say: (text) => liveSendTextCue(`[context] Say this to the user now, in your own words, in one short sentence: "${text}"`),
+    });
+    return () => {
+      setCoachBridge(null);
+      setLiveVoiceGate(null);
+    };
   }, [liveSendTextCue, onNavigate]);
 
   useEffect(

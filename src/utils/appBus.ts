@@ -40,6 +40,8 @@ export interface AppEvents {
   confirmActions: { actions: AgentAction[]; summary: string };
   /** v6: run a test of the wake alarm (`open_modal` with `modal: 'alarm_test'`). */
   alarmTest: Record<string, never>;
+  /** v7: a photo-proven habit was logged without its photo — the shell offers to take it now. */
+  proofPrompt: { category: string; item: string };
 }
 
 /** Events fired right before a lazy page mounts are buffered until a listener drains them. */

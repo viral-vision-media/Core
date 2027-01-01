@@ -51,6 +51,133 @@ export function micSafeToOpen(settleMs = 450): boolean {
   return appAudioPlays === 0 && Date.now() - appAudioEndedAt > settleMs;
 }
 
+// ---------------------------------------------------------------------------
+// v7 voice arbiter — exactly ONE voice at a time
+//
+// Before v7 every voice path (cloud clips, the device voice, the rep counter, Gemini Live,
+// reminders, cues) managed itself, so two of them could easily talk at once: a reminder over a
+// coach reply, the rep counter over a coach line, the app's text-to-speech over the Live voice,
+// three reminders cutting each other off. The arbiter gives every line a priority and decides
+// here — once — what happens when something else is already speaking:
+//
+//   reply    the coach answering the user          → always takes over (as before)
+//   announce reminders, warnings, pop-up scripts   → wait in a queue, spoken one after another
+//   cue      short flavour lines (breathing, reps)  → play only when the voice is free; a cue
+//                                                    replaces an older cue, never a reply
+//
+// And while a Gemini Live session is open the Live model owns the voice: nothing is played on top
+// of it. Cues are skipped, everything else is handed to the model to say itself.
+// ---------------------------------------------------------------------------
+
+export type SpeechPriority = 'reply' | 'announce' | 'cue';
+
+/** The Gemini Live session, as the coach provider sees it. */
+export interface LiveVoiceGate {
+  /** True while a Live session is open or being opened (the user asked for it). */
+  active(): boolean;
+  /** Hand a line to the live model so IT says it, in its own voice. */
+  say(text: string): void;
+}
+
+let liveGate: LiveVoiceGate | null = null;
+
+/** Registered by the coach provider; `null` when the provider unmounts. */
+export function setLiveVoiceGate(gate: LiveVoiceGate | null): void {
+  liveGate = gate;
+}
+
+/** True while a Gemini Live session owns the voice. */
+export function liveVoiceActive(): boolean {
+  try {
+    return Boolean(liveGate?.active());
+  } catch {
+    return false;
+  }
+}
+
+interface QueuedLine {
+  text: string;
+  settings: Partial<UserSettings>;
+  style: string;
+  opts: SpeakOptions;
+  at: number;
+}
+
+const announceQueue: QueuedLine[] = [];
+const ANNOUNCE_QUEUE_MAX = 4;
+/** A reminder line nobody heard within this window is stale — it is dropped instead of spoken late. */
+const ANNOUNCE_MAX_AGE_MS = 90_000;
+/** A line that has owned the voice this long without finishing is treated as stuck. */
+const SPEECH_STUCK_MS = 90_000;
+
+let currentSpeech: { priority: SpeechPriority; token: number; at: number } | null = null;
+let speechToken = 0;
+let countRelease: (() => void) | null = null;
+
+export function speechPriorityOf(opts: SpeakOptions): SpeechPriority {
+  return opts.priority || (opts.isCue ? 'cue' : 'reply');
+}
+
+/** What owns the voice right now (null when it is free). */
+export function currentSpeechPriority(): SpeechPriority | null {
+  return currentSpeech?.priority ?? null;
+}
+
+/** Number of announce lines waiting for their turn. */
+export function queuedAnnounceCount(): number {
+  return announceQueue.length;
+}
+
+function enqueueAnnounce(line: QueuedLine): void {
+  // The same line twice in a row (two reminders with one cached sentence) is said once.
+  if (announceQueue.some((q) => q.text === line.text) || line.text === lastAnnounceText) {
+    line.opts.onEnd?.();
+    return;
+  }
+  while (announceQueue.length >= ANNOUNCE_QUEUE_MAX) {
+    const dropped = announceQueue.shift();
+    dropped?.opts.onEnd?.();
+  }
+  announceQueue.push(line);
+}
+
+let lastAnnounceText = '';
+
+function dropQueuedLines(): void {
+  const dropped = announceQueue.splice(0, announceQueue.length);
+  dropped.forEach((q) => q.opts.onEnd?.());
+}
+
+function drainAnnounceQueue(): void {
+  if (currentSpeech || !announceQueue.length) return;
+  if (liveVoiceActive()) {
+    dropQueuedLines();
+    return;
+  }
+  const next = announceQueue.shift();
+  if (!next) return;
+  if (Date.now() - next.at > ANNOUNCE_MAX_AGE_MS) {
+    next.opts.onEnd?.();
+    drainAnnounceQueue();
+    return;
+  }
+  void speakCoachSpeech(next.text, next.settings, next.style, next.opts);
+}
+
+/** Forgets every announce line still waiting (nothing of it is spoken later). */
+export function clearSpeechQueue(): void {
+  dropQueuedLines();
+}
+
+/**
+ * The user stopped the voice (or a Live session is starting): stop what plays AND forget the
+ * lines still waiting — otherwise the next reminder would start the moment they press stop.
+ */
+export function stopAllSpeech(): void {
+  dropQueuedLines();
+  stopActiveSpeech();
+}
+
 let sharedCtx: AudioContext | null = null;
 
 function getSharedAudioCtx(): AudioContext | null {
@@ -865,6 +992,7 @@ export function stopActiveSpeech() {
       // Ignore unsupported cancel
     }
   }
+  stopCountAudio();
   duckMusic(false);
   const listeners = [...stopListeners];
   stopListeners.clear();
@@ -875,6 +1003,25 @@ export function stopActiveSpeech() {
       // Ignore listener errors
     }
   });
+}
+
+/** v7: the spoken rep count has its own element — stop it like every other voice. */
+function stopCountAudio(): void {
+  if (countAudio) {
+    try {
+      countAudio.onended = null;
+      countAudio.onerror = null;
+      countAudio.pause();
+      countAudio.currentTime = 0;
+    } catch {
+      // Ignore
+    }
+    countAudio = null;
+  }
+  if (countRelease) {
+    countRelease();
+    countRelease = null;
+  }
 }
 
 /** Splits text into speakable chunks (sentence boundaries, ≤ ~190 chars) — Android WebViews stall on long utterances. */
@@ -1188,7 +1335,11 @@ export async function preloadGeminiSpeech(
 /** Plays one synthesized clip (legacy single-shot path; the coach itself uses the pipelined engine below). */
 export async function speakWithCloud(text: string, voice: VoiceName = DEFAULT_VOICE_ID, style = DEFAULT_COACH_STYLE): Promise<HTMLAudioElement> {
   stopActiveSpeech();
+  const session = speakSession;
   const clip = await loadClip(text, voice, style);
+  // v7: another voice started (or the user pressed stop) while this clip was loading — it owns
+  // the voice now, so this one stays silent instead of talking over it.
+  if (session !== speakSession) return new Audio();
   const audio = new Audio(clip.dataUrl);
   activeAudio = audio;
   const release = beginAppPlayback();
@@ -1217,6 +1368,14 @@ export interface SpeakOptions extends UnifiedSpeakOptions {
   onProvider?: (info: { provider?: string; voice?: string; fromCache: boolean }) => void;
   /** How many sentences are synthesized ahead of playback (default 3 — enough to never run dry, few enough to waste nothing on an interrupt). */
   lookahead?: number;
+  /**
+   * v7: who this line is. 'reply' (default for everything that is not a cue) takes over the voice,
+   * 'announce' (reminders, warnings, pop-up scripts) waits its turn, 'cue' (the default for
+   * `isCue`) only plays when the voice is free. See the voice arbiter at the top of this file.
+   */
+  priority?: SpeechPriority;
+  /** v7: play even while a Gemini Live session is open (only for a voice preview the user asked for). */
+  ignoreLive?: boolean;
 }
 
 /** Plays one clip; resolves true when it finished, false when it was stopped from outside. */
@@ -1372,9 +1531,16 @@ export function startStreamSpeech(settings: Partial<UserSettings>, style: string
   // v6: `onEnd` fires exactly once per stream — when the last unit was spoken, when playback was
   // stopped from outside, or when nothing could be synthesized — never more, never less.
   let ended = false;
+  // v7: a stream is a reply — it owns the voice from its first word, so announcements wait for it.
+  const token = ++speechToken;
+  currentSpeech = { priority: 'reply', token, at: Date.now() };
   const end = () => {
     if (ended) return;
     ended = true;
+    if (currentSpeech?.token === token) {
+      currentSpeech = null;
+      drainAnnounceQueue();
+    }
     opts.onEnd?.();
   };
 
@@ -1436,6 +1602,15 @@ export function startStreamSpeech(settings: Partial<UserSettings>, style: string
   };
 }
 
+/** Hands a line to the Live model; a session that is already gone simply means it is not spoken. */
+function safeLiveSay(text: string): void {
+  try {
+    liveGate?.say(text);
+  } catch {
+    // The live session went away between the check and the call — nothing to do.
+  }
+}
+
 /**
  * Unified coach voice router:
  * - 'gemini' (default): the AI voice (Speechify first, Gemini as backup) with a seamless local
@@ -1444,6 +1619,10 @@ export function startStreamSpeech(settings: Partial<UserSettings>, style: string
  * - 'local': 100% on-device TTS
  * Music ducks while the coach speaks (Settings → coachDucksMusic).
  * The returned promise always settles — also when the voice is interrupted with stopActiveSpeech().
+ *
+ * v7: this is the ONE door every spoken line goes through (see the voice arbiter at the top of the
+ * file). The arbiter decides before anything is synthesized whether the line plays now, waits in
+ * the announcement queue, is handed to the Live model, or is skipped — so two voices never overlap.
  */
 export async function speakCoachSpeech(
   text: string,
@@ -1456,10 +1635,46 @@ export async function speakCoachSpeech(
     opts.onEnd?.();
     return;
   }
-  if (settings.coachDucksMusic !== false) duckMusic(true);
-  const restore = () => {
-    duckMusic(false);
+  const priority = speechPriorityOf(opts);
+
+  // ---- v7 arbiter ----
+  if (!opts.ignoreLive && liveVoiceActive()) {
+    // The Live model owns the voice: nothing is played on top of it. Short cues are skipped;
+    // anything important is handed to the model, which says it in its own voice.
+    if (priority !== 'cue') safeLiveSay(clean);
     opts.onEnd?.();
+    return;
+  }
+  if (currentSpeech && Date.now() - currentSpeech.at > SPEECH_STUCK_MS) currentSpeech = null;
+  const busy = currentSpeech;
+  if (busy) {
+    if (priority === 'cue') {
+      // A cue is only right at its moment: when a reply or an announcement owns the voice (or is
+      // waiting) it is skipped; while another cue plays, the newer cue replaces it.
+      if (busy.priority !== 'cue' || announceQueue.length) {
+        opts.onEnd?.();
+        return;
+      }
+    } else if (priority === 'announce' && busy.priority !== 'cue') {
+      enqueueAnnounce({ text: clean, settings, style, opts, at: Date.now() });
+      return;
+    }
+    // A reply always takes over; an announcement takes over from a cue; a cue replaces a cue.
+  }
+
+  if (settings.coachDucksMusic !== false) duckMusic(true);
+  const token = ++speechToken;
+  currentSpeech = { priority, token, at: Date.now() };
+  if (priority === 'announce') lastAnnounceText = clean;
+  const restore = () => {
+    // Only the line that owns the voice lifts the ducking — an interrupted line must not bring
+    // the music back up while its successor is already speaking.
+    if (!currentSpeech || currentSpeech.token === token) duckMusic(false);
+    opts.onEnd?.();
+    if (currentSpeech?.token === token) {
+      currentSpeech = null;
+      drainAnnounceQueue();
+    }
   };
 
   const engine: TTSEngine = settings.ttsEngine || 'gemini';
@@ -1505,7 +1720,9 @@ export async function speakCoachSpeech(
       await localFallback();
       return;
     }
-    const message = err instanceof Error ? err.message : String(err || '');
+    // v7: the route's own error often already ends with the same advice — never say it twice.
+    const raw = err instanceof Error ? err.message : String(err || '');
+    const message = raw.replace(/\s*(Add a free (voice|AI) key|Add an AI key)[^.]*\.?\s*$/i, '').trim();
     notifyTtsFailure(`Coach voice unavailable${message ? ` — ${message}` : ''}. Add a free voice or AI key in Settings → AI Providers.`);
   }
   restore();
@@ -1765,22 +1982,34 @@ export function primeRepCountVoice(max = 20, voice: VoiceName = DEFAULT_VOICE_ID
 /** Plays the spoken count for `n` right away. If the clip is not generated yet, generates it now. */
 export async function speakRepCount(n: number, voice: VoiceName = DEFAULT_VOICE_ID): Promise<void> {
   if (n < 1) return;
+  // v7: the count is the lowest voice. A coach line that is loading or playing wins — the number
+  // is skipped rather than spoken over the coach.
+  if (currentSpeech) return;
   const key = `${voice}:count:${n}`;
   try {
-    const url = countClipCache.get(key) || (countClipCache.set(key, await fetchCloudAudioDataUrl(String(n), voice, COUNT_STYLE)), countClipCache.get(key)!);
-    if (countAudio) {
-      countAudio.pause();
-      countAudio = null;
+    let url = countClipCache.get(key);
+    if (!url) {
+      url = await fetchCloudAudioDataUrl(String(n), voice, COUNT_STYLE);
+      countClipCache.set(key, url);
     }
+    if (currentSpeech) return; // a coach line started while the number was being made
+    stopCountAudio();
+    const session = speakSession;
     const audio = new Audio(url);
     audio.volume = Math.min(1, Math.max(0, 1));
     countAudio = audio;
     const release = beginAppPlayback();
+    countRelease = release;
     audio.onended = () => {
       release();
+      if (countRelease === release) countRelease = null;
       if (countAudio === audio) countAudio = null;
     };
     audio.onerror = () => audio.onended?.(new Event('error'));
+    if (session !== speakSession) {
+      audio.onended?.(new Event('stopped'));
+      return;
+    }
     await audio.play();
   } catch {
     // Silent — the visual counter still updates

@@ -87,9 +87,9 @@ const PARAM_HINTS: Record<string, string> = {
   activity: 'string what the user is doing right now',
   verdict: 'good|neutral|bad|unclear',
   prompt: 'string optional custom question',
-  scope: 'workout|meditation|focus|sleep|general',
+  scope: 'workout (gym)|cardio|yoga|meditation|focus|sleep|general',
   trackName: 'string (match an uploaded track name)',
-  procedural: 'epic|calm|focus|sleep',
+  procedural: 'epic|beast|champion (gym) · hustle|cardio (cardio) · yoga|calm (yoga, meditation) · motivation (anywhere) · focus · sleep',
   kind: 'motivation|morning|night|bedtime|workout|meditation|breathing|habit|custom',
   text: 'string — the full script text',
   sections: 'array of {label, text}',
@@ -252,8 +252,11 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   tool('remove_medicine', 'Delete a medicine by matching its name.', { nameMatch: S }, ['nameMatch']),
   tool('log_activity', 'Save what the user says they are doing right now (used by the "what are you doing?" check-in).', { activity: S, verdict: S, note: S }, ['activity']),
   tool('ask_check_in', 'Open a quick "What are you doing right now?" check-in card so the user answers in one tap.', { prompt: S }),
-  tool('play_music', 'Play music: an uploaded track by name/scope, or a procedural background (epic, calm, focus, sleep).', { scope: S, trackName: S, procedural: S }),
+  tool('play_music', 'Play music: an uploaded track by name/scope, or a station (procedural: epic, beast, champion for the gym; hustle, cardio for cardio; yoga, calm for yoga and breathing; motivation anywhere; focus; sleep). Pick the station that matches what the user is doing.', { scope: S, trackName: S, procedural: S }),
   tool('stop_music', 'Stop any music playing.', {}),
+  tool('next_music', 'Skip to the next track in the queue, or to the next station of the same section when a station is playing.', {}),
+  tool('previous_music', 'Go back to the previous track in the queue or the previous station of the same section.', {}),
+  tool('search_music', 'Find music by words — a track name, a tag ("lofi", "hype") or a mood ("something calm", "cardio") — and play the best match. Prefer this over guessing a track name.', { query: S }, ['query']),
   tool('save_script', 'Save a coaching script (motivation, morning, bedtime, workout, meditation…) that the TTS voice can read aloud later.', { title: S, kind: S, text: S, sections: A, voiceStyle: S }, ['title', 'kind', 'text']),
   tool('speak_text', 'Speak a short line out loud right now (≤ 40 words) with the coach voice.', { text: S, style: S }, ['text']),
   tool('play_script', 'Read a saved script aloud by matching its title.', { titleMatch: S }, ['titleMatch']),
@@ -367,7 +370,7 @@ export type AgentToolName =
   | 'navigate_tab' | 'log_quit_craving' | 'log_booster' | 'log_bed_escape' | 'log_expense' | 'toggle_no_spend'
   | 'lock_morning_contract' | 'open_panic_reset' | 'set_goal' | 'set_bedtime' | 'log_focus'
   | 'add_medicine' | 'log_medicine' | 'update_medicine' | 'remove_medicine' | 'log_activity' | 'ask_check_in'
-  | 'play_music' | 'stop_music' | 'save_script' | 'speak_text' | 'play_script' | 'start_workout'
+  | 'play_music' | 'stop_music' | 'next_music' | 'previous_music' | 'search_music' | 'save_script' | 'speak_text' | 'play_script' | 'start_workout'
   | 'start_breathing' | 'start_focus' | 'add_measurement' | 'set_place' | 'log_app_usage' | 'set_app_limit'
   | 'set_quit_plan' | 'set_nudge_cadence' | 'challenge_checkin' | 'start_challenge'
   // v5

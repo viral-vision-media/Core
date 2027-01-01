@@ -134,6 +134,15 @@ jobs:
             echo "### Changes in this build"
             git log -n 20 --pretty='- %s (`%h`)'
             echo
+            echo "### v7.0 — one voice at a time, a coach that knows the clock, music for every session"
+            echo "**One voice at a time** — every spoken line goes through one controller: replies take over, reminders wait their turn and are spoken one after another, short cues only play when the voice is free. While a Live Call is open nothing is played over it. The rep counter yields to the coach. Interrupt in Live Call really stops the old turn (the relay now forwards it), and the opening cue is no longer dropped on the APK."
+            echo "**A coach that knows the clock** — every reply is built on a live TIME block (part of day, sleep window, time to bedtime) and a REMINDERS TODAY list with live status (done / missed / due now / in 2h). It never reminds about what is done, offers do-it-now-or-reschedule for what is missed, and creates reminders itself when you ask. Replies are faster: the first sentence is the answer."
+            echo "**Smart reminders** — reminders that fire together are announced as one sentence, non-strict reminders stay silent during a focus session, and a missed reminder comes back once as a catch-up reminder."
+            echo "**Music for every session** — Gym, Cardio and Yoga sections that only show their own stations and tracks; new Cardio Run, Slow Flow (yoga) and Motivation stations; a Victory theme when a challenge is won and a Reset theme when one fails; the coach can search, play, skip and stop music by plain words."
+            echo "**Photo proofs** — log making the bed, face wash, teeth or a clean room without a photo and the coach asks for it while the camera opens."
+            echo "**Phone** — pinch and double-tap zoom are locked, and the wake-up alarm opens Core over the lock screen at alarm time."
+            echo "**Pages** — the AI coach page's \"What the coach knows\" card is full width again, quick prompts wrap, and pages scroll clear of the floating voice bar."
+            echo
             echo "### v6.1 — full control: read, create and edit everything"
             echo "**Read everything** — 16 list_* tools (counters, goals, medicines, challenges, stakes, rewards, books, scripts, alarms, meals, journal, quit clocks, shopping, music, memory, routines), get_stats (week/month averages), get_streaks (every live streak) and search_app (one query, every collection at once)."
             echo "**Create and edit everything** — goals + milestones, books, quit clocks, custom alarms, scripts, routines and steps, the evening day review by voice, the day plan in one sentence, habit felt-ratings, workout sets, counters, boosters, theme, the user's name, music volume, stop focus, share the progress card, open the camera for a proof photo. 145 tools total."

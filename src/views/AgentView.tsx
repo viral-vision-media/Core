@@ -173,7 +173,7 @@ export const AgentView: React.FC<AgentViewProps> = ({ data, onChangeVoice, onUpd
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 self-start">
+        <div className="grid grid-cols-2 gap-2 items-center self-start shrink-0">
           {onUpdateSettings && (
             <select
               value={ttsEngine}
@@ -272,7 +272,7 @@ export const AgentView: React.FC<AgentViewProps> = ({ data, onChangeVoice, onUpd
               onClick={() => switchMode('live')}
               disabled={!liveAvailable}
               title={liveAvailable ? 'Always-on Gemini Live voice with full tool control' : 'Live Call needs a Gemini key or the Core server'}
-              className={`h-9 px-4 rounded-xl inline-flex items-center gap-1.5 transition disabled:opacity-40 ${mode === 'live' ? 'bg-emerald-600 text-white shadow' : 'text-slate-600 dark:text-slate-300'}`}
+              className={`h-9 px-4 rounded-xl inline-flex items-center gap-1.5 transition disabled:opacity-40 ${mode === 'live' || (mode === 'off' && liveAvailable) ? 'bg-emerald-600 text-white shadow' : 'text-slate-600 dark:text-slate-300'}`}
             >
               <Radio className="w-3.5 h-3.5" /> Live Call
             </button>
@@ -282,7 +282,7 @@ export const AgentView: React.FC<AgentViewProps> = ({ data, onChangeVoice, onUpd
               aria-selected={mode === 'talk'}
               onClick={() => switchMode('talk')}
               title="Turn-based voice on any provider (speak → coach answers)"
-              className={`h-9 px-4 rounded-xl inline-flex items-center gap-1.5 transition ${mode === 'talk' ? 'bg-teal-600 text-white shadow' : 'text-slate-600 dark:text-slate-300'}`}
+              className={`h-9 px-4 rounded-xl inline-flex items-center gap-1.5 transition ${mode === 'talk' || (mode === 'off' && !liveAvailable) ? 'bg-teal-600 text-white shadow' : 'text-slate-600 dark:text-slate-300'}`}
             >
               <Mic className="w-3.5 h-3.5" /> Voice Talk
             </button>
@@ -588,7 +588,7 @@ export const AgentView: React.FC<AgentViewProps> = ({ data, onChangeVoice, onUpd
                 <button type="button" onClick={() => setPhoto(null)} aria-label="Remove photo" className="p-1 text-teal-700 dark:text-teal-300 hover:text-rose-500">×</button>
               </div>
             )}
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            <div className="flex flex-wrap items-center gap-1.5">
               {QUICK_PROMPTS.map((q) => (
                 <button
                   key={q}
@@ -636,7 +636,10 @@ export const AgentView: React.FC<AgentViewProps> = ({ data, onChangeVoice, onUpd
             </form>
           </div>
         </section>
-        {/* v3: what the coach knows */}
+      </div>
+      {/* v3: what the coach knows — v7: below the two columns so it spans the full width (as a third
+          child of the 12-column grid it was squeezed into one column and its text wrapped letter by letter). */}
+      <div className="mt-6">
         {onRemember && onForget && <AgentMemoryPanel data={data} compact onRemember={onRemember} onForget={onForget} />}
       </div>
     </div>

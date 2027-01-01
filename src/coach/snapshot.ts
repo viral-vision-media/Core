@@ -1,10 +1,11 @@
-import type { CoreData } from '../types/core';
+import type { CoreData, ProofCategory } from '../types/core';
 import type { WeatherState } from '../hooks/useWeather';
 import { addDays, emptyDailyMetrics, formatHHMM12h, formatTime12h, getLastNDays, isHabitComplete, toDateKey } from '../utils/date';
 import { medicinesToText } from '../utils/medicines';
 import { activityToText } from '../utils/activity';
 import { v3ContextLines } from '../utils/aiSnapshot';
-import { wall } from '../utils/clock';
+import { wall, wallMinutes } from '../utils/clock';
+import { buildReminderTimeline, buildTimeContext, englishWeekday } from '../utils/timeAwareness';
 
 /**
  * The coach's live snapshot of the user's day — shared by text chat (/api/agent `contextSummary`)
@@ -28,6 +29,15 @@ export function buildCoachSnapshot(data: CoreData, weather: WeatherState): strin
     (m) => `${m.type}: ${m.description}${m.calories ? ` (${m.calories} kcal` : ''}${m.proteinGrams ? `, ${m.proteinGrams}g P)` : m.calories ? ')' : ''}`
   );
   const care = metrics.dailyChecklist || {};
+  // v7: which care items still lack their photo proof today (the coach asks for the photo).
+  const proofCatsToday = new Set((data.proofs || []).filter((p) => p.date === today).map((p) => p.category));
+  const careMark = (done: boolean | undefined, category: ProofCategory) => (done ? (proofCatsToday.has(category) ? 'done+photo' : 'done, NO PHOTO') : 'pending');
+  const missingPhoto = [
+    care.makeBed && !proofCatsToday.has('Make Bed') ? 'Make Bed' : '',
+    (care.faceWashAm || care.faceWashEve || care.faceWashNight) && !proofCatsToday.has('Face Wash') ? 'Face Wash' : '',
+    (care.brushAm || care.brushEve || care.brushNight) && !proofCatsToday.has('Brush Teeth') ? 'Brush Teeth' : '',
+    care.cleanRoom && !proofCatsToday.has('Clean Room') ? 'Clean Room' : '',
+  ].filter(Boolean);
   const habitTitles = data.habits.map((h) => `${h.title} (${isHabitComplete(h, hLog[h.id]) ? 'done' : 'pending'})`);
 
   const last7 = getLastNDays(today, 7);
@@ -84,8 +94,16 @@ export function buildCoachSnapshot(data: CoreData, weather: WeatherState): strin
     : 'Music library: no uploads yet | procedural mixes available: epic, calm, focus, sleep';
   const scriptLine = (data.scripts || []).length ? `Scripts saved: ${(data.scripts || []).map((x) => `"${x.title}"`).join(', ')}` : 'Scripts saved: none yet (use save_script to write one)';
 
+  const now = wall();
+  const timeContext = buildTimeContext({ wallMinutes: wallMinutes(now), bedTime: data.settings.bedTime, wakeTime: data.settings.wakeTime, todayKey: today, weekday: englishWeekday(today) });
+  const timeline = buildReminderTimeline(data, today, wallMinutes(now), data.settings.missedGraceMinutes ?? 15);
   return [
-    `Time now: ${formatTime12h(wall())} | Date: ${today} | User: ${data.settings.name}${data.settings.placeMode ? ` | Place: ${data.settings.placeMode}` : ''}`,
+    `Time now: ${formatTime12h(now)} | Date: ${today} | User: ${data.settings.name}${data.settings.placeMode ? ` | Place: ${data.settings.placeMode}` : ''}`,
+    ...timeContext.lines,
+    ...(data.settings.trainingSchedule || []).filter((s) => s.enabled && s.time).length
+      ? [`Training slots today: ${(data.settings.trainingSchedule || []).filter((s) => s.enabled && s.time).map((s) => `${formatHHMM12h(s.time)} ${s.label} (${s.discipline})`).join(' | ')}`]
+      : [],
+    ...timeline.lines,
     `Live weather: ${weatherLine}`,
     `Alarms: Primary ${data.settings.alarmEnabled ? `ON at ${formatHHMM12h(data.settings.wakeTime)}` : 'OFF'} | Extra alarms: ${(data.customAlarms || []).filter((a) => a.enabled).length} active | Bedtime: ${formatHHMM12h(data.settings.bedTime)}`,
     `Today habits: ${doneHabits}/${data.habits.length} [${habitTitles.join(', ')}]`,
@@ -93,7 +111,8 @@ export function buildCoachSnapshot(data: CoreData, weather: WeatherState): strin
     `10-Day Push-Ups & Workout Archive: Push-Ups today=${pushToday}, yesterday=${pushYesterday}, 10 days ago=${push10Ago} (delta ${pushToday - push10Ago >= 0 ? '+' : ''}${pushToday - push10Ago}) | Total saved sets: ${logs.length}`,
     `Nutrition today: ${todayCalories}/${calGoal} kcal, Protein ${todayProtein}g/${protGoal}g | Meals: [${todayMeals.length > 0 ? todayMeals.join('; ') : 'none logged yet'}]`,
     `Screen time today: ${metrics.screenTimeHours || 0}h logged vs ${screenLimit}h limit (${metrics.screenTimeHours >= screenLimit ? 'OVER LIMIT' : 'within target'})`,
-    `Room & Hygiene today: MakeBed=${care.makeBed ? 'done' : 'pending'}, OpenWindows=${care.openWindows ? 'done' : 'pending'}, CleanRoom=${care.cleanRoom ? 'done' : 'pending'}, Shower=${care.bath ? 'done' : 'pending'} | Brush Teeth AM=${care.brushAm ? 'done' : 'pending'}, Eve=${care.brushEve ? 'done' : 'pending'}, Night=${care.brushNight ? 'done' : 'pending'} | Face Wash AM=${care.faceWashAm ? 'done' : 'pending'}, Eve=${care.faceWashEve ? 'done' : 'pending'}, Night=${care.faceWashNight ? 'done' : 'pending'}`,
+    `Room & Hygiene today: MakeBed=${careMark(care.makeBed, 'Make Bed')}, OpenWindows=${care.openWindows ? 'done' : 'pending'}, CleanRoom=${careMark(care.cleanRoom, 'Clean Room')}, Shower=${care.bath ? 'done' : 'pending'} | Brush Teeth AM=${careMark(care.brushAm, 'Brush Teeth')}, Eve=${care.brushEve ? 'done' : 'pending'}, Night=${care.brushNight ? 'done' : 'pending'} | Face Wash AM=${careMark(care.faceWashAm, 'Face Wash')}, Eve=${care.faceWashEve ? 'done' : 'pending'}, Night=${care.faceWashNight ? 'done' : 'pending'}`,
+    missingPhoto.length ? `PHOTO PROOFS MISSING today for: ${missingPhoto.join(', ')} — the user logged these without a photo. Ask them to take one now with open_capture (category = the item name) before they forget.` : `Photo proofs today: ${proofCatsToday.size ? [...proofCatsToday].join(', ') : 'none yet'} (open_capture takes one)`,
     `Weekly Shampoo: ${washesLast7d} washes in 7 days (every ${shampoo.targetEveryDays}d) | Last wash: ${lastWash || 'none'} | Next due: ${nextWashDue <= today ? 'TODAY' : nextWashDue}`,
     `Book & Reading: ${bookSummary}`,
     `100-Day Photo Proof Vault: ${proofs.length} stored (${verifiedProofs} AI-verified)`,

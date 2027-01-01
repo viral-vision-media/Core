@@ -236,6 +236,73 @@ public class CoreDevicePlugin extends Plugin {
         }
     }
 
+    /**
+     * v7: schedule a wake-up alarm that opens Core over the lock screen. Uses AlarmManager's
+     * alarm-clock API (exact, survives Doze) when the exact-alarm permission is granted, and an
+     * inexact wake-up otherwise. The alarm itself is delivered to {@link WakeAlarmReceiver}.
+     */
+    @PluginMethod
+    public void scheduleWakeAlarm(PluginCall call) {
+        try {
+            Integer idObj = call.getInt("id");
+            Long atObj = call.getLong("at");
+            int id = idObj == null ? 7001 : idObj;
+            long at = atObj == null ? 0L : atObj;
+            String title = call.getString("title", "Core");
+            String body = call.getString("body", "");
+            if (at <= System.currentTimeMillis()) {
+                JSObject skip = new JSObject();
+                skip.put("scheduled", false);
+                call.resolve(skip);
+                return;
+            }
+            Context ctx = getContext();
+            AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+            if (am == null) {
+                call.reject("Alarm service unavailable");
+                return;
+            }
+            Intent intent = new Intent(ctx, WakeAlarmReceiver.class)
+                    .setAction(WakeAlarmReceiver.ACTION)
+                    .putExtra(WakeAlarmReceiver.EXTRA_ID, id)
+                    .putExtra(WakeAlarmReceiver.EXTRA_TITLE, title)
+                    .putExtra(WakeAlarmReceiver.EXTRA_BODY, body);
+            PendingIntent fire = PendingIntent.getBroadcast(ctx, id, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            boolean exact = true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) exact = am.canScheduleExactAlarms();
+            if (exact) {
+                PendingIntent show = PendingIntent.getActivity(
+                        ctx, id, new Intent(ctx, MainActivity.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                am.setAlarmClock(new AlarmManager.AlarmClockInfo(at, show), fire);
+            } else {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, fire);
+            }
+            JSObject ret = new JSObject();
+            ret.put("scheduled", true);
+            ret.put("exact", exact);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject(e.getMessage());
+        }
+    }
+
+    /** v7: remove a scheduled wake-up alarm (no-op when it does not exist). */
+    @PluginMethod
+    public void cancelWakeAlarm(PluginCall call) {
+        try {
+            Integer idObj = call.getInt("id");
+            int id = idObj == null ? 7001 : idObj;
+            Context ctx = getContext();
+            AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+            Intent intent = new Intent(ctx, WakeAlarmReceiver.class).setAction(WakeAlarmReceiver.ACTION);
+            PendingIntent fire = PendingIntent.getBroadcast(ctx, id, intent, PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE);
+            if (fire != null && am != null) am.cancel(fire);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(e.getMessage());
+        }
+    }
+
     @PluginMethod
     public void openNotificationSettings(PluginCall call) {
         try {

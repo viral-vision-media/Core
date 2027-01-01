@@ -115,20 +115,36 @@ html[data-accent='emerald'] {
   -webkit-mask-image: linear-gradient(to right, transparent, black 16px, black calc(100% - 16px), transparent);
 }
 
+/* v7: the floating voice bar sits above the dock — pages scroll clear of it while it is visible */
+body.core-voice-bar main {
+  padding-bottom: 11.5rem;
+}
+@media (min-width: 768px) {
+  body.core-voice-bar main {
+    padding-bottom: 8rem;
+  }
+}
+
 /* Only transform/opacity are animated on these — compositor friendly */
 .gpu { will-change: transform, opacity; transform: translateZ(0); }
 
 @layer base {
+  /* v7: the app is a phone UI — pinch and double-tap zoom only ever broke the layout. */
   html {
     font-family: var(--font-sans);
     -webkit-tap-highlight-color: transparent;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    touch-action: manipulation;
+    overscroll-behavior: none;
   }
 
   body {
     @apply bg-[#F5F7FA] text-slate-900 dark:bg-[#0B0F14] dark:text-slate-100;
     overscroll-behavior-y: contain;
+    touch-action: manipulation;
   }
 
   h1, h2, h3, h4 {

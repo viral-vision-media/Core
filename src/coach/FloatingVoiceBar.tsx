@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { ArrowRight, Mic, MicOff, Radio, Square, Undo2, Volume2 } from 'lucide-react';
 import { useCoach } from './CoachProvider';
 import { describeVoiceState, type VoiceTone } from './voiceState';
@@ -43,6 +43,13 @@ const Meter: React.FC<{ level: number; muted: boolean }> = ({ level, muted }) =>
  */
 export const FloatingVoiceBar: React.FC<{ onOpenCoach: () => void }> = ({ onOpenCoach }) => {
   const c = useCoach();
+  // v7: while the bar is visible the pages get extra bottom padding (body.core-voice-bar in
+  // index.css), so the last card can always scroll clear of the bar.
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.body.classList.add('core-voice-bar');
+    return () => document.body.classList.remove('core-voice-bar');
+  }, []);
   const music = useMusicPlayer();
   const state = describeVoiceState(c);
   const level = c.isLive ? c.liveMicLevel : c.talkMicLevel;
@@ -74,7 +81,7 @@ export const FloatingVoiceBar: React.FC<{ onOpenCoach: () => void }> = ({ onOpen
             <div className="flex items-center gap-2">
               <span className={`h-2 w-2 rounded-full shrink-0 ${TONE_DOT[state.tone]}`} />
               <span className="text-[11px] font-semibold tracking-wide truncate">
-                {c.mode === 'live' ? 'Live Call' : c.mode === 'talk' ? 'Voice Talk' : 'Coach'} · {state.label}
+                {c.mode === 'live' ? 'Live Call' : c.mode === 'talk' ? 'Voice Talk' : 'Coach'} · {state.label.replace(/^Voice Talk — /, '')}
               </span>
             </div>
             <p className="text-[11px] text-white/70 truncate mt-0.5">{subtitle || (c.isLive ? (c.liveMicMuted ? 'Mic paused — unmute to talk' : 'Speak naturally…') : 'Listening…')}</p>

@@ -15,25 +15,42 @@ import { useSyncExternalStore } from 'react';
 import type { MusicScope, MusicTrack } from '../types/core';
 import { getMusicAudio } from './mediaDb';
 
-export type ProceduralKind = 'epic' | 'beast' | 'champion' | 'hustle' | 'calm' | 'focus' | 'sleep';
+export type ProceduralKind = 'epic' | 'beast' | 'champion' | 'hustle' | 'cardio' | 'yoga' | 'calm' | 'motivation' | 'focus' | 'sleep';
 
 export const PROCEDURAL_META: Record<ProceduralKind, { label: string; scope: MusicScope; blurb: string }> = {
   epic: { label: 'Epic Drive', scope: 'workout', blurb: 'Pulsing bass, kick and arpeggio — for hard sets.' },
   beast: { label: 'Beast Mode', scope: 'workout', blurb: 'Faster, heavier, all minor — for the last reps.' },
   champion: { label: 'Champion', scope: 'workout', blurb: 'Bright major fanfare — for PRs and finishers.' },
-  hustle: { label: 'Hustle', scope: 'workout', blurb: 'Quick plucked 16ths with offbeat hats — cardio and HIIT.' },
+  hustle: { label: 'Hustle', scope: 'cardio', blurb: 'Quick plucked 16ths with offbeat hats — HIIT and intervals.' },
+  // ---- v7 stations ----
+  cardio: { label: 'Cardio Run', scope: 'cardio', blurb: 'A steady 128 BPM pulse that keeps your feet moving.' },
+  yoga: { label: 'Slow Flow', scope: 'yoga', blurb: 'Warm 66 BPM pads and a soft plucked line — yoga, stretching, mobility.' },
   calm: { label: 'Calm Mind', scope: 'meditation', blurb: 'Slow major-7 pads and a distant bell.' },
+  motivation: { label: 'Motivation', scope: 'general', blurb: 'An uplifting 104 BPM theme for chores, deep work and grey mornings — plays anywhere.' },
   focus: { label: 'Deep Focus', scope: 'focus', blurb: 'Soft 16th-note triangle arpeggio over brown noise.' },
   sleep: { label: 'Drift Off', scope: 'sleep', blurb: 'Very slow pads and a low drone for lights-out.' },
 };
 
 export const MUSIC_SCOPES: Array<{ id: MusicScope; label: string; hint: string }> = [
-  { id: 'workout', label: 'Workout', hint: 'Shows only in the Workout studio' },
+  { id: 'workout', label: 'Gym', hint: 'Gym music — shows only in the Gym / Workout studio' },
+  { id: 'cardio', label: 'Cardio', hint: 'Cardio music — shows only during cardio, running and HIIT' },
+  { id: 'yoga', label: 'Yoga', hint: 'Yoga music — shows only in yoga, breathing and stretching' },
   { id: 'meditation', label: 'Meditation', hint: 'Breathing & meditation only' },
   { id: 'focus', label: 'Focus', hint: 'Focus timer sessions' },
   { id: 'sleep', label: 'Sleep', hint: 'Wind-down & sleep soundscape page' },
   { id: 'general', label: 'Anywhere', hint: 'Every section' },
 ];
+
+/** Music section for a page / activity, so each place only ever offers its own music. */
+export function scopeForContext(ctx: string | undefined | null): MusicScope {
+  const c = String(ctx || '').toLowerCase();
+  if (/cardio|run|hiit|interval|burpee|jump|rope/.test(c)) return 'cardio';
+  if (/yoga|stretch|mobility|breath|meditat|calm/.test(c)) return 'yoga';
+  if (/gym|workout|strength|lift|push|pull|squat|set|rep/.test(c)) return 'workout';
+  if (/focus|study|work|deep/.test(c)) return 'focus';
+  if (/sleep|night|bed|wind/.test(c)) return 'sleep';
+  return 'general';
+}
 
 export type MusicSource = 'none' | 'track' | 'procedural';
 
@@ -282,6 +299,18 @@ const FOCUS_CHORDS = [
   [45, 48, 52, 55],
   [43, 47, 50, 55],
 ];
+const YOGA_CHORDS = [
+  [48, 55, 59, 62],
+  [45, 52, 57, 60],
+  [50, 57, 59, 64],
+  [43, 50, 55, 59],
+];
+const MOTIVATION_CHORDS = [
+  [48, 52, 55, 60],
+  [55, 59, 62, 67],
+  [57, 60, 64, 69],
+  [53, 57, 60, 65],
+];
 const SLEEP_CHORDS = [
   [45, 52, 57, 64],
   [41, 48, 53, 60],
@@ -365,6 +394,44 @@ function playStep(p: ProceduralCtx, at: number): void {
       if (beat8 % 2 === 1) hat(ctx, out, at, 0.055);
       break;
     }
+    case 'cardio': {
+      // Steady 128 BPM: kick on every beat, an uplifting plucked arpeggio, clap on 2 and 4.
+      const bar = Math.floor(p.step / 8) % 4;
+      const beat8 = p.step % 8;
+      const root = EPIC_ROOTS[bar] + 12;
+      const minor = bar === 3;
+      const third = root + (minor ? 3 : 4);
+      const arp = [root, third, root + 7, third + 12, root + 12, third + 12, root + 7, third];
+      tone(ctx, out, midiHz(arp[beat8]), at, stepDur * 0.6, 0.06, 'triangle', 0.004, 2400);
+      if (beat8 % 2 === 0) kick(ctx, out, at, 0.5);
+      if (beat8 === 2 || beat8 === 6) hat(ctx, out, at, 0.07);
+      if (beat8 === 0) {
+        tone(ctx, out, midiHz(root - 12), at, stepDur * 4, 0.14, 'sawtooth', 0.02, 380);
+        padChord(ctx, out, [root, third, root + 7], at, stepDur * 8, 0.025, 'sine', 0.25);
+      }
+      break;
+    }
+    case 'yoga': {
+      // 66 BPM: long warm pads that breathe, a soft plucked line every other bar, air underneath.
+      const chord = YOGA_CHORDS[Math.floor(p.step / 4) % 4];
+      if (p.step % 4 === 0) padChord(ctx, out, chord, at, stepDur * 4.2, 0.05, 'sine', 1.4);
+      if (p.step % 8 === 2 || p.step % 8 === 5) tone(ctx, out, midiHz(chord[(p.step >> 2) % 4] + 12), at + stepDur * 0.1, stepDur * 1.6, 0.035, 'triangle', 0.03, 1500);
+      if (p.step % 8 === 6) tone(ctx, out, midiHz(chord[1] + 24), at + stepDur * 0.2, stepDur * 1.2, 0.02, 'sine', 0.05);
+      break;
+    }
+    case 'motivation': {
+      // 104 BPM in bright C major: an arpeggio that keeps climbing, a soft kick and a clap.
+      const bar = Math.floor(p.step / 8) % 4;
+      const beat8 = p.step % 8;
+      const chord = MOTIVATION_CHORDS[bar];
+      const arp = [0, 1, 2, 3, 2, 1, 3, 2];
+      tone(ctx, out, midiHz(chord[arp[beat8]] + 12), at, stepDur * 0.85, 0.06, 'triangle', 0.005, 2000);
+      if (beat8 === 0) padChord(ctx, out, chord, at, stepDur * 8, 0.035, 'sine', 0.2);
+      if (beat8 % 2 === 0) kick(ctx, out, at, 0.32);
+      if (beat8 === 2 || beat8 === 6) hat(ctx, out, at, 0.055);
+      if (bar === 3 && beat8 === 7) tone(ctx, out, midiHz(chord[3] + 24), at, stepDur * 1.2, 0.05, 'sine', 0.01);
+      break;
+    }
     case 'calm': {
       const chord = CALM_CHORDS[p.step % 4];
       padChord(ctx, out, chord, at, stepDur * 1.1, 0.055, 'triangle', 0.9);
@@ -388,7 +455,7 @@ function playStep(p: ProceduralCtx, at: number): void {
   }
 }
 
-const PROC_STEP: Record<ProceduralKind, number> = { epic: 0.3, beast: 0.235, champion: 0.3, hustle: 0.19, calm: 3.2, focus: 0.1667, sleep: 3.6 };
+const PROC_STEP: Record<ProceduralKind, number> = { epic: 0.3, beast: 0.235, champion: 0.3, hustle: 0.19, cardio: 0.234, yoga: 0.909, calm: 3.2, motivation: 0.288, focus: 0.1667, sleep: 3.6 };
 
 function schedule(p: ProceduralCtx): void {
   if (p.ctx.state !== 'running') return;
@@ -475,6 +542,78 @@ export function duckMusic(on: boolean): void {
 }
 
 // ---------------------------------------------------------------------------
+// v7 stings — short one-shot pieces for the moments between: a failure, a win, a level-up.
+// They play on their own context so the voice ducking never touches them.
+// ---------------------------------------------------------------------------
+
+export type StingKind = 'failure' | 'victory' | 'levelup';
+
+const STING_META: Record<StingKind, { label: string; seconds: number }> = {
+  failure: { label: 'Reset', seconds: 6.5 },
+  victory: { label: 'Victory', seconds: 4 },
+  levelup: { label: 'Level up', seconds: 2 },
+};
+
+let stingCtx: AudioContext | null = null;
+
+/**
+ * Plays a short musical moment: `failure` when something was missed or a streak broke (a slow
+ * falling minor motif that resolves — acknowledgement, not punishment), `victory` when a
+ * challenge or a hard block was completed, `levelup` for a rank-up or a badge.
+ */
+export function playSting(kind: StingKind, volume = 0.55): void {
+  try {
+    const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AC) return;
+    if (stingCtx && stingCtx.state === 'closed') stingCtx = null;
+    const ctx = stingCtx || new AC();
+    stingCtx = ctx;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    const master = ctx.createGain();
+    master.gain.value = Math.max(0, Math.min(1, volume));
+    master.connect(ctx.destination);
+    const t = ctx.currentTime + 0.03;
+    const notes = (m: number) => 440 * Math.pow(2, (m - 69) / 12);
+    if (kind === 'failure') {
+      // A minor descent (A → F → D → low A) over a dark pad, ending on a quiet, resolved fifth.
+      const seq = [69, 65, 62, 57];
+      seq.forEach((m, i) => {
+        tone(ctx, master, notes(m), t + i * 0.42, 0.9, 0.09, 'triangle', 0.02, 1200);
+        tone(ctx, master, notes(m - 12), t + i * 0.42, 1.1, 0.05, 'sine', 0.02);
+      });
+      padChord(ctx, master, [45, 48, 52], t + 1.6, 4.6, 0.045, 'sine', 1.2);
+      kick(ctx, master, t + 0.02, 0.22);
+    } else if (kind === 'victory') {
+      const seq = [60, 64, 67, 72];
+      seq.forEach((m, i) => {
+        tone(ctx, master, notes(m), t + i * 0.16, 0.5, 0.09, 'square', 0.005, 2600);
+        tone(ctx, master, notes(m - 12), t + i * 0.16, 0.5, 0.05, 'sawtooth', 0.01, 900);
+      });
+      padChord(ctx, master, [60, 64, 67, 72], t + 0.66, 2.8, 0.06, 'triangle', 0.05);
+      kick(ctx, master, t + 0.64, 0.5);
+      kick(ctx, master, t + 0.96, 0.3);
+    } else {
+      [72, 76, 79, 84].forEach((m, i) => tone(ctx, master, notes(m), t + i * 0.07, 0.35, 0.06, 'sine', 0.004));
+      bell(ctx, master, notes(84), t + 0.28, 0.05);
+    }
+    window.setTimeout(() => {
+      try {
+        master.disconnect();
+      } catch {
+        // Ignore
+      }
+    }, STING_META[kind].seconds * 1000 + 600);
+  } catch {
+    // Audio blocked — the moment simply has no music.
+  }
+}
+
+/** Human label of a sting (for logs and the action feed). */
+export function stingLabel(kind: StingKind): string {
+  return STING_META[kind]?.label || kind;
+}
+
+// ---------------------------------------------------------------------------
 // Public controls
 // ---------------------------------------------------------------------------
 
@@ -507,14 +646,49 @@ export function playByRequest(
     void playTrack(chosen, pool);
     return `Playing "${chosen.name}"`;
   }
-  const kind: ProceduralKind | undefined =
-    opts.procedural || (needle.includes('beast') ? 'beast' : needle.includes('champion') || needle.includes('victory') ? 'champion' : needle.includes('hustle') || needle.includes('cardio') || needle.includes('hiit') ? 'hustle' : opts.scope === 'workout' ? 'epic' :  opts.scope === 'meditation' ? 'calm' : opts.scope === 'focus' ? 'focus' : opts.scope === 'sleep' ? 'sleep' : needle.includes('calm') ? 'calm' : needle.includes('epic') || needle.includes('hype') ? 'epic' : undefined);
+  const kind: ProceduralKind | undefined = opts.procedural || stationForMood(needle, opts.scope);
   if (kind) {
     playProcedural(kind);
     return `No uploaded track for that scope yet — playing ${PROCEDURAL_META[kind].label} (procedural)`;
   }
-  return 'No music found for that scope. Upload a track in Music or ask for epic / beast / champion / hustle / calm / focus / sleep.';
+  return 'No music found for that scope. Upload a track in Music or ask for a station: epic, beast, champion (gym), hustle, cardio (cardio), yoga, calm (yoga / meditation), motivation, focus, sleep.';
 }
+
+/** The station that matches what the user said ("something calm", "cardio", "yoga music") and where they are. */
+export function stationForMood(needle: string, scope?: MusicScope): ProceduralKind | undefined {
+  const n = (needle || '').toLowerCase();
+  if (PROCEDURAL_META[n as ProceduralKind]) return n as ProceduralKind;
+  if (/beast|heavy|hard/.test(n)) return 'beast';
+  if (/champion|victory|win|pr|record/.test(n)) return 'champion';
+  if (/hustle|hiit|interval|sprint/.test(n)) return 'hustle';
+  if (/cardio|run|running|jog|endurance/.test(n)) return 'cardio';
+  if (/yoga|flow|stretch|mobility/.test(n)) return 'yoga';
+  if (/motivat|inspir|hype|pump|energy|drive/.test(n)) return 'motivation';
+  if (/calm|relax|peace|meditat|breath/.test(n)) return 'calm';
+  if (/sleep|drift|night|wind/.test(n)) return 'sleep';
+  if (/focus|study|deep|work/.test(n)) return 'focus';
+  if (/epic/.test(n)) return 'epic';
+  return scope === 'workout' ? 'epic' : scope === 'cardio' ? 'cardio' : scope === 'yoga' ? 'yoga' : scope === 'meditation' ? 'calm' : scope === 'focus' ? 'focus' : scope === 'sleep' ? 'sleep' : undefined;
+}
+
+/**
+ * v7 `search_music`: finds the best match for "play something for legs day", "the lofi one",
+ * "cardio" — an uploaded track by name or tag first, otherwise the station that fits the words.
+ * Returns what to play and a human label; never plays by itself.
+ */
+export function searchMusic(query: string, tracks: MusicTrack[] | undefined, scope?: MusicScope): { opts: { scope?: MusicScope; trackName?: string; procedural?: ProceduralKind }; label: string } | null {
+  const needle = (query || '').trim().toLowerCase();
+  if (!needle) return null;
+  const pool = scope ? tracksForScope(tracks, scope) : tracks || [];
+  const byName = pool.find((t) => t.name.toLowerCase().includes(needle));
+  if (byName) return { opts: { scope: byName.scope, trackName: byName.name }, label: `"${byName.name}"` };
+  const byTag = pool.find((t) => (t.tags || []).some((tag) => needle.includes(tag.toLowerCase()) || tag.toLowerCase().includes(needle)));
+  if (byTag) return { opts: { scope: byTag.scope, trackName: byTag.name }, label: `"${byTag.name}" (${(byTag.tags || []).join(', ')})` };
+  const station = stationForMood(needle, scope);
+  if (station) return { opts: { procedural: station }, label: PROCEDURAL_META[station].label };
+  return null;
+}
+
 
 export function toggleMusic(): void {
   if (state.source === 'track' && audioEl) {

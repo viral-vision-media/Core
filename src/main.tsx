@@ -71,6 +71,34 @@ class AppErrorBoundary extends React.Component<
   }
 }
 
+// v7: no zoom. Android Chrome and iOS Safari ignore user-scalable=no in the viewport, so pinch
+// gestures and double-taps are blocked here as well. Everything else (scroll, taps, text fields)
+// keeps working normally.
+if (typeof window !== 'undefined') {
+  const block = (e: Event) => {
+    if (e.cancelable) e.preventDefault();
+  };
+  window.addEventListener('gesturestart', block, { passive: false } as AddEventListenerOptions);
+  window.addEventListener('gesturechange', block, { passive: false } as AddEventListenerOptions);
+  window.addEventListener(
+    'touchmove',
+    (e) => {
+      if (e.touches.length > 1) block(e);
+    },
+    { passive: false } as AddEventListenerOptions
+  );
+  document.addEventListener(
+    'dblclick',
+    (e) => {
+      const t = e.target as HTMLElement | null;
+      // Selecting a word inside an editable field is useful; zooming the page is not.
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      e.preventDefault();
+    },
+    { passive: false } as AddEventListenerOptions
+  );
+}
+
 createRoot(document.getElementById('root')!).render(
   <AppErrorBoundary>
     <App />

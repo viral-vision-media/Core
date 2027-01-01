@@ -535,7 +535,7 @@ export type DoseStatus = 'taken' | 'skipped';
 export type MedicationLog = Record<string, Record<string, DoseStatus>>;
 
 /** v2 music scopes — an uploaded track "only stays" in the sections it belongs to. */
-export type MusicScope = 'workout' | 'meditation' | 'focus' | 'sleep' | 'general';
+export type MusicScope = 'workout' | 'cardio' | 'yoga' | 'meditation' | 'focus' | 'sleep' | 'general';
 
 export interface MusicTrack {
   id: string;
@@ -1008,6 +1008,10 @@ export interface UserSettings {
   missedGraceMinutes?: number;
   /** Track missed reminders and habits (default true). */
   missedTracking?: boolean;
+  /** v7: when a reminder is missed, the coach schedules a one-off "Catch up" reminder later the same day (default true). */
+  autoFollowUpMissed?: boolean;
+  /** v7: when a photo-proven habit (making the bed, face wash…) is logged without its photo, offer the camera (default true). */
+  photoPrompts?: boolean;
   /** v5: language for speech-to-text (BCP-47, default en-US). */
   sttLanguage?: string;
   /** v5: true once the user picked a TTS engine themselves (older data had the device voice as an untouched default). */

@@ -55,7 +55,14 @@ type SfxName =
   | 'capture'
   | 'focusStart'
   | 'focusEnd'
-  | 'ignite';
+  | 'ignite'
+  // ---- v7 ----
+  | 'verified'
+  | 'coin'
+  | 'reminder'
+  | 'check'
+  | 'whoosh'
+  | 'drumroll';
 
 let ctx: AudioContext | null = null;
 /** v5.2: every play gets a slightly different pitch so repeated sounds never feel robotic. */
@@ -364,6 +371,35 @@ const RECIPES: Record<SfxName, (c: AudioContext, out: GainNode, t: number) => vo
     noise(c, o, t, 0.25, 0.06, 400, 2600, 0.9);
     tone(c, o, 262, t, 0.25, 0.1, 'sawtooth', 784);
     tone(c, o, 784, t + 0.22, 0.3, 0.1, 'triangle', 1047);
+  },
+  // ---- v7 ----
+  /** A photo was AI-verified: two rising notes and a sparkle. */
+  verified: (c, o, t) => {
+    tone(c, o, 660, t, 0.12, 0.09, 'sine');
+    tone(c, o, 990, t + 0.1, 0.16, 0.09, 'sine');
+    bell(c, o, 1980, t + 0.18, 0.05);
+  },
+  /** A reward / money saved: the classic two-pitch coin. */
+  coin: (c, o, t) => {
+    tone(c, o, 988, t, 0.07, 0.1, 'square');
+    tone(c, o, 1319, t + 0.07, 0.32, 0.1, 'square');
+  },
+  /** A gentle, unmistakable "this is a reminder" two-tone (softer than the chime). */
+  reminder: (c, o, t) => {
+    tone(c, o, 880, t, 0.18, 0.07, 'sine');
+    tone(c, o, 1175, t + 0.16, 0.26, 0.06, 'sine');
+  },
+  /** A soft checkbox / item done. */
+  check: (c, o, t) => {
+    noise(c, o, t, 0.03, 0.05, 1800, 2600, 1);
+    tone(c, o, 1047, t + 0.02, 0.08, 0.06, 'sine');
+  },
+  /** A fast airy whoosh for sheets and page changes. */
+  whoosh: (c, o, t) => noise(c, o, t, 0.22, 0.07, 500, 3200, 1.4),
+  /** A short snare roll for the last seconds before a challenge / timer starts. */
+  drumroll: (c, o, t) => {
+    for (let i = 0; i < 8; i++) noise(c, o, t + i * 0.045, 0.035, 0.05 + i * 0.006, 900, 2200, 1);
+    tone(c, o, 196, t + 0.36, 0.18, 0.1, 'triangle', 98);
   },
 };
 

@@ -16,6 +16,10 @@ export interface CoreDevicePlugin {
   openAppSettings(): Promise<void>;
   /** v3: Quick Settings tile tap that launched / resumed the app (consumed once). */
   getLaunchAction(): Promise<{ action: string | null }>;
+  /** v7: alarm-clock alarm that opens Core over the lock screen at the given epoch milliseconds. */
+  scheduleWakeAlarm(o: { id: number; at: number; title: string; body: string }): Promise<{ scheduled: boolean; exact?: boolean }>;
+  /** v7: remove a wake-up alarm scheduled with scheduleWakeAlarm. */
+  cancelWakeAlarm(o: { id: number }): Promise<void>;
 }
 
 export const CoreDevice = registerPlugin<CoreDevicePlugin>('CoreDevice');

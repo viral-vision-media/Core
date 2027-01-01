@@ -19,6 +19,18 @@ public class MainActivity extends BridgeActivity {
         // v2 native hooks: battery optimisation bypass, usage stats, exact alarms, settings links.
         registerPlugin(CoreDevicePlugin.class);
         super.onCreate(savedInstanceState);
+        // v7: the WebView must not zoom. Android ignores user-scalable=no in the viewport for
+        // accessibility, so pinch and double-tap zoom are switched off here as well.
+        try {
+            if (bridge != null && bridge.getWebView() != null) {
+                android.webkit.WebSettings webSettings = bridge.getWebView().getSettings();
+                webSettings.setBuiltInZoomControls(false);
+                webSettings.setDisplayZoomControls(false);
+                webSettings.setTextZoom(100);
+            }
+        } catch (Exception ignored) {
+            // Zoom stays as it was — the viewport meta tag still limits it.
+        }
         // v4: launcher shortcuts — long-press Core for Today · Panic reset · AI coach.
         // Framework API only (Android 7.1+); never allowed to break the launch.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {

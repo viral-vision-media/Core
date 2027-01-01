@@ -1050,7 +1050,9 @@ export const MoreView: React.FC<MoreViewProps> = ({
             </div>
             <div className="border-t border-slate-100 dark:border-slate-800 pt-3 space-y-3">
               <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">Music</p>
-              <SettingToggle label="Start workout music with a set" hint="Plays your workout-scope track or the Epic Drive mix" on={data.settings.autoWorkoutMusic !== false} onChange={(v) => onUpdateSettings({ autoWorkoutMusic: v })} />
+              <SettingToggle label="Start workout music with a set" hint="Plays your gym track or the Epic Drive station; breathing starts the yoga station" on={data.settings.autoWorkoutMusic !== false} onChange={(v) => onUpdateSettings({ autoWorkoutMusic: v })} />
+              <SettingToggle label="Ask for photo proofs" hint="When you log making the bed, face wash, teeth or a clean room without a photo, the coach asks for it and opens the camera" on={data.settings.photoPrompts !== false} onChange={(v) => onUpdateSettings({ photoPrompts: v })} />
+              <SettingToggle label="Follow-up reminder when something is missed" hint="A missed reminder comes back once, 30 minutes later, as a one-off catch-up reminder" on={data.settings.autoFollowUpMissed !== false} onChange={(v) => onUpdateSettings({ autoFollowUpMissed: v })} />
               <SettingToggle label="Duck music while the coach speaks" hint="Music lowers automatically when the voice talks" on={data.settings.coachDucksMusic !== false} onChange={(v) => onUpdateSettings({ coachDucksMusic: v })} />
               <label className="block space-y-1.5">
                 <div className="flex justify-between text-xs text-slate-500 dark:text-slate-400"><span>Music volume</span><span className="font-mono">{Math.round((data.settings.musicVolume ?? 0.7) * 100)}%</span></div>

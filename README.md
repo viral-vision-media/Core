@@ -77,7 +77,16 @@ Underneath it all is a **Discipline Score (0–100)** computed daily from habits
 
 ---
 
-## 🆕 What v6.1 adds — full control: read, create and edit everything
+## 🆕 What v7.0 adds — one voice at a time, a coach that knows the clock
+
+- **One voice at a time.** Every spoken line goes through one controller: a reply takes over, reminders wait their turn and are spoken one after another, short cues play only when the voice is free. During a Live Call nothing is played over the model. Interrupting Live Call now really stops the old turn.
+- **A coach that knows the clock.** Each reply is built on a live time block (part of day, sleep window, time to bedtime) and a reminders-today list with live status, so it never reminds about what is done, acts on what is missed or due, and creates reminders itself when you ask.
+- **Smart reminders.** Reminders that fire together are announced as one sentence, non-strict reminders stay silent during focus, and a missed reminder comes back once as a catch-up reminder.
+- **Music for every session.** Gym, Cardio and Yoga sections that only show their own stations and tracks; Cardio Run, Slow Flow and Motivation stations; a Victory theme for a completed challenge and a Reset theme for a failed one; the coach can search, play, skip and stop music in plain words.
+- **Photo proofs.** Log making the bed, face wash, teeth or a clean room without a photo and the coach asks for it while the camera opens.
+- **Phone.** Pinch and double-tap zoom are locked, and the wake-up alarm opens Core over the lock screen at alarm time.
+
+## What v6.1 adds — full control: read, create and edit everything
 
 | | |
 |---|---|

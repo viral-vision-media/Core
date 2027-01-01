@@ -869,7 +869,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
                 onClick={() => onNavigate('meals')}
                 className="font-mono text-amber-600 dark:text-amber-400 hover:underline whitespace-nowrap"
               >
-                {totalCalories} kcal · {totalProtein}g P →
+                Meals: {totalCalories} kcal · {totalProtein}g protein →
               </button>
             </div>
           </div>

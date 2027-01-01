@@ -170,6 +170,7 @@ export const ProofVaultSection: React.FC<ProofVaultSectionProps> = ({
           `${verdict.verified ? 'Verified' : 'Needs Check'} (${verdict.score}/100): ${verdict.verdict}`
         );
         if (settings.stoicAutoVoice || settings.autoSpeak) {
+          playSfx('verified');
           speakCoachSpeech(verdict.coachComment || verdict.verdict, settings, undefined, {
             isCue: true,
           }).catch(() => {});

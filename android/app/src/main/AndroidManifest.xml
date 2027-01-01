@@ -12,6 +12,11 @@
         android:usesCleartextTraffic="false"
         android:theme="@style/AppTheme">
 
+        <!-- v7: wake-up alarm with a full-screen intent — opens Core over the lock screen -->
+        <receiver
+            android:name=".WakeAlarmReceiver"
+            android:exported="false" />
+
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation"
             android:name=".MainActivity"

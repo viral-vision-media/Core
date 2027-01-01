@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getGeminiKey, isNativeApp } from '../services/ai';
 import { AI_MODELS } from '../services/aiModels';
 import { geminiVoiceFor } from '../services/voices';
+import { beginAppPlayback } from '../utils/audio';
 import { duckMusic } from '../utils/music';
 import { VoiceName } from '../types/core';
 
@@ -76,6 +77,8 @@ const RECONNECT_MAX_MS = 30_000;
 const RECONNECT_MAX_ATTEMPTS = 6;
 /** A relay socket that has not said "ready" by now is treated as absent (static hosts). */
 const RELAY_READY_TIMEOUT_MS = 8000;
+/** v7: longest time audio stays muted after a manual interrupt when the turn never reports its end. */
+const INTERRUPT_MAX_DROP_MS = 6000;
 
 /** Set once a relay attempt failed before opening — later connects on this page skip the dead relay. */
 let relayKnownDead = false;
@@ -194,6 +197,7 @@ export function useGeminiLiveCoach(options: UseGeminiLiveCoachOptions) {
   const errorTimerRef = useRef<number | null>(null);
   /** v6: after a manual interrupt the model's turn may still be streaming — drop its audio until the turn ends. */
   const dropAudioRef = useRef(false);
+  const interruptTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     optionsRef.current = options;
@@ -206,6 +210,19 @@ export function useGeminiLiveCoach(options: UseGeminiLiveCoachOptions) {
       duckMusic(on);
     } catch {
       // Music module not loaded — nothing to duck.
+    }
+  }, []);
+
+  /**
+   * v7: while the Live voice plays it counts as "the app is speaking" (`isAppAudioPlaying()`), so
+   * coach cues, Voice Talk and every other voice path stay silent for exactly as long as the model
+   * is actually talking.
+   */
+  const livePlaybackReleaseRef = useRef<(() => void) | null>(null);
+  const releaseLivePlayback = useCallback(() => {
+    if (livePlaybackReleaseRef.current) {
+      livePlaybackReleaseRef.current();
+      livePlaybackReleaseRef.current = null;
     }
   }, []);
 
@@ -222,8 +239,9 @@ export function useGeminiLiveCoach(options: UseGeminiLiveCoachOptions) {
     activeSourcesRef.current.clear();
     if (playbackCtxRef.current) nextStartTimeRef.current = playbackCtxRef.current.currentTime;
     else nextStartTimeRef.current = 0;
+    releaseLivePlayback();
     setDuck(false);
-  }, [setDuck]);
+  }, [releaseLivePlayback, setDuck]);
 
   const clearReconnect = useCallback(() => {
     if (reconnectTimerRef.current !== null) {
@@ -237,6 +255,10 @@ export function useGeminiLiveCoach(options: UseGeminiLiveCoachOptions) {
     sessionGenRef.current++;
     sessionOpenRef.current = false;
     dropAudioRef.current = false;
+    if (interruptTimerRef.current !== null) {
+      window.clearTimeout(interruptTimerRef.current);
+      interruptTimerRef.current = null;
+    }
     if (errorTimerRef.current !== null) {
       window.clearTimeout(errorTimerRef.current);
       errorTimerRef.current = null;
@@ -293,7 +315,8 @@ export function useGeminiLiveCoach(options: UseGeminiLiveCoachOptions) {
         nextStartTimeRef.current = ctx.currentTime;
       }
       await resumeContext(ctx);
-      if (!sessionOpenRef.current || playbackCtxRef.current !== ctx) return; // session closed while resuming
+      // v7: the session may have been closed, interrupted or replaced while the context resumed.
+      if (!sessionOpenRef.current || playbackCtxRef.current !== ctx || dropAudioRef.current) return;
 
       const buffer = base64Pcm24kToAudioBuffer(ctx, base64Pcm);
       const source = ctx.createBufferSource();
@@ -302,19 +325,22 @@ export function useGeminiLiveCoach(options: UseGeminiLiveCoachOptions) {
       const startTime = Math.max(nextStartTimeRef.current, ctx.currentTime + 0.02);
       source.start(startTime);
       nextStartTimeRef.current = startTime + buffer.duration;
+      const wasSilent = activeSourcesRef.current.size === 0;
       activeSourcesRef.current.add(source);
+      if (wasSilent) livePlaybackReleaseRef.current = beginAppPlayback();
       setDuck(true);
       setStatus((cur) => (cur === 'reconnecting' || cur === 'connecting' ? cur : 'speaking'));
 
       source.onended = () => {
         activeSourcesRef.current.delete(source);
         if (activeSourcesRef.current.size === 0) {
+          releaseLivePlayback();
           setDuck(false);
           if (sessionOpenRef.current) setStatus((cur) => (cur === 'reconnecting' || cur === 'connecting' ? cur : 'listening'));
         }
       };
     },
-    [setDuck]
+    [releaseLivePlayback, setDuck]
   );
 
   /** v6: run the model's tool calls and answer them. Errors become a failed result, never a hang. */
@@ -366,7 +392,10 @@ export function useGeminiLiveCoach(options: UseGeminiLiveCoachOptions) {
           outputAudioTranscription: {},
         },
         callbacks: {
-          onopen: () => onMessage({ type: 'ready' }),
+          // v7: `ready` is NOT emitted here. `onopen` fires before `connect()` below has assigned
+          // the transport, so the opening cue and the first mic frames were silently dropped on
+          // APK / static hosts. `connect()` emits `ready` once the transport is in place.
+          onopen: () => undefined,
           onmessage: (liveMsg: LiveServerMessage) => {
             const tc = liveMsg.toolCall;
             if (tc?.functionCalls?.length) {
@@ -477,6 +506,7 @@ export function useGeminiLiveCoach(options: UseGeminiLiveCoachOptions) {
       new Promise((resolve) => {
         let settled = false;
         let opened = false;
+        let accepted = false;
         let ws: WebSocket;
         try {
           const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -502,6 +532,7 @@ export function useGeminiLiveCoach(options: UseGeminiLiveCoachOptions) {
         const finish = (ok: boolean) => {
           if (settled) return;
           settled = true;
+          accepted = ok;
           window.clearTimeout(timer);
           if (!ok) {
             try {
@@ -509,6 +540,8 @@ export function useGeminiLiveCoach(options: UseGeminiLiveCoachOptions) {
             } catch {
               // Ignore
             }
+            // v7: a relay that lost the race must not stay registered as the transport.
+            if (transportRef.current === relay) transportRef.current = null;
             // Only a relay that failed before opening (static host) is remembered as dead;
             // an open relay that errored gets another chance next time.
             if (!opened) relayKnownDead = true;
@@ -522,7 +555,7 @@ export function useGeminiLiveCoach(options: UseGeminiLiveCoachOptions) {
         ws.onerror = () => finish(false);
         ws.onclose = (ev) => {
           if (!settled) finish(false);
-          else handle({ type: 'closed', code: ev.code, reason: ev.reason });
+          else if (accepted && gen === sessionGenRef.current) handle({ type: 'closed', code: ev.code, reason: ev.reason });
         };
         ws.onmessage = (event) => {
           try {
@@ -533,15 +566,19 @@ export function useGeminiLiveCoach(options: UseGeminiLiveCoachOptions) {
               return;
             }
             if (msg.type === 'ready') {
+              // v7: only a relay that is still in the race may become the transport — a late
+              // `ready` from a relay that already lost must never resurrect it next to the direct
+              // session (that was two live voices at once).
+              if (settled) return;
               transportRef.current = relay;
               finish(true);
             }
             if (msg.type === 'error') {
               if (!settled) finish(false);
-              else handle(msg);
+              else if (accepted) handle(msg);
               return;
             }
-            if (settled && gen === sessionGenRef.current) handle(msg);
+            if (accepted && gen === sessionGenRef.current) handle(msg);
           } catch {
             // Ignore malformed socket message
           }
@@ -656,7 +693,10 @@ export function useGeminiLiveCoach(options: UseGeminiLiveCoachOptions) {
           }
 
           if (msg.type === 'input_text' && msg.text) {
-            dropAudioRef.current = false; // the user is speaking — whatever comes next is a fresh reply
+            // v7: the user speaking does NOT end the drop window. After a manual interrupt the
+            // interrupted turn may still be streaming (a relay that never got the interrupt); its
+            // remaining audio must stay muted until the turn really ends, otherwise the old turn
+            // and the new reply played at the same time.
             userTurnAccRef.current += msg.text;
             setLiveUserText(userTurnAccRef.current);
             optionsRef.current.onUserTranscript?.(msg.text);
@@ -707,11 +747,35 @@ export function useGeminiLiveCoach(options: UseGeminiLiveCoachOptions) {
         const canTryRelay = !isNativeApp() && !relayKnownDead;
         if (canTryRelay) {
           const relayOk = await tryRelay(system, geminiVoiceFor(optionsRef.current.voiceName), handle, gen);
-          if (!sessionOpenRef.current || gen !== sessionGenRef.current) return;
+          // v7: stopped or restarted while the relay was connecting — close it instead of leaving a
+          // second live session open next to the new one.
+          if (!sessionOpenRef.current || gen !== sessionGenRef.current) {
+            if (relayOk) {
+              try {
+                transportRef.current?.close();
+              } catch {
+                // Ignore
+              }
+              transportRef.current = null;
+            }
+            return;
+          }
           if (relayOk) return;
         }
         if (getGeminiKey()) {
-          transportRef.current = await connectDirect(system, optionsRef.current.voiceName, handle);
+          const direct = await connectDirect(system, optionsRef.current.voiceName, handle);
+          if (!sessionOpenRef.current || gen !== sessionGenRef.current) {
+            try {
+              direct.close();
+            } catch {
+              // Ignore
+            }
+            return;
+          }
+          transportRef.current = direct;
+          // v7: `ready` only now that the transport really exists — the opening cue and the first
+          // microphone frames are sent instead of silently dropped (the old `onopen` race).
+          handle({ type: 'ready' });
           return;
         }
         throw new FatalLiveError('Live voice is unavailable here. Add a free Gemini API key in Settings → AI Coach to enable it, or run the Core server.');
@@ -756,10 +820,14 @@ export function useGeminiLiveCoach(options: UseGeminiLiveCoachOptions) {
     const transport = transportRef.current;
     if (transport && sessionOpenRef.current) transport.send({ type: 'interrupt' });
     if (sessionOpenRef.current) setStatus((cur) => (cur === 'reconnecting' ? cur : 'listening'));
-    // Safety net: if the interrupted turn never reports its end, resume audio anyway.
-    window.setTimeout(() => {
+    // v7: the muted turn ends for sure when the server confirms (`interrupted`) or the turn
+    // completes. This timer is only the safety net for a turn that never reports either — long
+    // enough that a slow old turn cannot outlive it and talk over the next reply.
+    if (interruptTimerRef.current !== null) window.clearTimeout(interruptTimerRef.current);
+    interruptTimerRef.current = window.setTimeout(() => {
+      interruptTimerRef.current = null;
       dropAudioRef.current = false;
-    }, 2500);
+    }, INTERRUPT_MAX_DROP_MS);
   }, [stopPlayback]);
 
   // v6: keep the session alive across tab switches — resume audio and resume reconnects on return.

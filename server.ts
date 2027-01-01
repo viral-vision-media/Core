@@ -122,9 +122,9 @@ const ttsPrompt = (text: string, style: string) => `Say exactly the following wo
  * `audio/wav` requested the payload is already a WAV container — `ensurePlayableAudio` passes any
  * real container (RIFF/WAVE, MP3/ID3, OGG, WebM) through untouched and wraps ONLY raw PCM.
  */
-async function geminiTtsInteractions(text: string, voice: string, style: string): Promise<{ audioBase64: string; mimeType: string }> {
+async function geminiTtsInteractions(text: string, voice: string, style: string, model: string = AI_MODELS.tts): Promise<{ audioBase64: string; mimeType: string }> {
   const interaction = await ai.interactions.create({
-    model: AI_MODELS.tts,
+    model,
     input: ttsPrompt(text, style),
     generation_config: { speech_config: [{ voice }] },
     response_format: { type: 'audio', mime_type: 'audio/wav', sample_rate: 24000 },
@@ -137,9 +137,9 @@ async function geminiTtsInteractions(text: string, voice: string, style: string)
 }
 
 /** Pre-v6 path: `models.generateContent` with the AUDIO modality — raw PCM (`audio/L16;codec=pcm;rate=24000`). */
-async function geminiTtsGenerateContent(text: string, voice: string, style: string): Promise<{ audioBase64: string; mimeType: string }> {
+async function geminiTtsGenerateContent(text: string, voice: string, style: string, model: string = AI_MODELS.tts): Promise<{ audioBase64: string; mimeType: string }> {
   const response = (await audioAi.models.generateContent({
-    model: AI_MODELS.tts,
+    model,
     contents: [{ text: ttsPrompt(text, style) }],
     config: {
       responseModalities: [Modality.AUDIO],
@@ -151,16 +151,36 @@ async function geminiTtsGenerateContent(text: string, voice: string, style: stri
   return ensurePlayableAudio(inline.data, inline.mimeType, 24000);
 }
 
+/** One TTS model: the Interactions API first, the proven generateContent path when the shape is rejected. */
+async function geminiTtsWithModel(text: string, voice: string, style: string, model: string): Promise<{ audioBase64: string; mimeType: string }> {
+  try {
+    return await geminiTtsInteractions(text, voice, style, model);
+  } catch (err) {
+    // Only "this request shape is not accepted" or "no audio came back" earns an attempt on the
+    // proven path — quota, key and network failures keep their own meaning for the caller.
+    const noAudio = /no audio/i.test(String((err as { message?: string })?.message || ''));
+    if (!isRequestShapeError(err) && !noAudio) throw err;
+    return geminiTtsGenerateContent(text, voice, style, model);
+  }
+}
+
+/**
+ * v7: the primary voice model, then `AI_MODELS.ttsFallback` before the request fails. Before v7 a
+ * quota or 5xx error on the primary model made `/api/voice/speak` fail outright — now the same
+ * sentence is simply spoken by the full-quality fallback voice.
+ */
 async function geminiTts(text: string, voice: string, style: string): Promise<{ audioBase64: string; mimeType: string }> {
   return gemini(async () => {
     try {
-      return await geminiTtsInteractions(text, voice, style);
+      return await geminiTtsWithModel(text, voice, style, AI_MODELS.tts);
     } catch (err) {
-      // Only "this request shape is not accepted" or "no audio came back" earns an attempt on the
-      // proven path — quota, key and network failures keep their own meaning for the caller.
-      const noAudio = /no audio/i.test(String((err as { message?: string })?.message || ''));
-      if (!isRequestShapeError(err) && !noAudio) throw err;
-      return geminiTtsGenerateContent(text, voice, style);
+      if (isRequestShapeError(err) || /no audio/i.test(String((err as { message?: string })?.message || ''))) throw err;
+      try {
+        return await geminiTtsWithModel(text, voice, style, AI_MODELS.ttsFallback);
+      } catch (fallbackErr) {
+        // Both models failed — report the primary failure (it carries the real cause: key / quota).
+        throw err;
+      }
     }
   });
 }
@@ -996,6 +1016,7 @@ async function startServer() {
           text?: string;
           responses?: Array<{ id?: string; name: string; result: Record<string, unknown> }>;
         };
+        // ('interrupt' is one of the `type` values handled below.)
 
         if (msg.type === 'pong') {
           lastPong = Date.now();
@@ -1134,6 +1155,19 @@ async function startServer() {
           // Session still connecting (or never initialised) — keep the input for when it is ready.
           if (msg.type === 'audio' && msg.data) earlyInput.push({ type: 'audio', data: msg.data });
           else if (msg.type === 'text' && msg.text) earlyInput.push({ type: 'text', text: msg.text });
+          return;
+        }
+
+        // v7: the user tapped Interrupt. The relay used to ignore it, so Gemini kept generating the
+        // old turn and its audio kept playing next to the new reply. The same activity markers the
+        // direct client sends make the server treat it as "the user started speaking" and stop.
+        if (msg.type === 'interrupt') {
+          try {
+            liveSession.sendRealtimeInput({ activityStart: {} });
+            liveSession.sendRealtimeInput({ activityEnd: {} });
+          } catch {
+            // Older sessions ignore activity markers — local playback is already stopped.
+          }
           return;
         }
 

@@ -148,7 +148,7 @@ export const WorkoutPlanCard: React.FC<WorkoutPlanCardProps> = ({ data, onStart,
         <input value={minutes} onChange={(e) => setMinutes(e.target.value)} inputMode="numeric" maxLength={3} aria-label="Minutes per session" className={`${inputCls} col-span-2 sm:col-span-1`} />
       </div>
       <input value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={200} placeholder="Anything the coach should know (injury, equipment…)" aria-label="Notes" className={`${inputCls} w-full`} />
-      <Label>Minutes per session · the coach picks only exercises this app can run</Label>
+      <Label className="block">Minutes per session · the coach picks only exercises this app can run</Label>
       <Btn onClick={() => void generate()} disabled={busy || configuredProfileCount() === 0}>
         {busy ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
         {busy ? 'Building…' : plan ? 'Regenerate plan' : 'Generate 7-day plan'}

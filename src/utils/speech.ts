@@ -442,7 +442,7 @@ export function listenWithFallback(lang: string, handlers: ListenHandlers, opts:
     abort: () => active?.abort(),
   };
   const startFallback = (): boolean => {
-    const recording = recordThenTranscribe(handlers, opts, end, () => ended);
+    const recording = recordThenTranscribe(handlers, opts, end, () => ended, lang);
     if (recording) active = recording;
     return Boolean(recording);
   };
@@ -485,7 +485,7 @@ export function listenWithFallback(lang: string, handlers: ListenHandlers, opts:
 }
 
 /** The provider half of `listenWithFallback`: record until silence / stop, transcribe, report. */
-function recordThenTranscribe(handlers: ListenHandlers, opts: ListenWithFallbackOptions, end: () => void, isEnded: () => boolean): ListenSession | null {
+function recordThenTranscribe(handlers: ListenHandlers, opts: ListenWithFallbackOptions, end: () => void, isEnded: () => boolean, lang = ''): ListenSession | null {
   if (!canRecord()) return null;
   let stopped = false;
   let aborted = false;
@@ -508,11 +508,12 @@ function recordThenTranscribe(handlers: ListenHandlers, opts: ListenWithFallback
       end();
       return;
     }
-    const { text, error } = await transcribeWithProviderDetailed({ blob: rec.blob, mime: rec.mime, durationMs: rec.durationMs });
+    // v7: the spoken language travels as a hint, and the real error decides the message.
+    const { text, error } = await transcribeWithProviderDetailed({ blob: rec.blob, mime: rec.mime, durationMs: rec.durationMs }, lang);
     if (aborted || isEnded()) return;
     const clean = text.trim();
     if (clean) handlers.onFinal(clean);
-    else if (error && /no ai provider|no key|not connected|api key/i.test(error)) handlers.onError('No speech-to-text provider is connected — add a Gemini or Groq key in Settings → AI Providers, or type your answer.');
+    else if (error && /no ai provider|no key|not configured|api key|503/i.test(error)) handlers.onError('No speech-to-text provider is connected — add a Gemini or Groq key in Settings → AI Providers, or type your answer.');
     else handlers.onError('Nothing was heard — try again a little louder, or type your answer.');
     end();
   })();
