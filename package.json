@@ -1,7 +1,7 @@
 {
   "name": "core",
   "private": true,
-  "version": "10.1.0",
+  "version": "10.1.1",
   "description": "Core — the 24/7 AI discipline coach: one voice at a time, time-aware coaching and smart reminders, gym / cardio / yoga music, photo proofs, location-aware clock, daily/weekly/monthly tracking with missed detection, Core Index candlestick chart, 83 reminder + 52 habit templates, multi-provider AI with voice (PWA + Android)",
   "type": "module",
   "scripts": {

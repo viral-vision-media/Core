@@ -239,7 +239,11 @@ export class AvatarRenderer {
   private async loadModel(THREE: THREE_NS) {
     const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
     const loader = new GLTFLoader();
-    const buffer = await fetch(AVATAR_MODEL_URL, { cache: 'force-cache' }).then((r) => {
+    // v10.1.1: 'force-cache' kept reusing the 404 that was cached before the model file existed,
+    // so phones that ran the old build showed the clay figure even though the server has the
+    // model. 'reload' always revalidates; the service worker still serves the precached copy
+    // when offline.
+    const buffer = await fetch(AVATAR_MODEL_URL, { cache: 'reload' }).then((r) => {
       if (!r.ok) throw new Error(`model http ${r.status}`);
       return r.arrayBuffer();
     });

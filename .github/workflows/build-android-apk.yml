@@ -136,6 +136,9 @@ jobs:
             echo "### Changes in this build"
             git log -n 20 --pretty='- %s (`%h`)'
             echo
+            echo "### v10.1.1 — the avatar really shows up on phones that ran the old build"
+            echo "The avatar model is now precached by the service worker (it works offline), and the app no longer reuses a cached file-not-found from before the model existed — phones that ran the earlier build showed the clay figure even though the server had the real body. If you still see the clay figure after this update, reopen the app twice so the service worker swaps in."
+            echo
             echo "### v10.1 — the real human avatar"
             echo "**A real human body ships with the app.** My Avatar now loads an actual MakeHuman male body — skin, eyes, hair, brows, briefs, a full skeleton — and every discipline effect is a real modeling morph: training builds the actual chest, arm and leg shapes, a calorie surplus fills the actual belly and waist, sleepless nights bag the actual eyes. Generated in the repo from CC0 MakeHuman geometry (scripts/avatar/), about 6.4 MB, works offline; the clay figure stays as the fallback."
             echo
