@@ -4,7 +4,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inspectGlb, optimiseGlb, readGlb, writeGlb } from '../scripts/avatar-tool.mjs';
+import { inspectGlb, optimiseGlb, readGlb, writeGlb, writeCatalog } from '../scripts/avatar-tool.mjs';
 
 /** A minimal GLB: one mesh with three morph targets, a Blink clip driving all three, an Idle clip. */
 function syntheticGlb() {
@@ -93,4 +93,20 @@ test('v10 avatar tool: optimise adds a Talk clip with the right width and keeps 
   assert.equal(json.accessors[json.animations[0].samplers[0].output].count, 12);
   // Round trip of the reader.
   assert.throws(() => readGlb(Buffer.from('not a glb at all........')), /Not a GLB/);
+});
+
+test('v10 avatar tool: writeCatalog injects the morph catalog without touching the mesh', () => {
+  const src = syntheticGlb();
+  const morphs = [
+    { name: 'muscle_bulk', category: 'muscle', min: 0, max: 1 },
+    { name: 'belly_fat', category: 'fat', min: 0, max: 1 },
+  ];
+  const out = writeCatalog(src, morphs);
+  const { json, bin } = readGlb(out);
+  assert.deepEqual(json.asset.extras.morphs, morphs);
+  assert.equal(json.asset.extras.coreCatalog, 'core');
+  // The mesh data is untouched.
+  const srcJson = readGlb(src).json;
+  assert.equal(json.meshes.length, srcJson.meshes.length);
+  assert.equal(json.buffers[0].byteLength, bin.length, 'the BIN length header matches the data');
 });

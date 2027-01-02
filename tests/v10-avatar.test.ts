@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { CoreData, DailyMetrics, WorkoutLogEntry } from '../src/types/core';
 import { AVATAR_PRESETS, calorieBalance, computeAvatarState, muscleGroupsFor, morphsForBodyProfile, parseBodyProfile, trainingSummary } from '../src/utils/avatar/engine';
+import { selectMorphTracks } from '../src/utils/avatar/renderer';
 import { emptyDailyMetrics, toDateKey } from '../src/utils/date';
 
 const dayKey = (offset: number) => {
@@ -155,4 +156,25 @@ test('v10 avatar: per-part muscle from the photo keeps each part at its own leve
   assert.ok(m.muscle_arms > m.muscle_back, 'arms judged high beat the unjudged back');
   assert.ok(m.muscle_thighs < 0.2, 'legs judged low stay low');
   assert.equal(parseBodyProfile({ error: 'not_full_body' }, 'x'), null);
+});
+
+test('v10 avatar: the blink clip only keeps tracks that drive the blink morph', () => {
+  // three.js hands a glTF weights animation over as one track per morph index.
+  const tracks = [
+    { name: 'Body.morphTargetInfluences[27]' },
+    { name: 'Body.morphTargetInfluences[0]' },
+    { name: 'Body.morphTargetInfluences[45]' },
+    { name: 'Body.quaternion' },
+    { name: 'Body.morphTargetInfluences' },
+  ];
+  const names: Record<number, string> = { 0: 'muscle_bulk', 27: 'exp_blink', 45: 'emo_happy' };
+  const keep = (list: Array<{ name: string }>) => selectMorphTracks(list, (_node, i) => names[i] ?? null, /exp_blink|blink/i);
+  const kept = keep(tracks);
+  assert.deepEqual(kept.map((t) => t.name), ['Body.morphTargetInfluences[27]'], 'only the blink morph');
+  // A morph that cannot be resolved is never kept (a blink must not zero the coach's morphs).
+  assert.deepEqual(keep([{ name: 'Body.morphTargetInfluences[99]' }]), []);
+  // A combined weights track is skipped — it cannot be proven safe.
+  assert.deepEqual(keep([{ name: 'Body.morphTargetInfluences' }]), []);
+  // A bone track that happens to carry a matching name is kept as before.
+  assert.deepEqual(keep([{ name: 'blink_control.rotation' }]).map((t) => t.name), ['blink_control.rotation']);
 });

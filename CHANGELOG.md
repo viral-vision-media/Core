@@ -1,5 +1,12 @@
 # Changelog
 
+## v10.1.0 — the real human avatar
+
+- **A real human body, shipped with the app.** `public/avatar/SelfDev_Avatar_Male_v1.glb` is generated from MakeHuman geometry (MPFB2 in headless Blender, CC0): ~19k vertices, a game-engine rig with a `Head` bone, `Eye_L`/`Eye_R`, four hair styles, three brow styles, lashes, briefs, and a `LIB_Skin_*`/`LIB_Eye_*` material library. All 46 morphs are real modeling targets — per-muscle (`muscle_chest`, `muscle_arms`, `muscle_thighs`…), per-fat-region (`belly_fat`, `love_handles`, `thigh_fat`…), age, condition (`condition_exhausted`, `condition_dehydrated`), expressions (`exp_smile_open`, `mouth_frown`, `emo_*`) and posture. Textures embed as WebP; the whole model is ~6.4 MB and works offline.
+- **The generator is in the repo** (`scripts/avatar/generate_avatar.py` + README): rebuild or re-tune the body (age, muscle, weight, height, the target mix of every morph) and write the morph catalog with `node scripts/avatar-tool.mjs catalog …`.
+- **Blink that cannot fight the coach.** A glTF weights track drives every morph of a node at once; the renderer now splits those tracks per morph and keeps only the blink ones, so playing the Blink clip never zeroes the body state.
+- The clay figure stays as the fallback when the model file is absent.
+
 ## v10.0.0 — the 3D avatar, the mic on every page, AI that never leaves you without an answer, real time
 
 ### The 3D avatar (My Avatar)

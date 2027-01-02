@@ -31,13 +31,44 @@ type TStdMat = import('three').MeshStandardMaterial;
 type Listener = () => void;
 
 const CAMERAS: Record<CameraPreset, [number, number, number, number, number, number]> = {
-  front: [0, 1.0, 4.3, 0, 0.92, 0],
-  face: [0.42, 1.82, 0.95, 0, 1.7, 0],
-  threeQuarter: [2.5, 1.4, 3.1, 0, 0.92, 0],
-  back: [0, 1.0, -4.3, 0, 0.92, 0],
+  front: [0, 1.02, 3.7, 0, 0.94, 0],
+  face: [0.35, 1.62, 0.82, 0, 1.56, 0],
+  threeQuarter: [2.3, 1.32, 2.7, 0, 0.96, 0],
+  back: [0, 1.02, -3.7, 0, 0.94, 0],
   /** Home card: closer, a touch from the side, the whole figure just inside the short canvas. */
-  home: [1.9, 1.3, 2.9, 0, 0.95, 0],
+  home: [2.9, 1.45, 4.6, 0, 0.86, 0],
 };
+
+/**
+ * A glTF weights animation drives EVERY morph of a node: three.js hands it over as one track per
+ * morph index (`Body.morphTargetInfluences[12]`), or as one combined `morphTargetInfluences`
+ * track. This keeps only the tracks whose morph matches `keep` — e.g. only the blink morph for
+ * the Blink clip, so playing it cannot zero out the coach's morphs. `resolve` maps a node name
+ * and morph index to the morph's name (null when unknown). Pure, so it can be unit-tested.
+ */
+export function selectMorphTracks(
+  tracks: ReadonlyArray<{ name: string }>,
+  resolve: (nodeName: string, morphIndex: number) => string | null,
+  keep: RegExp
+): Array<{ name: string }> {
+  const out: Array<{ name: string }> = [];
+  for (const track of tracks) {
+    const perIndex = track.name.match(/^(.*)\.morphTargetInfluences\[(\d+)\]$/);
+    if (perIndex) {
+      const morph = resolve(perIndex[1], Number(perIndex[2]));
+      if (morph && keep.test(morph)) out.push(track);
+      continue;
+    }
+    const combined = track.name.match(/^(.*)\.morphTargetInfluences$/);
+    if (combined) {
+      // A combined track cannot be proven safe without splitting; skipping it means no blink
+      // rather than a blink that zeroes the coach's morphs.
+      continue;
+    }
+    if (keep.test(track.name)) out.push(track);
+  }
+  return out;
+}
 
 /** Low-end phones: fewer pixels, no antialiasing, 24 fps cap. */
 export function avatarQuality(): { lowPower: boolean; maxDpr: number; fps: number } {
@@ -193,11 +224,11 @@ export class AvatarRenderer {
   }
 
   private setupLights(THREE: THREE_NS, scene: THREE.Scene) {
-    scene.add(new THREE.HemisphereLight(0xe8f0ff, 0x404040, 1.1));
-    const key = new THREE.DirectionalLight(0xffffff, 2.0);
+    scene.add(new THREE.HemisphereLight(0xe8f0ff, 0x404040, 1.4));
+    const key = new THREE.DirectionalLight(0xffffff, 2.6);
     key.position.set(1.5, 2.5, 2.5);
     scene.add(key);
-    const fill = new THREE.DirectionalLight(0xbfd4ff, 0.7);
+    const fill = new THREE.DirectionalLight(0xbfd4ff, 1.0);
     fill.position.set(-2.5, 1.5, 1.5);
     scene.add(fill);
     const rim = new THREE.DirectionalLight(0xffffff, 0.9);
@@ -242,11 +273,22 @@ export class AvatarRenderer {
     // have to be re-applied every frame (the main CPU cost of the reference implementation).
     const blinkClip = gltf.animations.find((c) => c.name === 'Blink');
     if (blinkClip) {
-      const eyeTracks = blinkClip.tracks.filter((t) => /exp_blink|blink/i.test(t.name));
+      // The clip keys every morph (zeros included): playing it whole would zero the coach's
+      // morphs on every blink. Keep only the tracks that drive the blink morph.
+      const eyeTracks = blinkClip.tracks.filter((t) =>
+        selectMorphTracks([t], (nodeName, morphIndex) => {
+          const node = root.getObjectByName(nodeName) as import('three').Mesh | undefined;
+          const dict = node?.morphTargetDictionary;
+          if (!dict) return null;
+          return Object.keys(dict).find((n) => dict[n] === morphIndex) ?? null;
+        }, /exp_blink|blink/i).length > 0
+      );
       this.blinkClean = eyeTracks.length > 0;
-      const clip = this.blinkClean ? new THREE.AnimationClip('Blink', blinkClip.duration, eyeTracks) : blinkClip;
-      this.blinkAction = this.mixer.clipAction(clip);
-      this.blinkAction.setLoop(THREE.LoopOnce, 1);
+      if (this.blinkClean) {
+        const clip = new THREE.AnimationClip('Blink', blinkClip.duration, eyeTracks);
+        this.blinkAction = this.mixer.clipAction(clip);
+        this.blinkAction.setLoop(THREE.LoopOnce, 1);
+      }
     }
     let verts = 0;
     root.traverse((o) => {

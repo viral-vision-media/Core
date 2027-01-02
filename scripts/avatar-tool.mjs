@@ -42,6 +42,9 @@ export function readGlb(buf) {
 // (JSON chunks are padded with spaces per the glTF spec; tolerate zero padding from other writers.)
 
 export function writeGlb(json, bin) {
+  // The BIN header must state the real data length — a caller may hand over a buffers[0].byteLength
+  // from a padded source.
+  if (bin.length) json.buffers = [{ ...(json.buffers || [{}])[0], byteLength: bin.length }];
   const jsonBuf = Buffer.from(JSON.stringify(json), 'utf8');
   const jsonPad = (4 - (jsonBuf.length % 4)) % 4;
   const binPad = (4 - (bin.length % 4)) % 4;
@@ -176,10 +179,23 @@ export function inspectGlb(buf) {
   };
 }
 
+/**
+ * Writes `asset.extras.morphs` (the catalog the app shows on the Avatar page) into a GLB, keeping
+ * every other byte of the JSON untouched. `catalogFile` is a JSON with { "morphs": [{name, category, ...}] }.
+ */
+export function writeCatalog(buf, morphs) {
+  const { json, bin } = readGlb(buf);
+  json.asset = json.asset || {};
+  json.asset.extras = json.asset.extras || {};
+  json.asset.extras.morphs = morphs;
+  json.asset.extras.coreCatalog = 'core';
+  return writeGlb(json, bin);
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const [, , cmd, file, ...rest] = process.argv;
   if (!cmd || !file || !fs.existsSync(file)) {
-    console.error('Usage: node scripts/avatar-tool.mjs <inspect|optimise> <file.glb> [--out <file.glb>] [--force]');
+    console.error('Usage: node scripts/avatar-tool.mjs <inspect|optimise|catalog> <file.glb> [--out <file.glb>] [--force] [--json <catalog.json>]');
     process.exit(1);
   }
   const buf = fs.readFileSync(file);
@@ -196,6 +212,28 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(out, buffer);
     console.log(JSON.stringify({ written: out, bytes: buffer.length, ...report }, null, 2));
+  } else if (cmd === 'catalog') {
+    const jsonIdx = rest.indexOf('--json');
+    const catalogFile = jsonIdx >= 0 ? rest[jsonIdx + 1] : file.replace(/\.glb$/, '.catalog.json');
+    if (!fs.existsSync(catalogFile)) {
+      console.error(`Catalog file not found: ${catalogFile}`);
+      process.exit(1);
+    }
+    const catalog = JSON.parse(fs.readFileSync(catalogFile, 'utf8'));
+    const morphs = Array.isArray(catalog) ? catalog : catalog.morphs;
+    if (!Array.isArray(morphs) || !morphs.length) {
+      console.error('The catalog JSON must carry a non-empty morphs array');
+      process.exit(1);
+    }
+    const outIdx = rest.indexOf('--out');
+    const out = outIdx >= 0 ? rest[outIdx + 1] : file;
+    if (out === file && !rest.includes('--force')) {
+      console.error('Refusing to overwrite the source file — pass --force or --out <file.glb>');
+      process.exit(1);
+    }
+    const buffer = writeCatalog(buf, morphs);
+    fs.writeFileSync(out, buffer);
+    console.log(JSON.stringify({ written: out, bytes: buffer.length, morphs: morphs.length }, null, 2));
   } else {
     console.error(`Unknown command: ${cmd}`);
     process.exit(1);

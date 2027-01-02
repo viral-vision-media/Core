@@ -77,6 +77,10 @@ Underneath it all is a **Discipline Score (0–100)** computed daily from habits
 
 ---
 
+## 🆕 What v10.1 adds — the real human avatar
+
+**A real human body ships with the app.** The *My Avatar* page now loads an actual MakeHuman male body — skin texture, eyes, hair, brows, briefs, a full skeleton — and every discipline effect is a real modeling morph: training builds the actual chest/arm/leg shapes, a calorie surplus fills the actual belly and waist, sleepless nights bag the actual eyes. The model is generated in the repo (`scripts/avatar/`) from CC0 MakeHuman geometry, embeds as ~6.4 MB of WebP textures, and works offline; a smooth clay figure remains as the fallback if the file is ever missing.
+
 ## 🆕 What v10.0 adds — the 3D avatar, the mic on every page, AI that always answers, real time
 
 **The 3D avatar** — *My Avatar* is a mirror of your discipline. Do the work and the body grows where you train it (push-ups build the chest and arms, squats build the legs); skip it and the belly, the slouch and the tired face come back. Sleep, water, screen time and mood show on the face the same day; the avatar blinks, breathes, lip-syncs the coach and nods when an achievement unlocks. *Match my body* reads a full-body photo into a starting shape (or set it by hand), hair, brows, skin and eyes are yours to choose, and every effect is explained under *Why you look like this*. Drop the model at `public/avatar/SelfDev_Avatar_Male_v1.glb` (see `docs/AVATAR.md`); until then a clay figure follows the same state.

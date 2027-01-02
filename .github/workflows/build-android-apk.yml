@@ -136,6 +136,9 @@ jobs:
             echo "### Changes in this build"
             git log -n 20 --pretty='- %s (`%h`)'
             echo
+            echo "### v10.1 — the real human avatar"
+            echo "**A real human body ships with the app.** My Avatar now loads an actual MakeHuman male body — skin, eyes, hair, brows, briefs, a full skeleton — and every discipline effect is a real modeling morph: training builds the actual chest, arm and leg shapes, a calorie surplus fills the actual belly and waist, sleepless nights bag the actual eyes. Generated in the repo from CC0 MakeHuman geometry (scripts/avatar/), about 6.4 MB, works offline; the clay figure stays as the fallback."
+            echo
             echo "### v10.0 — the 3D avatar, the mic on every page, AI that always answers, real time"
             echo "**The 3D avatar** — My Avatar is a mirror of your discipline. Do the work and the body grows where you train it (push-ups build the chest and arms, squats build the legs); skip it and the belly, the slouch and the tired face come back. Sleep, water, screen time and mood show on the face the same day; the avatar blinks, breathes, lip-syncs the coach and nods when an achievement unlocks. Match my body reads a full-body photo into a starting shape (or set it by hand), hair, brows, skin and eyes are yours to choose, and every effect is explained under Why you look like this. Drop the model at public/avatar/SelfDev_Avatar_Male_v1.glb (see docs/AVATAR.md); until then a clay figure follows the same state."
             echo "**The mic on every page** — the voice bubble talks back from any page: the Android app uses Gemini’s speech recognizer directly, browsers use the best engine that works there, and a missing permission, an offline moment or a missing key is written in the bubble instead of silent listening."

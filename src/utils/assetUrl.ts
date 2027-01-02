@@ -4,6 +4,7 @@
  */
 export function assetUrl(path: string): string {
   if (!path.startsWith('/') || /^\/\//.test(path)) return path;
-  const base = (import.meta.env.BASE_URL || '/').replace(/\/$/, '');
+  // Outside the Vite build (unit tests) import.meta.env is undefined — fall back to '/'.
+  const base = ((import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL || '/').replace(/\/$/, '');
   return `${base}${path}`;
 }
