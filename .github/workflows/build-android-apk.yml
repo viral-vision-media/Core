@@ -201,21 +201,38 @@ jobs:
       - name: Publish APK to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
+        # The branch push and the tag push run this workflow twice on the same commit. Both used to
+        # create / edit the same release at once, which made GitHub reject one of them (422: a
+        # release that is still a draft cannot be marked "latest"). Publishing is now idempotent
+        # and retried: whichever run gets there first creates the release, the other uploads over
+        # it and marks it latest.
         run: |
           VERSION="${{ steps.apk.outputs.version }}"
           TAG="v$VERSION"
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" "out/Core-v$VERSION.apk" "out/Core-v$VERSION.apk.sha256" --clobber --repo "$GITHUB_REPOSITORY"
-            gh release edit "$TAG" --notes-file notes.md --latest --repo "$GITHUB_REPOSITORY"
-            echo "Updated existing release $TAG"
-          else
-            gh release create "$TAG" "out/Core-v$VERSION.apk" "out/Core-v$VERSION.apk.sha256" \
-              --title "Core $VERSION — Android APK" \
-              --notes-file notes.md \
-              --latest \
-              --repo "$GITHUB_REPOSITORY"
-            echo "Created release $TAG"
-          fi
+          R="$GITHUB_REPOSITORY"
+          publish() {
+            if gh release view "$TAG" --repo "$R" >/dev/null 2>&1; then
+              gh release upload "$TAG" "out/Core-v$VERSION.apk" "out/Core-v$VERSION.apk.sha256" --clobber --repo "$R"
+              gh release edit "$TAG" --notes-file notes.md --draft=false --prerelease=false --latest --repo "$R"
+            else
+              gh release create "$TAG" "out/Core-v$VERSION.apk" "out/Core-v$VERSION.apk.sha256" \
+                --title "Core $VERSION — Android APK" \
+                --notes-file notes.md \
+                --draft=false \
+                --latest \
+                --repo "$R"
+            fi
+          }
+          for attempt in 1 2 3 4 5 6; do
+            if publish; then
+              echo "Published $TAG (attempt $attempt)"
+              exit 0
+            fi
+            echo "Publish attempt $attempt failed — another run may be creating the same release; retrying in 25 s"
+            sleep 25
+          done
+          echo "::error::Could not publish $TAG after 6 attempts"
+          exit 1
 
   deploy-web:
     # The same web bundle as an installable PWA on GitHub Pages (AI features use the in-app API key).
