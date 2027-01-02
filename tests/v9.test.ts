@@ -366,7 +366,12 @@ class MiniStore {
 test('v9 tools: get_forecast answers from the stored forecast, log_water back-fills a drink at its time', () => {
   setForecast([H(23 * 60, 22, 70, 61)], []);
   const store = new MiniStore(baseData({}));
-  const [forecast, water] = executeAgentActionsDetailed([{ name: 'get_forecast', args: {} }, { name: 'log_water', args: { amountMl: 500, at: '12:00' } }], store.state, store as never);
+  // An hour ago is in the past on every runner / zone (CI runs in UTC, the user may not).
+  const nowD = new Date();
+  const earlier = new Date(Date.now() - 60 * 60_000);
+  // Right after midnight "an hour ago" is yesterday — then midnight itself is the safe past time.
+  const earlierHm = earlier.getDate() === nowD.getDate() ? `${String(earlier.getHours()).padStart(2, '0')}:${String(earlier.getMinutes()).padStart(2, '0')}` : '00:00';
+  const [forecast, water] = executeAgentActionsDetailed([{ name: 'get_forecast', args: {} }, { name: 'log_water', args: { amountMl: 500, at: earlierHm } }], store.state, store as never);
   assert.equal(forecast.ok, true, forecast.label);
   assert.match(forecast.label, /rain at 11 PM/i);
   assert.match(forecast.label, /shower advice/i);
@@ -374,7 +379,14 @@ test('v9 tools: get_forecast answers from the stored forecast, log_water back-fi
   const call = store.calls.find((c) => c[0] === 'addWater');
   assert.equal(call?.[1][1], 500);
   const at = new Date(String(call?.[1][2]));
-  assert.equal(`${at.getHours()}:${String(at.getMinutes()).padStart(2, '0')}`, '12:00', 'the drink lands at the wall-clock time the user said');
+  assert.equal(`${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`, earlierHm, 'the drink lands at the wall-clock time the user said');
+  // A future time is refused (only checked when "two hours from now" is still today).
+  const plusTwo = new Date(Date.now() + 2 * 3600_000);
+  if (plusTwo.getDate() === nowD.getDate()) {
+    const futureHm = `${String(plusTwo.getHours()).padStart(2, '0')}:00`;
+    const [refused] = executeAgentActionsDetailed([{ name: 'log_water', args: { amountMl: 250, at: futureHm } }], store.state, store as never);
+    assert.equal(refused.ok, false);
+  }
 });
 
 test('v9 tools: book tools read photographed pages and hand commands to the Reading Studio', () => {
