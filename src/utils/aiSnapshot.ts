@@ -7,6 +7,7 @@ import { activeChallenges, evaluateChallenge } from './challengeEngine';
 import { journeyDays } from './journey';
 import { intentionSentence } from './habitIntent';
 import { formatTime12h, isHabitComplete, toDateKey } from './date';
+import { now as clockNow, wall } from './clock';
 import { memoryToText } from './agentMemory';
 import { rewardsToText } from './rewards';
 import { fastingToText } from './fasting';
@@ -21,8 +22,12 @@ import { formatMinutesAway, topRiskWindow } from './urgeRisk';
 import { habitMissedPeriods, habitProgress, outcomeStats } from './recurrence';
 import { weekStartKey } from './date';
 
-/** Lines describing everything v3 added (used by the chat agent and the background features). */
-export function v3ContextLines(data: CoreData, now: Date = new Date()): string[] {
+/**
+ * Lines describing everything v3 added (used by the chat agent and the background features).
+ * `now` is the location wall clock (`wall()`): the day, the eating window, the audits and the
+ * timeline are all read from its calendar fields.
+ */
+export function v3ContextLines(data: CoreData, now: Date = wall()): string[] {
   const today = toDateKey(now);
   const lines: string[] = [];
   const memory = memoryToText(data.agentMemory, 10);
@@ -56,7 +61,8 @@ export function v3ContextLines(data: CoreData, now: Date = new Date()): string[]
   // v4: rank / badges + urge-risk forecast (zero tokens, shared by agent, planner, initiative, review)
   try {
     lines.push(rankLine(rankState(data)));
-    const risk = topRiskWindow(data.triggers, now);
+    // topRiskWindow works on real instants (it returns one); the wall clock is "now" too, so the real one is used.
+    const risk = topRiskWindow(data.triggers, clockNow());
     if (risk) lines.push(`Urge-risk forecast: next risky window ${risk.label} (${formatMinutesAway(risk.minutesUntil ?? 0)}, ${risk.count} logged slips).`);
   } catch {
     // rank is an extra — never block the snapshot
@@ -127,8 +133,8 @@ export function v5ContextLines(data: CoreData, today: string): string[] {
   return lines;
 }
 
-/** Compact day description for background AI features (initiative, day planner, weekly review). */
-export function buildContextSnapshot(data: CoreData, weatherText: string, now: Date = new Date()): string {
+/** Compact day description for background AI features (initiative, day planner, weekly review). `now` is the location wall clock. */
+export function buildContextSnapshot(data: CoreData, weatherText: string, now: Date = wall()): string {
   const today = toDateKey(now);
   const m = data.dailyLogs[today] || { waterMl: 0, sleepHours: 0, workoutMinutes: 0, focusMinutes: 0, screenTimeHours: 0, pagesRead: 0, mood: 0, energy: 0 };
   const log = data.habitLogs[today] || {};
@@ -145,8 +151,8 @@ export function buildContextSnapshot(data: CoreData, weatherText: string, now: D
     .join('\n');
 }
 
-/** What the day planner must not duplicate: today's reminders and the existing plan. */
-export function plannerExistingText(data: CoreData, now: Date = new Date()): string {
+/** What the day planner must not duplicate: today's reminders and the existing plan. `now` is the location wall clock. */
+export function plannerExistingText(data: CoreData, now: Date = wall()): string {
   const today = toDateKey(now);
   const day = now.getDay();
   const reminders = data.reminders

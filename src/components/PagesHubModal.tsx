@@ -78,7 +78,7 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
     title: g.title,
     items: g.items.map((i) => ({ id: i.id, label: i.label, subtitle: (i.badge && badges[i.badge]) || i.description, icon: i.icon, tint: i.tint })),
   }));
-  const quickLaunch: Array<{ id: NavTab; label: string; icon: typeof Droplets; badge: string }> = (['habits', 'water', 'gym', 'reminders', 'books', 'tasks', 'meals', 'sleep', 'skincare', 'schedule', 'journal', 'settings'] as NavTab[])
+  const quickLaunch: Array<{ id: NavTab; label: string; icon: typeof Droplets; badge: string }> = (['avatar', 'habits', 'water', 'gym', 'reminders', 'books', 'tasks', 'meals', 'sleep', 'skincare', 'schedule', 'journal', 'settings'] as NavTab[])
     .map((id) => NAV_ITEMS[id])
     .filter((i): i is NonNullable<typeof i> => Boolean(i))
     .map((i) => ({ id: i.id, label: i.short, icon: i.icon as typeof Droplets, badge: (i.badge && badges[i.badge]) || (i.id === 'settings' ? 'AI keys & alarms' : i.id === 'sleep' ? (data.settings.alarmEnabled ? 'alarm on' : 'alarm off') : i.description) }));

@@ -5,6 +5,7 @@
  * Unit-tested in tests/v3.test.ts.
  */
 import type { WorkoutPlan, WorkoutPlanDay } from '../types/core';
+import { now as clockNow } from './clock';
 
 export type WorkoutGoal = NonNullable<WorkoutPlan>['goal'];
 export type WorkoutLevel = NonNullable<WorkoutPlan>['level'];
@@ -61,7 +62,7 @@ export function validateWorkoutPlan(
     };
   }
   if (trainingDays < 2) return null;
-  return { goal, level, days, notes: String(x.notes || '').slice(0, 300), createdAt: new Date().toISOString() };
+  return { goal, level, days, notes: String(x.notes || '').slice(0, 300), createdAt: clockNow().toISOString() };
 }
 
 export function todaySession(plan: WorkoutPlan | null | undefined, now: Date): WorkoutPlanDay | null {

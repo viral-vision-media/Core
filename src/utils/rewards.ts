@@ -5,6 +5,7 @@
  */
 import type { CoreData, Reward } from '../types/core';
 import { getHabitStreak, toDateKey } from './date';
+import { now as clockNow, wallOf } from './clock';
 import { calculateDisciplineScore } from './discipline';
 import { cleanDays } from './quitEngine';
 
@@ -21,8 +22,10 @@ function matches(subject: string | undefined, title: string): boolean {
   return title.toLowerCase().includes(subject.trim().toLowerCase());
 }
 
-export function rewardProgress(reward: Reward, data: CoreData, now: Date = new Date()): RewardProgress {
-  const todayKey = toDateKey(now);
+/** `now` is a REAL instant; "today" and the 30-day cutoff are read from the location wall clock (`wallOf`). */
+export function rewardProgress(reward: Reward, data: CoreData, now: Date = clockNow()): RewardProgress {
+  const wallNow = wallOf(now);
+  const todayKey = toDateKey(wallNow);
   const target = Math.max(1, reward.requirementValue);
   let current = 0;
   let label = '';
@@ -44,7 +47,7 @@ export function rewardProgress(reward: Reward, data: CoreData, now: Date = new D
       label = "today's score";
       break;
     case 'checkins': {
-      const cutoff = new Date(now);
+      const cutoff = new Date(wallNow);
       cutoff.setDate(cutoff.getDate() - 30);
       const cutoffKey = toDateKey(cutoff);
       const days = new Set<string>();

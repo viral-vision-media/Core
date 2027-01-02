@@ -5,6 +5,7 @@ import { AI_MODELS } from '../services/aiModels';
 import { geminiVoiceFor } from '../services/voices';
 import { beginAppPlayback } from '../utils/audio';
 import { duckMusic } from '../utils/music';
+import { realNowMs } from '../utils/clock';
 import { VoiceName } from '../types/core';
 
 /**
@@ -562,7 +563,7 @@ export function useGeminiLiveCoach(options: UseGeminiLiveCoachOptions) {
             const msg = JSON.parse(String(event.data)) as LiveMessage;
             if (msg.type === 'pong') return;
             if (msg.type === 'ping') {
-              ws.send(JSON.stringify({ type: 'pong', t: Date.now() }));
+              ws.send(JSON.stringify({ type: 'pong', t: realNowMs() }));
               return;
             }
             if (msg.type === 'ready') {

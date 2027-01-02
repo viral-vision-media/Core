@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Hourglass, Flame } from 'lucide-react';
 import { formatSinceShort, sinceParts } from '../../utils/timeSince';
+import { realNowMs } from '../../utils/clock';
 
 /**
  * v5.3 SinceTimer — a live "20 days 2 h 25 m" counter that ticks every minute. Used for the
@@ -16,10 +17,10 @@ export const SinceTimer: React.FC<{
   size?: 'sm' | 'md' | 'lg';
   className?: string;
 }> = ({ sinceIso, label, tone = 'teal', size = 'md', className = '' }) => {
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(() => realNowMs());
   // A 30 s tick keeps "minutes" fresh without a re-render every second.
   React.useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 30_000);
+    const id = window.setInterval(() => setNow(realNowMs()), 30_000);
     return () => window.clearInterval(id);
   }, []);
   if (!sinceIso) return null;

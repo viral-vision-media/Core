@@ -5,6 +5,7 @@
  * WHEN the user usually drinks, spots the long dry gaps, and the coach can schedule a reminder
  * into the next gap on its own.
  */
+import { wallOf } from './clock';
 
 export interface WaterDrink {
   /** ISO instant. */
@@ -21,9 +22,10 @@ export function drinksOn(log: WaterLog | undefined, dateKey: string): WaterDrink
 export function minutesOf(atIso: string, dateKey: string): number | null {
   const d = new Date(atIso);
   if (Number.isNaN(d.getTime())) return null;
-  // The drink's local wall time on its own day.
-  if (`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` !== dateKey) return null;
-  return d.getHours() * 60 + d.getMinutes();
+  // The drink's wall time (user's zone) on its own day.
+  const w = wallOf(d);
+  if (`${w.getFullYear()}-${String(w.getMonth() + 1).padStart(2, '0')}-${String(w.getDate()).padStart(2, '0')}` !== dateKey) return null;
+  return w.getHours() * 60 + w.getMinutes();
 }
 
 export interface HydrationPattern {

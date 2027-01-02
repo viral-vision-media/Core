@@ -13,6 +13,7 @@ import {
   stopAmbientSound,
 } from './audio';
 import { toDateKey } from './date';
+import { realNowMs } from './clock';
 import type { FocusSession } from '../types/core';
 
 export const TIMER_MODES = [
@@ -97,7 +98,7 @@ function ensureTicker() {
   if (ticker || typeof window === 'undefined') return;
   ticker = window.setInterval(() => {
     if (!state.running) return;
-    const remaining = Math.max(0, Math.ceil((state.endsAt - Date.now()) / 1000));
+    const remaining = Math.max(0, Math.ceil((state.endsAt - realNowMs()) / 1000));
     if (remaining !== state.secondsLeft) {
       state = { ...state, secondsLeft: remaining };
     }
@@ -172,7 +173,7 @@ export const focusActions = {
       state = { ...state, running: false, endsAt: 0, message: '' };
     } else {
       if (state.secondsLeft <= 0) state = { ...state, secondsLeft: focusMode(state.modeId).minutes * 60 };
-      state = { ...state, running: true, message: '', sessionStartedAt: state.sessionStartedAt || Date.now(), endsAt: Date.now() + state.secondsLeft * 1000 };
+      state = { ...state, running: true, message: '', sessionStartedAt: state.sessionStartedAt || realNowMs(), endsAt: realNowMs() + state.secondsLeft * 1000 };
       ensureTicker();
     }
     emit();
@@ -198,7 +199,7 @@ export const focusActions = {
       return;
     }
     const mins = Math.max(5, Math.min(180, Math.round(minutes) || 25));
-    const now = Date.now();
+    const now = realNowMs();
     state = {
       ...state,
       modeId: 'Focus',

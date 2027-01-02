@@ -7,6 +7,7 @@
  */
 import type { CoreData, Habit, HabitFrequency, Reminder, ReminderFrequency, ReminderLogs, ReminderOutcome } from '../types/core';
 import { addDays, daysInMonth, isHabitComplete, keyDiffDays, monthDays, monthKey, weekDays, weekStartKey } from './date';
+import { wallOf } from './clock';
 
 // ---------------------------------------------------------------------------
 // Reminders
@@ -27,7 +28,7 @@ export function reminderDayOfMonth(r: Pick<Reminder, 'dayOfMonth' | 'createdAt'>
   if (Number.isFinite(n) && n >= 1 && n <= 28) return n;
   // Legacy / AI-created monthly reminders without a day: use the day they were created.
   if (r.createdAt) {
-    const d = new Date(r.createdAt).getDate();
+    const d = wallOf(new Date(r.createdAt)).getDate();
     if (Number.isFinite(d) && d >= 1 && d <= 28) return d;
   }
   return 1;

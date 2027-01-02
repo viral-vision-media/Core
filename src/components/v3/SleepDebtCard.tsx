@@ -5,6 +5,7 @@ import React, { useMemo } from 'react';
 import { BatteryMedium, Moon } from 'lucide-react';
 import type { CoreData, NavTab } from '../../types/core';
 import { formatWeekdayBangla, toDateKey } from '../../utils/date';
+import { wall } from '../../utils/clock';
 import { NAP_PRESETS, formatDebt, formatMinutesShort, recommendedNap, sleepDebt } from '../../utils/sleepDebt';
 import { V3Card } from './v3ui';
 
@@ -18,7 +19,7 @@ export const SleepDebtCard: React.FC<SleepDebtCardProps> = ({ data, onNavigate }
   const goal = data.settings.sleepGoalHours || 8;
   const debt = useMemo(() => sleepDebt(data.dailyLogs, goal, today, 14), [data.dailyLogs, goal, today]);
   const max = Math.max(debt.goalMinutes, ...debt.days.map((d) => d.minutes), 1);
-  const pick = recommendedNap(new Date(), data.settings.bedTime);
+  const pick = recommendedNap(wall(), data.settings.bedTime);
 
   return (
     <V3Card
@@ -59,7 +60,7 @@ export const SleepDebtCard: React.FC<SleepDebtCardProps> = ({ data, onNavigate }
           ))}
         </div>
         <p className="text-[11px] text-slate-500 dark:text-slate-400">
-          Today <span className="font-mono text-teal-600 dark:text-teal-300">{formatWeekdayBangla(new Date())}</span>: {pick.id === 'nap90' ? 'a full 90-minute cycle is safe' : 'keep it to the 20-minute power nap'} — it starts from the Timers page.
+          Today <span className="font-mono text-teal-600 dark:text-teal-300">{formatWeekdayBangla(wall())}</span>: {pick.id === 'nap90' ? 'a full 90-minute cycle is safe' : 'keep it to the 20-minute power nap'} — it starts from the Timers page.
         </p>
       </div>
     </V3Card>

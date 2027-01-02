@@ -1,5 +1,33 @@
 # Changelog
 
+## v10.0.0 — the 3D avatar, the mic on every page, AI that never leaves you without an answer, real time
+
+### The 3D avatar (My Avatar)
+- **One renderer for the whole app.** The same WebGL canvas moves between the Home card and the *My Avatar* page; three.js is loaded only when a 3D view is on screen (and on Home only once the card scrolls into view), so the first paint never waits for it. Low-end phones get a lighter profile (no antialiasing, capped pixel ratio, 24 fps).
+- **The body your discipline builds.** `computeAvatarState` turns the whole day into a body: muscle grows slowly from the training history (about one month of daily training ≈ half the range, a year ≈ the full range) and **only where you train** — push-ups build chest and arms, squats build legs; body fat follows the 14-day calorie balance and sits on the belly, waist, chest, hips, thighs and face; no training for ten days starts to lose muscle; a very low intake thins the whole body. A body profile from a full-body photo (or set by hand) anchors the shape.
+- **A face that answers the day.** Last night's sleep, hydration compared with what should be drunk by this hour, screen time, posture, the logged mood and the evening's habits drive the eyes, the brows, the mouth and the posture — never two opposites at once. The avatar blinks, breathes, sways, lip-syncs while the coach speaks and nods when an achievement unlocks. Every effect is explained on the page (*Why you look like this*).
+- **Match my body.** A full-body photo goes to `/api/avatar/body` (vision; direct or via the server) and comes back as a body profile; the same profile can be set by hand when no key is free. Four presets show the range.
+- **Look.** Hair (four styles or bald), eyebrows, skin tone and eye colour are saved with the data; the page offers Front / Face / 3/4 / Back cameras and *Save picture*.
+- **The model file.** The app loads `public/avatar/SelfDev_Avatar_Male_v1.glb` (the contract is in `docs/AVATAR.md`: a `Head` bone, `Eye_L`/`Eye_R`, the hair and eyebrow styles, the `LIB_Skin_*` / `LIB_Eye_*` materials, `Idle` and `Blink` clips, the 215-morph catalog in `asset.extras.morphs`). Until the file is present the app shows a smooth clay figure built from blended metaballs (`fallbackRig.ts`) that follows the same state — muscle, belly, weight loss, posture, a face that blinks and frowns — so nothing on the page is a dead end. `node scripts/avatar-tool.mjs inspect|optimise` checks the GLB and adds a `Talk` clip.
+
+### The mic on every page
+- The voice bubble now works from any page: in the Android app it goes straight to the Gemini speech recognizer (the WebView recognizer that listened forever without answering is no longer trusted); in browsers the built-in engine is tried first and the provider after a failure. The engine is chosen per turn (`decideListenEngine`, `decideWebSessionOutcome`, `decideProviderTurn`), a recording format the browser really supports is picked (`chooseRecordingMime`), double starts are prevented, and **what went wrong is shown in the bubble** (`micFailureMessage`, `listenBlockerMessage`: no microphone permission, offline, no key) instead of silent listening.
+
+### AI that never leaves you without an answer
+- **A request waits for a free key instead of giving up.** When every key is cooling down, a user request joins a retry queue (checked every 3 seconds, up to 70 seconds) and the UI can show the wait; Settings' connection test can skip it (`noWait`).
+- **A local answer when no key can answer.** `aiRequestOrLocal` + `localCoachReply`: rate limit, no key, offline, timeout or budget → the chat, the Scripts page, the day planner, the check-in, Capture, challenges, the meal review, the weekly review, the quit plan, the workout plan and the goal breakdown answer from Core's own rules on the phone, with a calm line saying so. The next request goes to the AI again.
+- **Gates that do not lie.** `hasKeyedProvider` replaces `hasAnyProvider` wherever a feature decided whether to even try: a 60-second cooldown no longer switches the coach's voice off.
+- **A background budget that leaves room for you.** Proactive features share 55 % of a 250-requests-per-key day and never wait; your own requests always go first. `AiHealth` reports the request ceiling and whether background work is allowed.
+- Built-in keys are added as profiles on first read, not only when Settings is opened.
+
+### Real time, not the phone's time
+- `timeSources.ts` asks Cloudflare's trace and timeapi.io, validates every answer, requires two sources to agree, and accepts **any** size of error as long as the corrected year is plausible — a phone set to the wrong month is corrected like one that is five minutes slow. The IP-geo fallback (`ipwho.is`, `ipinfo.io`) finds the time zone when GPS is off.
+- `now()`, `realNowMs()`, `wall()`, `todayKey()` and the date helpers are the only sources of "now" across the app (views, components, utils, the store, the agent, the coach snapshot); the header shows *internet time ✓ (device clock off by 2 h 13 m)* live (`clockStatusText`, `useNetClock`).
+- **Native alarms and notifications fire at the right real time when the phone clock is wrong.** `toDeviceClockMs` converts the real instant into what the device clock reads; the Java scheduler also receives the offset and the zone (`coreAlarmClockOffset`, `coreAlarmZoneId`) and re-arms a repeating alarm for the next day in real time after it rings or after a reboot (`nextDeviceOccurrence`).
+
+### Android toolchain
+- `scripts/local-android-build.sh` installs the command-line SDK under `$ANDROID_HOME` (default `/tmp/android-sdk`), syncs Capacitor and runs Gradle — a real debug APK can be built and checked on a developer machine; CI stays the release path.
+
 ## v9.0.0 — the coach that acts on its own, a Reading Studio, weather-aware advice, the Journey calendar
 
 ### AI that keeps working

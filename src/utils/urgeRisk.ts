@@ -4,6 +4,7 @@
  */
 import type { TriggerLog } from '../types/core';
 import { addDays } from './date';
+import { now as clockNow, wallHoursOf, wallOf } from './clock';
 
 export interface RiskWindow {
   hour: number;
@@ -24,15 +25,18 @@ const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frid
 /**
  * Buckets urge + relapse logs by weekday × hour, then by hour alone.
  * The weekday split is used only when one pair clearly dominates (≥ 2 and ≥ half of its hour).
+ * `now` is a REAL instant; the hours, weekdays and the "next" window live on the location wall
+ * clock (`wallOf`), and `nextAt` is converted back to a real instant.
  */
-export function topRiskWindow(triggers: TriggerLog[] | undefined, now = new Date()): RiskWindow | null {
+export function topRiskWindow(triggers: TriggerLog[] | undefined, now: Date = clockNow()): RiskWindow | null {
   const events = (triggers || []).filter((t) => t.kind === 'urge' || t.kind === 'relapse');
   if (events.length < MIN_TRIGGERS) return null;
   const byPair = new Map<string, number>();
   const byHour = new Map<number, number>();
   for (const t of events) {
-    const hour = t.hour >= 0 && t.hour <= 23 && Number.isFinite(t.hour) ? t.hour : new Date(t.timestamp).getHours();
-    const day = new Date(t.timestamp).getDay();
+    const at = new Date(t.timestamp);
+    const hour = t.hour >= 0 && t.hour <= 23 && Number.isFinite(t.hour) ? t.hour : wallHoursOf(at);
+    const day = wallOf(at).getDay();
     if (!Number.isFinite(hour) || !Number.isFinite(day)) continue;
     byPair.set(`${day}-${hour}`, (byPair.get(`${day}-${hour}`) || 0) + 1);
     byHour.set(hour, (byHour.get(hour) || 0) + 1);
@@ -46,21 +50,26 @@ export function topRiskWindow(triggers: TriggerLog[] | undefined, now = new Date
     weekday = Number(pair[0].split('-')[0]);
     count = pair[1];
   }
-  let nextAt = new Date(now);
-  nextAt.setHours(hour, 0, 0, 0);
+  // The search runs on the location wall clock (a Date whose calendar fields are the user's);
+  // the result is moved back to the real timeline by the same shift at the end.
+  const wallNow = wallOf(now);
+  const shift = wallNow.getTime() - now.getTime();
+  let nextWall = new Date(wallNow);
+  nextWall.setHours(hour, 0, 0, 0);
   if (weekday !== null) {
     // the coming occurrence of that weekday at that hour
     for (let i = 0; i < 8; i++) {
-      const d = new Date(nextAt);
+      const d = new Date(nextWall);
       d.setDate(d.getDate() + i);
       d.setHours(hour, 0, 0, 0);
-      if (d.getDay() === weekday && d.getTime() > now.getTime()) {
-        nextAt = d;
+      if (d.getDay() === weekday && d.getTime() > wallNow.getTime()) {
+        nextWall = d;
         break;
       }
     }
-  } else if (nextAt.getTime() <= now.getTime()) nextAt.setDate(nextAt.getDate() + 1);
-  const minutesUntil = Math.round((nextAt.getTime() - now.getTime()) / 60000);
+  } else if (nextWall.getTime() <= wallNow.getTime()) nextWall.setDate(nextWall.getDate() + 1);
+  const minutesUntil = Math.round((nextWall.getTime() - wallNow.getTime()) / 60000);
+  const nextAt = new Date(nextWall.getTime() - shift);
   const label = weekday === null ? `around ${String(hour).padStart(2, '0')}:00` : `${DAY_NAMES[weekday]}s around ${String(hour).padStart(2, '0')}:00`;
   return { hour, weekday, count, label, nextAt, minutesUntil };
 }
@@ -99,7 +108,7 @@ export function shieldKey(window: RiskWindow): string {
 /** Date key (YYYY-MM-DD) of the next occurrence — for one-off reminders when the weekday is unknown. */
 export function nextOccurrenceDate(window: RiskWindow, today: string): string {
   if (window.nextAt) {
-    const d = window.nextAt;
+    const d = wallOf(window.nextAt);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
   return addDays(today, 1);

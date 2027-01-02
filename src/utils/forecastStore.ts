@@ -4,7 +4,7 @@
  * answers "will it rain?" before the network comes back.
  */
 import { dayHighlights, parseOpenMeteoForecast, showerAdvice, hourlyLine, type DayForecast, type HourPoint } from './weather';
-import { wallMinutes } from './clock';
+import { realNowMs, wallMinutes } from './clock';
 
 export interface ForecastSnapshot {
   hourly: HourPoint[];
@@ -17,7 +17,7 @@ let current: ForecastSnapshot | null = null;
 const CACHE_KEY = 'core_weather_cache_v1';
 
 export function setForecast(hourly: HourPoint[], daily: DayForecast[]): void {
-  current = { hourly, daily, fetchedAt: Date.now() };
+  current = { hourly, daily, fetchedAt: realNowMs() };
 }
 
 export function getForecast(): ForecastSnapshot | null {

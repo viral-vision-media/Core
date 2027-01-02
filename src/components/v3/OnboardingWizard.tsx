@@ -9,6 +9,7 @@ import { createProfileFromPreset } from '../../services/aiProfiles';
 import { mergeStarterPack, STARTER_PACKS, type StarterPack } from '../../utils/starterPacks';
 import { STRICTNESS_ORDER, strictnessProfile } from '../../utils/strictness';
 import { isNativeApp } from '../../services/ai';
+import { now as clockNow } from '../../utils/clock';
 import { Btn } from './v3ui';
 
 export interface OnboardingWizardProps {
@@ -87,7 +88,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({ data, onUpda
         pack
           ? { ...pack, habits: [...pack.habits, ...goalHabits.filter((g) => !pack.habits.some((h) => h.title.toLowerCase() === g.title.toLowerCase()))] }
           : { key: 'goals', title: 'Goals', tagline: '', emoji: '', habits: goalHabits, reminders: [], routines: [] },
-        new Date()
+        clockNow()
       );
       onApplyData({ ...merged, settings: { ...merged.settings, ...patch } });
     }

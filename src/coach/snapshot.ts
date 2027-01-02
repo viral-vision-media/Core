@@ -6,7 +6,7 @@ import { hydrationInsight, hydrationPattern } from '../utils/hydration';
 import { medicinesToText } from '../utils/medicines';
 import { activityToText } from '../utils/activity';
 import { v3ContextLines } from '../utils/aiSnapshot';
-import { wall, wallMinutes } from '../utils/clock';
+import { wall, wallMinutes, realNowMs } from '../utils/clock';
 import { buildReminderTimeline, buildTimeContext, englishWeekday } from '../utils/timeAwareness';
 import { activeRoutineStep, formatRange, nextRoutineStep, routineDueOn, stepTimes, stepStatus, nowMinutes } from '../utils/routineTimeline';
 import { buildDayTimeline, eventsForDay, findConflicts, freeSlots, nowOrNext } from '../utils/schedule';
@@ -85,7 +85,7 @@ export function buildCoachSnapshot(data: CoreData, weather: WeatherState, batter
   const protGoal = data.settings.proteinGoalGrams || 140;
   const screenLimit = data.settings.screenTimeLimitHours || 3;
   const quitList = (data.quitHabits || []).map((q) => {
-    const days = ((Date.now() - new Date(q.startedAt).getTime()) / 86400000).toFixed(1);
+    const days = ((realNowMs() - new Date(q.startedAt).getTime()) / 86400000).toFixed(1);
     const saved = (Number(days) * (q.dailyCost || 0)).toFixed(2);
     return `${q.title}: ${days}d clean, ${q.cravingsDefeated} urges beaten, $${saved} saved`;
   });
@@ -179,7 +179,7 @@ export function buildCoachSnapshot(data: CoreData, weather: WeatherState, batter
     ...(batteryLine ? [batteryLine] : []),
     data.skincare ? `${skincareTimelineLine(data.skincare, today)} (tools: log_skincare / list_skincare)` : '',
     counterText ? `Counters: ${counterText}` : '',
-    medicinesToText(data.medicines || [], data.medicationLogs, new Date(), today),
+    medicinesToText(data.medicines || [], data.medicationLogs, now, today),
     activityToText(data.activitySamples, today),
     musicLine,
     scriptLine,

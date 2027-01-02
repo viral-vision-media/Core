@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
 # Local compile check for the Android sources (the sandbox has no Android SDK / Gradle).
 # Compiles app Java against the real android.jar (API 35) plus minimal stubs for Capacitor /
-# androidx / R, so type and syntax errors surface before CI. Usage: scripts/check-java.sh
+# androidx / R (scripts/java-stubs), so type and syntax errors surface before CI.
+#   scripts/check-java.sh                       # JDK at /tmp/jdk, android.jar from the local SDK
+#   JDK_HOME=/path/to/jdk ANDROID_JAR=... scripts/check-java.sh
+# The JDK and the SDK are installed by scripts/local-android-build.sh (SDK) and any JDK 17+ tarball.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 JDK="${JDK_HOME:-/tmp/jdk}"
-AJ="${ANDROID_JAR:-/tmp/android35/android-35/android.jar}"
-STUBS=/tmp/jstubs
+if [ -z "${ANDROID_JAR:-}" ]; then
+  for candidate in "${ANDROID_HOME:-/tmp/android-sdk}/platforms/android-35/android.jar" "/tmp/android35/android-35/android.jar"; do
+    if [ -f "$candidate" ]; then ANDROID_JAR="$candidate"; break; fi
+  done
+fi
+AJ="${ANDROID_JAR:-}"
+STUBS="$ROOT/scripts/java-stubs"
 if [ ! -x "$JDK/bin/javac" ]; then echo "no javac at $JDK — set JDK_HOME"; exit 2; fi
 if [ ! -f "$AJ" ]; then echo "no android.jar at $AJ — set ANDROID_JAR"; exit 2; fi
 rm -rf /tmp/jstubs-out /tmp/japp-out

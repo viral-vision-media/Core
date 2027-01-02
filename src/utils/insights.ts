@@ -3,6 +3,7 @@
  * Each card needs a minimum sample so the coach never states a pattern from two data points.
  */
 import type { CoreData } from '../types/core';
+import { wall } from './clock';
 import { addDays, fromDateKey, isHabitComplete, toDateKey } from './date';
 
 export interface Insight {
@@ -57,8 +58,8 @@ export function dayStats(data: CoreData, endKey = toDateKey(), days = INSIGHT_WI
 const pct = (v: number) => `${Math.round(v * 100)}%`;
 const avg = (xs: number[]) => (xs.length ? xs.reduce((n, v) => n + v, 0) / xs.length : 0);
 
-/** Only keeps the next risky window if the pattern is real (≥ 3 triggers). */
-export function buildInsights(data: CoreData, now = new Date()): Insight[] {
+/** Only keeps the next risky window if the pattern is real (≥ 3 triggers). `now` is the location wall clock (`wall()`). */
+export function buildInsights(data: CoreData, now: Date = wall()): Insight[] {
   const endKey = toDateKey(now);
   const stats = dayStats(data, endKey, INSIGHT_WINDOW_DAYS * 2);
   const recent = [...stats.values()].filter((d) => d.date > addDays(endKey, -INSIGHT_WINDOW_DAYS));

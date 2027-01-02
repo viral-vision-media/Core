@@ -5,6 +5,7 @@
  * actually asks: when is it going to rain, when is the sun out, and — for the shower — should the
  * water be warm, hot or cold today.
  */
+import { wall } from './clock';
 
 export interface HourPoint {
   /** Minutes since midnight in the user's zone. */
@@ -113,7 +114,7 @@ export function showerAdvice(hourly: HourPoint[], daily: DayForecast[], nowMin: 
   // The live reading beats the nearest forecast hour ("19°C now" must match the advice).
   const temp = opts.nowTempC ?? nowH?.tempC ?? today?.minC ?? 24;
   const highlights = dayHighlights(hourly, nowMin);
-  const month = today ? Number(today.date.slice(5, 7)) : new Date().getMonth() + 1;
+  const month = today ? Number(today.date.slice(5, 7)) : wall().getMonth() + 1;
   const rainy = Boolean(highlights.rain) && (highlights.nextRainInMin ?? 999) < 180;
   const season = seasonFor(month, temp, rainy);
   let water: ShowerWater = 'warm';

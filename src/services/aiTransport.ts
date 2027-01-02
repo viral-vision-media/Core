@@ -24,6 +24,7 @@ import { ensurePlayableAudio } from '../utils/audioFormat';
 import { countWords } from '../utils/voiceText';
 
 import { parseGeminiRetry } from './aiProfiles';
+import { now } from '../utils/clock';
 import { AiError, fetchWithTimeout, isOffline, type Json } from './aiCore';
 
 const DEFAULT_TIMEOUT_MS = 45000;
@@ -294,7 +295,9 @@ function withImage(input: Array<Record<string, unknown>>, image: ImagePart): Arr
 }
 
 async function openAiChat(profile: AiProfile, chat: ChatInput, image?: ImagePart): Promise<ChatOutput> {
-  const content = image && Array.isArray(chat.input) ? withImage(chat.input, image) : chat.input;
+  // A photo must reach the model: a plain-text prompt becomes a text part next to the image part.
+  // (Only an array input used to carry the image, so the JSON vision endpoints sent none.)
+  const content = image ? withImage(Array.isArray(chat.input) ? chat.input : [{ type: 'text', text: chat.input }], image) : chat.input;
   const res = await openAiPost(
     profile,
     '/chat/completions',
@@ -719,6 +722,40 @@ const DEFAULT_COACH_STYLE = 'Deep, calm, authoritative, grounded male Stoic ment
 // (jsonEndpoints.ts) are shared with the Express server; the ones this file still uses are imported above.
 
 // ---------------------------------------------------------------------------
+// v10: "Match my body" — the full-body photo assessment (/api/avatar/body)
+// The prompt is shared with the Express server (server.ts imports it). The answer is the model's
+// JSON as is (or { error: 'not_full_body' }); the app parses and clamps it with `parseBodyProfile`
+// (src/utils/avatar/engine.ts), so no transport normalises it.
+// ---------------------------------------------------------------------------
+
+/** System instruction for the body-photo assessment. */
+export const AVATAR_BODY_SYSTEM = [
+  'You are a careful, honest fitness assessor. You look at ONE full-body photo and estimate the person\'s build, body fat, muscle and posture.',
+  'Everything you give is a rough estimate from a single photo, not a measurement and not medical advice.',
+  'Judge only what is visible. Never assume or comment on gender, ethnicity or skin colour, and never use gendered words of address (sir, ma\'am, bro).',
+  'Answer with STRICT JSON only: no markdown, no code fences, no prose before or after the JSON.',
+].join('\n');
+
+/**
+ * The user turn for the body-photo assessment. The keys are the ones `parseBodyProfile` reads,
+ * plus `confidence` and `muscleByPart`, which the model is asked for and the parser ignores for now.
+ */
+export function buildAvatarBodyPrompt(name: unknown): string {
+  const who = String(name ?? '')
+    .trim()
+    .slice(0, 60);
+  return [
+    'Assess the body of the person in this one photo.',
+    who ? `The person\'s name is ${who}; you may use it once in the notes.` : '',
+    'Return strict JSON only with exactly these keys: {"bodyFatPct": number (estimated body-fat percentage, 6 to 45), "muscle": level (overall muscle), "muscleByPart": {"chest": level, "shoulders": level, "arms": level, "back": level, "core": level, "legs": level} (muscle per body part; core means the midsection), "build": "slim" | "average" | "broad", "belly": number (belly fat, 0 = flat to 1 = very prominent), "posture": "slouched" | "neutral" | "upright", "confidence": number (0 to 1, how sure you are of this estimate), "notes": string (at most 200 characters, friendly, plain language: it says that this is an estimate from a photo and makes no medical claims)} where level is "low" | "average" | "high" | "very_high".',
+    'If the photo is not a full-body photo of one person (a face or upper body only, the head or feet cut off, several people, no person, a drawing or a screenshot), answer with exactly {"error": "not_full_body"} and nothing else.',
+    'When something is hard to see, lower "confidence" instead of guessing. This is an estimate, not medical advice.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+// ---------------------------------------------------------------------------
 // Path handlers (direct mode, provider-agnostic)
 // ---------------------------------------------------------------------------
 
@@ -981,6 +1018,16 @@ export async function handleDirect(path: string, body: Json, profile: AiProfile,
       if (!parsed || (!textOf(parsed.text) && !textOf(parsed.note))) throw new AiError('Could not read the page.', 'parse', 502);
       return { text: textOf(parsed.text, 6000), note: textOf(parsed.note, 700), suggestion: textOf(parsed.suggestion, 300), provider: profile.label };
     }
+    case '/api/avatar/body': {
+      // v10: the answer is returned as the model gave it (or { error: 'not_full_body' }) — the app's
+      // parseBodyProfile is tolerant and clamps, so nothing is normalised here.
+      const imageBase64 = String(body.imageBase64 || '').trim();
+      const mimeType = String(body.mimeType || 'image/jpeg').split(';')[0];
+      if (!imageBase64) throw new AiError('Full-body photo is required.', 'server', 400);
+      const parsed = await generateJson<Json>(profile, buildAvatarBodyPrompt(body.name), AVATAR_BODY_SYSTEM, 400, { data: imageBase64, mimeType });
+      if (!parsed || Array.isArray(parsed)) throw new AiError('Could not read the body from the photo.', 'parse', 502);
+      return { ...parsed, provider: profile.label };
+    }
     case '/api/proof/verify': {
       const imageBase64 = String(body.imageBase64 || '').trim();
       const mimeType = String(body.mimeType || 'image/jpeg').split(';')[0];
@@ -1076,7 +1123,7 @@ export async function handleDirect(path: string, body: Json, profile: AiProfile,
             .filter((x) => !!x && typeof x.title === 'string')
             .map((x) => ({ title: String(x.title).trim(), category: String(x.category || 'World').trim() }))
         : [];
-      return { items: list, updatedAt: new Date().toISOString(), provider: profile.label };
+      return { items: list, updatedAt: now().toISOString(), provider: profile.label };
     }
     // ---- v2/v3 JSON endpoints: prompt + parser live in jsonEndpoints.ts, shared with the Express server ----
     case '/api/coach/checkin':

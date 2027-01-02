@@ -76,9 +76,10 @@ import { ShowerAdvisorCard } from '../components/v9/ShowerAdvisorCard';
 import { emitWhenReady } from '../utils/appBus';
 import { CoachInitiativeCard } from '../components/v9/CoachInitiativeCard';
 import { LifeCommandCard } from '../components/v9/LifeCommandCard';
+import { AvatarHomeCard } from '../components/avatar/AvatarHomeCard';
 import { emit } from '../utils/appBus';
 import { ROOM_CARE_FIELDS } from '../utils/discipline';
-import { zoneLabel } from '../utils/clock';
+import { realNowMs, zoneLabel } from '../utils/clock';
 import { LiveStatsStrip } from '../components/v5/LiveStatsStrip';
 const TodayPlanCard = lazy(() => import('../components/v3/TodayPlanCard').then((m) => ({ default: m.TodayPlanCard })));
 
@@ -207,7 +208,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
       const raw = localStorage.getItem(NEWS_CACHE_KEY);
       if (!raw) return [];
       const parsed = JSON.parse(raw) as { items?: NewsItem[]; savedAt?: number };
-      if (parsed.savedAt && Date.now() - parsed.savedAt < NEWS_TTL_MS && Array.isArray(parsed.items)) {
+      if (parsed.savedAt && realNowMs() - parsed.savedAt < NEWS_TTL_MS && Array.isArray(parsed.items)) {
         return parsed.items;
       }
       return [];
@@ -234,7 +235,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
       const json = await aiRequest<{ items?: NewsItem[] }>('/api/news', {});
       const items = Array.isArray(json.items) ? json.items : [];
       setNews(items);
-      localStorage.setItem(NEWS_CACHE_KEY, JSON.stringify({ items, savedAt: Date.now() }));
+      localStorage.setItem(NEWS_CACHE_KEY, JSON.stringify({ items, savedAt: realNowMs() }));
     } catch (err) {
       setNewsError(err instanceof Error ? err.message : 'Headlines unavailable right now.');
     } finally {
@@ -704,6 +705,9 @@ export const TodayView: React.FC<TodayViewProps> = ({
 
       {/* v5: Core Index candles + live today stats + catch-up for missed items */}
       <LiveStatsStrip data={data} todayKey={selectedDate} onLogOutcome={onLogReminderOutcome} onNavigate={onNavigate} />
+
+      {/* v10: the avatar — the body your discipline builds */}
+      <AvatarHomeCard data={data} onOpen={() => onNavigate('avatar')} />
 
       {/* v9: the Life Command Center — six areas, one lever */}
       <LifeCommandCard data={data} onNavigate={(tab) => onNavigate(tab as NavTab)} onAskStrategist={(text) => emit('coachAsk', { text })} onSpeak={(text) => void onSpeakBriefing(text)} />

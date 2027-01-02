@@ -20,7 +20,7 @@ import {
 import { DailyChecklist, FastLogs, FastingState, MealEntry, MealType, ShampooTracker } from '../types/core';
 const FastingCard = React.lazy(() => import('../components/v3/FastingCard').then((m) => ({ default: m.FastingCard })));
 import { addDays, formatHHMM12h, toDateKey } from '../utils/date';
-import { aiRequest } from '../services/ai';
+import { aiRequestOrLocal } from '../services/aiResilient';
 import { wall } from '../utils/clock';
 
 interface MealsPageProps {
@@ -48,6 +48,34 @@ interface NutritionScanResult {
   fatGrams: number;
   summary: string;
   coachTip: string;
+}
+
+/**
+ * v10: what the app keeps from a meal photo when no AI key can read it (busy, offline, no key) —
+ * a tolerant local parse instead of a dead end: the note becomes the dish name, any numbers written
+ * in it ("400 kcal", "30g protein") are picked up, and every field stays editable before saving.
+ * Same shape as the AI answer, so the form on screen needs no special case.
+ */
+export function localMealScan(note: string, type: MealType): NutritionScanResult {
+  const text = note.trim();
+  const num = (pattern: RegExp) => {
+    const m = pattern.exec(text);
+    return m ? Math.max(0, Math.round(Number(m[1])) || 0) : 0;
+  };
+  const calories = num(/(\d{2,4})\s*k?cal\b/i);
+  const proteinGrams = num(/(\d{1,3})\s*g(?:rams?)?\s*(?:of\s+)?protein\b/i);
+  const carbsGrams = num(/(\d{1,3})\s*g(?:rams?)?\s*(?:of\s+)?(?:carbs?|carbohydrates?)\b/i);
+  const fatGrams = num(/(\d{1,3})\s*g(?:rams?)?\s*(?:of\s+)?fat\b/i);
+  const read = Boolean(calories || proteinGrams || carbsGrams || fatGrams);
+  return {
+    dishName: text || `${type} — add the macros`,
+    calories,
+    proteinGrams,
+    carbsGrams,
+    fatGrams,
+    summary: read ? 'Read from your note — check the numbers before saving.' : 'The photo could not be analysed just now — fill in the numbers yourself.',
+    coachTip: '',
+  };
 }
 
 const MEAL_TYPES: MealType[] = ['Breakfast', 'Lunch', 'Dinner', 'Snack'];
@@ -253,6 +281,8 @@ export const MealsPage: React.FC<MealsPageProps> = ({
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState('');
   const [scanResult, setScanResult] = useState<NutritionScanResult | null>(null);
+  /** v10: one calm line when the numbers on screen came from the app's own parse, not the AI. */
+  const [scanFallbackNote, setScanFallbackNote] = useState('');
   const [lastImagePayload, setLastImagePayload] = useState<{
     base64: string;
     mimeType: string;
@@ -297,13 +327,20 @@ export const MealsPage: React.FC<MealsPageProps> = ({
   const runPhotoAnalysis = async (base64: string, mimeType: string) => {
     setScanning(true);
     setScanError('');
+    setScanFallbackNote('');
     try {
-      const json = await aiRequest<NutritionScanResult>('/api/nutrition/analyze', {
-        imageBase64: base64,
-        mimeType,
-        mealType: type,
-        note: scanNote.trim(),
-      });
+      const res = await aiRequestOrLocal<Partial<NutritionScanResult>>(
+        '/api/nutrition/analyze',
+        {
+          imageBase64: base64,
+          mimeType,
+          mealType: type,
+          note: scanNote.trim(),
+        },
+        () => localMealScan(scanNote, type)
+      );
+      if (res.local) setScanFallbackNote(res.note || '');
+      const json = res.value || {};
       setScanResult({
         dishName: json.dishName || 'Analyzed Meal',
         calories: Number(json.calories) || 0,
@@ -325,6 +362,7 @@ export const MealsPage: React.FC<MealsPageProps> = ({
     e.target.value = '';
     if (!file) return;
     setScanError('');
+    setScanFallbackNote('');
     setScanResult(null);
     try {
       const { base64, previewUrl, mimeType } = await resizeImageToJpegBase64(file);
@@ -357,6 +395,7 @@ export const MealsPage: React.FC<MealsPageProps> = ({
     setScanResult(null);
     setLastImagePayload(null);
     setScanNote('');
+    setScanFallbackNote('');
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -643,6 +682,10 @@ export const MealsPage: React.FC<MealsPageProps> = ({
                     </label>
                   ))}
                 </div>
+
+                {scanFallbackNote && (
+                  <p className="text-[11px] text-slate-400 dark:text-slate-500">{scanFallbackNote}</p>
+                )}
 
                 {scanResult.summary && (
                   <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">

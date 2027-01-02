@@ -4,6 +4,7 @@ import type { CoreData, FoodTiming, Medicine } from '../types/core';
 import { aiRequest } from '../services/ai';
 import { adherence, adherenceLabel, dueWindow, foodRuleLabel, medicineStreak, medicinesToText, normalizeHhmmList, stockDaysLeft } from '../utils/medicines';
 import { formatHHMM12h, formatTime12h, toDateKey } from '../utils/date';
+import { wall } from '../utils/clock';
 import { speakCoachSpeech } from '../utils/audio';
 const ShoppingCard = React.lazy(() => import('../components/v3/ShoppingCard').then((m) => ({ default: m.ShoppingCard })));
 
@@ -61,7 +62,7 @@ interface Analysis {
 }
 
 export const MedicinesPage: React.FC<MedicinesPageProps> = ({ data, onAdd, onUpdate, onDelete, onLogDose, onNavigate, onAddShopping, onRemoveShopping, onClearShopping, onToast }) => {
-  const now = new Date();
+  const now = wall();
   const today = toDateKey(now);
   const medicines = data.medicines || [];
   const logs = data.medicationLogs || {};

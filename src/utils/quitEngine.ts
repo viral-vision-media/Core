@@ -2,10 +2,12 @@
  * v2 Quit engine — milestones, best streaks and urge-risk hours. Pure.
  */
 import type { CoreData, QuitHabit, TriggerLog } from '../types/core';
+import { now as clockNow } from './clock';
 
 export const QUIT_MILESTONES = [1, 3, 7, 14, 30, 60, 90, 180, 365] as const;
 
-export function cleanDays(startedAtIso: string, now: Date = new Date()): number {
+/** `now` is a REAL instant (`now()` from the clock module) — clean time is elapsed time, not a calendar figure. */
+export function cleanDays(startedAtIso: string, now: Date = clockNow()): number {
   const ms = now.getTime() - new Date(startedAtIso).getTime();
   return Math.max(0, Math.floor(ms / 86400000));
 }
@@ -20,7 +22,7 @@ export function formatElapsedClock(ms: number): string {
 }
 
 /** Milestones reached today that were never celebrated yet. */
-export function dueMilestones(habit: QuitHabit, now: Date = new Date()): number[] {
+export function dueMilestones(habit: QuitHabit, now: Date = clockNow()): number[] {
   const days = cleanDays(habit.startedAt, now);
   const hit = habit.milestonesHit || [];
   return QUIT_MILESTONES.filter((m) => days >= m && !hit.includes(m));
@@ -41,7 +43,7 @@ export function riskWindowLabel(hours: number[]): string {
 }
 
 /** Text block for the AI snapshot / quit review. */
-export function quitSummary(data: CoreData, now: Date = new Date()): string {
+export function quitSummary(data: CoreData, now: Date = clockNow()): string {
   const hours = riskHours(data.triggers);
   return (data.quitHabits || [])
     .map((q) => {

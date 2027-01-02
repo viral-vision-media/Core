@@ -6,6 +6,7 @@
  * bundle does not include them unless the app actually runs natively.
  */
 import { isNativeApp } from './ai';
+import { realNowMs, toDeviceClockDate } from '../utils/clock';
 
 export interface ScheduledNotification {
   /** Stable numeric id (Capacitor requires numbers). */
@@ -103,13 +104,14 @@ export async function syncScheduledNotifications(items: ScheduledNotification[])
 
     const existing = new Set(pending.notifications.map((n) => n.id));
     const toSchedule = items
-      .filter((i) => i.at.getTime() > Date.now() + 5000 && !existing.has(i.id))
+      .filter((i) => i.at.getTime() > realNowMs() + 5000 && !existing.has(i.id))
       .slice(0, 480)
       .map((i) => ({
         id: i.id,
         title: i.title,
         body: i.body,
-        schedule: { at: i.at, allowWhileIdle: true },
+        // v10: the OS schedules local notifications on the device clock — convert the real instant.
+        schedule: { at: toDeviceClockDate(i.at), allowWhileIdle: true },
         extra: i.extra,
       }));
     if (toSchedule.length) {

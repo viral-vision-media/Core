@@ -20,6 +20,9 @@ public class WakeAlarmReceiver extends BroadcastReceiver {
     static final String EXTRA_BODY = "coreAlarmBody";
     static final String EXTRA_TIME = "coreAlarmTime";
     static final String EXTRA_REPEAT_DAYS = "coreAlarmRepeatDays";
+    /** v10: real-time correction (ms) and the user's location zone for advancing repeating alarms. */
+    static final String EXTRA_CLOCK_OFFSET = "coreAlarmClockOffset";
+    static final String EXTRA_ZONE_ID = "coreAlarmZoneId";
 
     private static int lastId = 0;
     private static long lastFiredAt = 0L;
@@ -46,9 +49,11 @@ public class WakeAlarmReceiver extends BroadcastReceiver {
             AlarmRingService.start(context, id, title, body);
 
             // Advance a repeating alarm to its next occurrence right away.
+            long clockOffset = intent.getLongExtra(EXTRA_CLOCK_OFFSET, 0L);
+            String zoneId = intent.getStringExtra(EXTRA_ZONE_ID);
             if (time != null && time.length() > 0) {
-                long next = AlarmScheduler.nextOccurrence(time, repeatDays, now);
-                if (next > now) AlarmScheduler.scheduleAt(context, id, next, title, body, time, repeatDays, true);
+                long next = AlarmScheduler.nextDeviceOccurrence(time, repeatDays, now, clockOffset, zoneId);
+                if (next > now) AlarmScheduler.scheduleAt(context, id, next, title, body, time, repeatDays, true, clockOffset, zoneId);
             } else {
                 AlarmScheduler.prune(context, now);
             }

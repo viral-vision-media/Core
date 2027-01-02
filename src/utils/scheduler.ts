@@ -11,6 +11,7 @@
  */
 import type { CoreData, CustomAlarm, Reminder } from '../types/core';
 import { isWithinSleepWindow, toDateKey } from './date';
+import { wallOf } from './clock';
 import { isReminderDueOn, missedReminders } from './recurrence';
 
 export interface SchedulerState {
@@ -107,7 +108,7 @@ export function minutesSince(time: string, now: Date): number {
 function triggeredToday(rem: Reminder, todayKey: string): boolean {
   if (!rem.lastTriggeredAt) return false;
   try {
-    return toDateKey(new Date(rem.lastTriggeredAt)) === todayKey;
+    return toDateKey(wallOf(new Date(rem.lastTriggeredAt))) === todayKey;
   } catch {
     return false;
   }

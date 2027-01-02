@@ -5,6 +5,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Share2 } from 'lucide-react';
 import type { CoreData } from '../../types/core';
 import { getHabitStreak, formatWeekdayBangla, formatFullDate, toDateKey } from '../../utils/date';
+import { wall } from '../../utils/clock';
 import { calculateDisciplineScore } from '../../utils/discipline';
 import { cleanDays } from '../../utils/quitEngine';
 import { renderShareCard, shareOrSaveCard } from '../../utils/shareCard';
@@ -39,7 +40,7 @@ export const ShareCardButton: React.FC<ShareCardButtonProps> = ({ data, onToast 
       const blob = await renderShareCard({
         name: data.settings.name,
         dateLabel: formatFullDate(today),
-        weekdayBangla: formatWeekdayBangla(new Date()),
+        weekdayBangla: formatWeekdayBangla(wall()),
         score: score.score,
         rank: score.label,
         habitStreak: streak,

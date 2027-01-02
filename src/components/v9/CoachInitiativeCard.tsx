@@ -2,6 +2,7 @@ import React from 'react';
 import { Bell, CheckCircle2, ChevronRight, MessageSquareText, RefreshCw, Sparkles, Undo2, ZapOff } from 'lucide-react';
 import type { CoreData, NavTab } from '../../types/core';
 import { toDateKey } from '../../utils/date';
+import { wallOf } from '../../utils/clock';
 import { formatTime12h } from '../../utils/date';
 import { emit } from '../../utils/appBus';
 import { AiHealthChip } from './AiHealthChip';
@@ -13,7 +14,7 @@ import { AiHealthChip } from './AiHealthChip';
 export const CoachInitiativeCard: React.FC<{ data: CoreData; onUndo?: (logId: string) => void; onNavigate?: (tab: NavTab) => void; onOpenSettings?: () => void }> = ({ data, onUndo, onNavigate, onOpenSettings }) => {
   const today = toDateKey();
   const entries = (data.coachLog || []).slice(0, 4);
-  const todayCount = (data.coachLog || []).filter((e) => e.at.slice(0, 10) === today || toDateKey(new Date(e.at)) === today).length;
+  const todayCount = (data.coachLog || []).filter((e) => e.at.slice(0, 10) === today || toDateKey(wallOf(new Date(e.at))) === today).length;
   const off = data.settings.coachAutopilot === false;
   return (
     <section className="rounded-3xl bg-white dark:bg-[#101722] border border-slate-200 dark:border-slate-800 p-5 space-y-3">
@@ -44,7 +45,7 @@ export const CoachInitiativeCard: React.FC<{ data: CoreData; onUndo?: (logId: st
       ) : (
         <ul className="divide-y divide-slate-100 dark:divide-slate-800">
           {entries.map((e) => {
-            const when = formatTime12h(new Date(e.at));
+            const when = formatTime12h(wallOf(new Date(e.at)));
             const Icon = e.kind === 'reminder' ? Bell : e.kind === 'task' ? CheckCircle2 : MessageSquareText;
             return (
               <li key={e.id} className="py-2 flex items-start gap-3">

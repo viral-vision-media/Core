@@ -3,6 +3,7 @@
  * notification plan and the AI snapshot. Unit-tested in tests/v2.test.ts.
  */
 import type { DoseStatus, FoodTiming, MedicationLog, Medicine } from '../types/core';
+import { wall } from './clock';
 import { addDays, getLastNDays, parseHHMMToMinutes } from './date';
 
 export interface DoseDue {
@@ -116,8 +117,8 @@ export interface AdherenceResult {
   /** 0-100 for the last `days` ignoring unlogged future doses. */
 }
 
-/** Adherence over the last `days` days counting taken / skipped / missed (past, unlogged). */
-export function adherence(medicines: Medicine[], logs: MedicationLog | undefined, todayKey: string, days = 7, now: Date = new Date()): AdherenceResult {
+/** Adherence over the last `days` days counting taken / skipped / missed (past, unlogged). `now` is the location wall clock. */
+export function adherence(medicines: Medicine[], logs: MedicationLog | undefined, todayKey: string, days = 7, now: Date = wall()): AdherenceResult {
   let taken = 0;
   let skipped = 0;
   let missed = 0;

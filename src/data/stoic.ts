@@ -1,3 +1,5 @@
+import { wall } from '../utils/clock';
+
 export interface StoicQuote {
   text: string;
   author: string;
@@ -226,10 +228,10 @@ export const STOIC_QUOTES: StoicQuote[] = [
   { text: 'The secret of getting ahead is getting started.', author: 'Mark Twain', theme: 'Time' },
 ];;
 
-export function getDailyStoicQuote(date = new Date()): StoicQuote {
-  const dayOfYear = Math.floor(
-    (date.getTime() - new Date(date.getFullYear(), 0, 0).getTime()) / 86400000
-  );
+/** The quote of the day. `date` is the location wall clock (`wall()`); only its calendar fields are read. */
+export function getDailyStoicQuote(date: Date = wall()): StoicQuote {
+  const year = date.getFullYear();
+  const dayOfYear = Math.floor((Date.UTC(year, date.getMonth(), date.getDate()) - Date.UTC(year - 1, 11, 31)) / 86400000);
   return STOIC_QUOTES[dayOfYear % STOIC_QUOTES.length];
 }
 

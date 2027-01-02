@@ -3,6 +3,7 @@ import { Award, Lock, Sparkles } from 'lucide-react';
 import type { CoreData } from '../../types/core';
 import { ACHIEVEMENT_CATEGORY_LABEL, evaluateAchievements, newlyUnlocked, type Achievement } from '../../utils/achievements';
 import { speakCoachSpeech, stopActiveSpeech } from '../../utils/audio';
+import { AvatarRenderer } from '../../utils/avatar/renderer';
 
 const SEEN_KEY = 'core_gym_achievements_seen_v2';
 const TIER_GLOW: Record<1 | 2 | 3, string> = {
@@ -38,6 +39,8 @@ export const AchievementsGrid: React.FC<{ data: CoreData; onToast?: (text: strin
       setSeen(next);
       const names = fresh.map((a) => a.title).join(', ');
       onToast?.(`Achievement unlocked: ${names}`, 'success');
+      // v10: the avatar nods and smiles (only when a 3D view is on screen).
+      if (AvatarRenderer.shared().isMounted()) AvatarRenderer.shared().celebrate();
       const line = fresh.length === 1 ? `Achievement unlocked: ${fresh[0].title}. ${fresh[0].description}` : `Three achievements unlocked: ${names}. Keep pushing.`;
       stopActiveSpeech();
       void speakCoachSpeech(line, data.settings, undefined, { isCue: true }).catch(() => undefined);

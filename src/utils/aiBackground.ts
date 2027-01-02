@@ -13,6 +13,7 @@
 import type { CoreData } from '../types/core';
 import { aiRequestBackground, isNativeApp } from '../services/ai';
 import { hasAnyProvider, readRouterSettings, todayTokens } from '../services/aiProfiles';
+import { realNowMs } from './clock';
 import { addDays, formatHHMM12h, toDateKey } from './date';
 import { isWithinSleepWindow } from './date';
 import { dosesForDate } from './medicines';
@@ -133,7 +134,7 @@ function compactSnapshot(data: CoreData): string {
   const m = data.dailyLogs[today] || emptyDailyMetrics();
   const log = data.habitLogs[today] || {};
   const done = data.habits.filter((h) => isHabitComplete(h, log[h.id])).length;
-  const quit = (data.quitHabits || []).map((q) => `${q.title} ${Math.floor((Date.now() - new Date(q.startedAt).getTime()) / 86400000)}d clean`).join(', ');
+  const quit = (data.quitHabits || []).map((q) => `${q.title} ${Math.floor((realNowMs() - new Date(q.startedAt).getTime()) / 86400000)}d clean`).join(', ');
   return [
     `Habits ${done}/${data.habits.length}`,
     `Water ${m.waterMl}/${data.settings.waterGoalMl}ml`,

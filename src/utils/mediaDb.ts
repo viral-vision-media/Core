@@ -1,4 +1,5 @@
 // High-capacity on-device IndexedDB vault for 100+ days of proof photos & custom uploaded alarm songs.
+import { now as clockNow } from './clock';
 
 const DB_NAME = 'core_media_db_v1';
 /** v3 (version 3) adds the Reading Studio store (page photos + imported e-books); earlier stores are untouched. */
@@ -199,7 +200,7 @@ export async function saveAlarmAudio(id: string, file: File): Promise<StoredAlar
     mimeType: file.type || 'audio/mpeg',
     dataUrl,
     sizeBytes: file.size || dataUrl.length,
-    uploadedAt: new Date().toISOString(),
+    uploadedAt: clockNow().toISOString(),
   };
 
   try {
@@ -391,7 +392,7 @@ export async function saveBookMedia(id: string, value: string): Promise<boolean>
       STORE_BOOKS,
       'readwrite',
       (tx) => {
-        tx.objectStore(STORE_BOOKS).put({ id, value, savedAt: new Date().toISOString() } satisfies StoredBookMedia);
+        tx.objectStore(STORE_BOOKS).put({ id, value, savedAt: clockNow().toISOString() } satisfies StoredBookMedia);
       },
       'resolve'
     );

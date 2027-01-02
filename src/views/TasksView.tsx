@@ -4,6 +4,7 @@ import { RunRoutineModal } from '../components/v4/RunRoutineModal';
 import { RoutineTimeline } from '../components/v8/RoutineTimeline';
 import { CoreData, Goal, GoalCategory, Routine, RoutineStep, Task, TaskPriority } from '../types/core';
 import { addDays, formatShortDate, toDateKey } from '../utils/date';
+import { wall } from '../utils/clock';
 
 interface TasksViewProps {
   data: CoreData;
@@ -133,9 +134,9 @@ export const TasksView: React.FC<TasksViewProps> = ({
         };
 
   const [running, setRunning] = useState<Routine | null>(null);
-  const [now, setNow] = useState(() => new Date());
+  const [now, setNow] = useState(() => wall());
   React.useEffect(() => {
-    const t = window.setInterval(() => setNow(new Date()), 30_000);
+    const t = window.setInterval(() => setNow(wall()), 30_000);
     return () => window.clearInterval(t);
   }, []);
 

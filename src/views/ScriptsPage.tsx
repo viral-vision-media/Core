@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpenText, Heart, LoaderCircle, Pause, PenLine, Play, Sparkles, Square, Trash2, X } from 'lucide-react';
 import type { CoreData, Script, ScriptKind, ScriptSection, UserSettings } from '../types/core';
-import { aiRequest } from '../services/ai';
+import { AiError } from '../services/ai';
+import { aiRequestOrLocal, localAnswerNote, localCoachReply } from '../services/aiResilient';
+import { wall } from '../utils/clock';
 import { getNowPlaying, toggleScriptEverywhere, stopScriptEverywhere, subscribeScriptPlayer, REPEAT_OPTIONS } from '../utils/scriptPlayer';
 
 const KIND_LABEL: Record<ScriptKind, string> = {
@@ -17,6 +19,23 @@ const KIND_LABEL: Record<ScriptKind, string> = {
 };
 
 const KINDS = Object.keys(KIND_LABEL) as ScriptKind[];
+
+/**
+ * v10: a script written by the app's own rules when no AI key can answer (busy, offline, no key) —
+ * the same fields the generated script has, one spoken line per part, grounded in the user's day.
+ */
+export function localScript(kind: ScriptKind, brief: string, data: CoreData, name: string, now: Date = wall()): Omit<Script, 'id' | 'createdAt'> {
+  const text = localCoachReply({ prompt: brief, kind: 'script', name, now, data });
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  return {
+    title: brief.trim().replace(/\s+/g, ' ').slice(0, 60) || `${KIND_LABEL[kind]} script`,
+    kind,
+    text,
+    sections: (lines.length ? lines : [text]).map((line) => ({ label: '', text: line, pauseAfterSec: 1.5 })),
+    durationMin: Math.max(1, Math.round(text.split(/\s+/).length / 140)),
+    source: 'ai',
+  };
+}
 
 const PROMPT_SUGGESTIONS = [
   'A 5-minute morning fire-up for a day I want to skip',
@@ -46,6 +65,8 @@ export const ScriptsPage: React.FC<ScriptsPageProps> = ({ data, settings, onAdd,
   const [genKind, setGenKind] = useState<ScriptKind>('motivation');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+  /** v10: shown under the notice when the saved script came from the app's own rules, not the AI. */
+  const [fallbackNote, setFallbackNote] = useState('');
   const [writeTitle, setWriteTitle] = useState('');
   const [writeText, setWriteText] = useState('');
   const [writeKind, setWriteKind] = useState<ScriptKind>('custom');
@@ -77,12 +98,27 @@ export const ScriptsPage: React.FC<ScriptsPageProps> = ({ data, settings, onAdd,
     if (!brief || busy) return;
     setBusy(true);
     setNotice('');
+    setFallbackNote('');
     try {
-      const res = await aiRequest<Script>('/api/script/generate', { title: '', kind: genKind, brief, name: settings.name });
-      onAdd({ title: res.title, kind: res.kind || genKind, text: res.text, sections: res.sections, voiceStyle: res.voiceStyle, durationMin: Math.max(1, Math.round(res.text.split(/\s+/).length / 140)), source: 'ai' });
+      const local = () => localScript(genKind, brief, data, settings.name);
+      const res = await aiRequestOrLocal<Partial<Script>>('/api/script/generate', { title: '', kind: genKind, brief, name: settings.name }, local);
+      const usable = Boolean(res.value?.text?.trim());
+      const script = usable ? res.value : local();
+      // v10: an answer without any text is not usable — the app's own script stands in and says so.
+      setFallbackNote(usable ? (res.local ? res.note || '' : '') : localAnswerNote(new AiError('The script came back empty.', 'parse', 502)));
+      const text = String(script.text || '');
+      onAdd({
+        title: script.title || brief.slice(0, 60),
+        kind: script.kind || genKind,
+        text,
+        sections: script.sections,
+        voiceStyle: script.voiceStyle,
+        durationMin: Math.max(1, Math.round(text.split(/\s+/).length / 140)),
+        source: 'ai',
+      });
       setShowGen(false);
       setPrompt('');
-      setNotice(`Saved "${res.title}" — tap play to hear it.`);
+      setNotice(`Saved "${script.title || 'script'}" — tap play to hear it.`);
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Could not generate the script.');
     } finally {
@@ -124,6 +160,7 @@ export const ScriptsPage: React.FC<ScriptsPageProps> = ({ data, settings, onAdd,
       </div>
 
       {notice && <p className="text-xs text-teal-700 dark:text-teal-300">{notice}</p>}
+      {fallbackNote && <p className="text-[11px] text-slate-400 dark:text-slate-500">{fallbackNote}</p>}
 
       {visible.length === 0 ? (
         <div className="rounded-3xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 p-8 text-center space-y-3">

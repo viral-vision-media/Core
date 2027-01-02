@@ -4,7 +4,8 @@ import type { WeatherState } from '../hooks/useWeather';
 import type { StoreApi } from '../services/agentExecutor';
 import { AGENT_TOOL_NAMES, stripActions, type AgentAction } from '../services/agentTools';
 import { useGeminiLiveCoach, type LiveCoachStatus, type LiveToolCall, type LiveToolResult } from '../hooks/useGeminiLiveCoach';
-import { aiRequest, refreshServerAiStatus, serverAiAvailable } from '../services/ai';
+import { isNativeApp, refreshServerAiStatus, serverAiAvailable } from '../services/ai';
+import { aiRequestOrLocal, localCoachReply } from '../services/aiResilient';
 import { getAiProfiles } from '../services/aiProfiles';
 import { isSpeechifyVoice, voiceById } from '../services/voices';
 import { isEchoOf } from '../utils/voiceText';
@@ -29,8 +30,28 @@ import {
 } from '../utils/audio';
 import { parseQuickLocalCommand } from '../utils/quickCommand';
 import { formatTime12h } from '../utils/date';
-import { canRecord, hasSttProvider, listen, looksLikeEcho, recordUntil, transcribeWithProviderDetailed } from '../utils/speech';
-import { currentZone, wall } from '../utils/clock';
+import {
+  RECO_NOT_AVAILABLE_CODES,
+  WEB_RESULT_WATCHDOG_MS,
+  WEB_START_WATCHDOG_MS,
+  canRecord,
+  decideListenEngine,
+  decideProviderTurn,
+  decideWebSessionOutcome,
+  getSpeechRecognitionCtor,
+  hasSttProvider,
+  judgeTranscript,
+  listen,
+  listenBlockerMessage,
+  looksLikeEcho,
+  micFailureMessage,
+  recordUntil,
+  transcribeWithProviderDetailed,
+  type ListenReadiness,
+  type MicOpenFailure,
+  type TranscriptVerdict,
+} from '../utils/speech';
+import { currentZone, realNowMs, wall } from '../utils/clock';
 import { coachTimeRule } from '../utils/timeAwareness';
 import { on } from '../utils/appBus';
 import { buildCoachSnapshot, type SnapshotBattery } from './snapshot';
@@ -65,6 +86,12 @@ export interface ChatMessage {
   provider?: string;
   local?: boolean;
   photo?: string;
+  /**
+   * v10: one calm, muted line shown under a reply that did NOT come from the model (every key was
+   * busy, offline, no key…) — "this answer came from Core's own rules". Never spoken, never sent
+   * to the model as history; the reply itself is kept and spoken exactly like an AI reply.
+   */
+  note?: string;
 }
 
 /** Compact log of everything the voice coach changed — shown on the Coach page and the mini-bar with Undo. */
@@ -93,7 +120,34 @@ const QUIET_TOOLS = new Set(['navigate_to', 'navigate_tab', 'open_modal', 'undo_
 const CHAT_STORAGE_KEY = 'core_coach_chat_v1';
 const CHAT_STORAGE_MAX = 40;
 const ACTION_LOG_MAX = 20;
-const uid = (prefix: string) => `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+const uid = (prefix: string) => `${prefix}_${realNowMs()}_${Math.random().toString(36).slice(2, 7)}`;
+
+/**
+ * v10: what really happened in a tool batch, said the way the model would have said it — used when
+ * no key is free to phrase the outcome, so a failed or half-done batch is never left unexplained.
+ * Read tools answer with their list; wording meant only for the model is never shown to the user.
+ */
+export function localOutcomeReply(outcomes: ToolOutcome[]): string {
+  const done: string[] = [];
+  const parts: string[] = [];
+  for (const o of outcomes) {
+    if (o.ok && o.output) {
+      const output = String(o.output);
+      parts.push(output.startsWith('•') ? `${o.label}:\n${output}` : o.label);
+    } else if (o.ok) {
+      done.push(o.label);
+    } else if (o.error === 'pending_confirmation') {
+      parts.push(o.label);
+    } else {
+      parts.push(`${o.label}${o.candidates?.length ? ` — which one: ${o.candidates.join(' · ')}?` : ''}`);
+    }
+  }
+  if (done.length) parts.unshift(`Done — ${done.join('; ')}.`);
+  return parts.join(' ') || 'Nothing changed.';
+}
+
+/** v10: the note under a reply the stream started but could not finish (the shown text is kept as it is). */
+export const CUT_OFF_NOTE = 'The answer was cut off before it finished — ask again for the full reply.';
 
 export interface CoachContextValue {
   // ---- conversation ----
@@ -322,15 +376,25 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
   // ---- Voice Talk state ----
   const [voiceTalk, setVoiceTalk] = useState(false);
   const voiceTalkOnRef = useRef(false);
-  const startVoiceTalkRef = useRef<() => void>(() => undefined);
   const stopVoiceTalkRef = useRef<() => void>(() => undefined);
+  /** v10: arms one listening turn with the engine `listenReadiness()` picks (the re-arm path). */
+  const armListenerRef = useRef<() => void>(() => undefined);
+  const rearmVoiceTalkRef = useRef<() => void>(() => undefined);
   const [voiceTalkError, setVoiceTalkError] = useState('');
   const [heardText, setHeardText] = useState('');
   const [talkMicLevel, setTalkMicLevel] = useState(0);
   const speechRecoRef = useRef<{ stop: () => void; abort: () => void } | null>(null);
   const providerStopRef = useRef(false);
   const watchdogRef = useRef<number | null>(null);
+  /** v10: a started browser recognizer that stays silent this long is hung — the provider engine takes over. */
+  const resultWatchdogRef = useRef<number | null>(null);
   const emptyTurnsRef = useRef(0);
+  /** v10: browser-recognizer sessions in a row that ended without hearing anything. */
+  const webEmptySessionsRef = useRef(0);
+  /** v10: the browser recognizer failed on this device during this page life — the provider engine leads from now on. */
+  const webEngineFailedRef = useRef(false);
+  /** v10: the permission API's last answer for the microphone (never consulted inside the app WebView, where it misreports). */
+  const micPermissionRef = useRef<'granted' | 'denied' | 'prompt' | 'unknown'>('unknown');
   const oneShotRef = useRef(false);
   /** The shell is speaking one of its own lines (reminder): re-arm the provider listener afterwards. */
   const rearmAfterAnnounceRef = useRef(false);
@@ -377,7 +441,7 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
 
   const pushLog = useCallback((entries: Array<Omit<ActionLogEntry, 'id' | 'at'>>) => {
     if (!entries.length) return;
-    setActionLog((prev) => [...prev, ...entries.map((e) => ({ ...e, id: uid('al'), at: Date.now() }))].slice(-ACTION_LOG_MAX));
+    setActionLog((prev) => [...prev, ...entries.map((e) => ({ ...e, id: uid('al'), at: realNowMs() }))].slice(-ACTION_LOG_MAX));
   }, []);
 
   const runDetailed = useCallback(
@@ -682,10 +746,14 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
       const feed = createSentenceFeed();
       const streamId = uid('a');
       const live: { stream: StreamSpeech | null } = { stream: null };
+      // v10: what the stream has shown so far. A reply that broke off mid-sentence is KEPT as the
+      // answer — the local answer only steps in when the stream failed before any text was shown.
+      let streamed = '';
       const canStream = latest.settings.autoSpeak && ttsEngine !== 'local' && !liveOpenRef.current;
       const onDelta = canStream
         ? (partial: string) => {
             const shown = stripActions(partial);
+            streamed = shown;
             coachLastLineRef.current = shown;
             setMessages((prev) => upsertStream(prev, streamId, shown));
             for (const sentence of feed.push(partial)) {
@@ -714,9 +782,28 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
         history: history.map((m) => ({ role: m.role, text: m.text })),
       };
 
+      /**
+       * v10: the zero-token answer, in the exact shape the AI reply has, for when no key can answer
+       * (busy keys, no key, offline, timeout…). It is grounded in the same snapshot the model was
+       * given plus the store, so it speaks about the user's real day — and it is shown and spoken
+       * exactly like an AI reply, with `note` saying where it came from.
+       */
+      const localAnswer = (): { reply: string; actions?: AgentAction[]; provider?: string } => {
+        if (streamed.trim()) return { reply: streamed.trim() };
+        let text = '';
+        try {
+          text = localCoachReply({ prompt: trimmed || '(sent a photo)', snapshot: body.contextSummary, kind: 'chat', name: latest.settings.name, now: wall(), data: latest });
+        } catch {
+          text = 'I could not reach the AI just now — tell me again in a moment.';
+        }
+        return { reply: attachment ? `The photo could not be read this time — send it again in a moment. ${text}` : text };
+      };
+
       try {
-        const payload = await aiRequest<{ reply?: string; actions?: AgentAction[]; provider?: string }>('/api/agent', body, 60000, { onDelta });
-        if (live.stream) {
+        const res = await aiRequestOrLocal<{ reply?: string; actions?: AgentAction[]; provider?: string }>('/api/agent', body, localAnswer, { timeoutMs: 60000, onDelta });
+        const payload = res.value;
+        // (A reply that broke off keeps the text it showed; its unfinished last fragment is not spoken.)
+        if (live.stream && !res.local) {
           const rest = feed.flush();
           if (rest) live.stream.push(rest);
         }
@@ -726,6 +813,7 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
         const firstText = payload.reply || (proposed.length ? 'On it.' : 'Locked in and ready. Tell me what you want to conquer next.');
         const aiMsgId = live.stream ? streamId : uid('a');
         const aiMsg: ChatMessage = { id: aiMsgId, role: 'assistant', text: firstText, provider: payload.provider };
+        if (res.local) aiMsg.note = streamed.trim() ? CUT_OFF_NOTE : res.note;
         setMessages((prev) => [...prev.filter((m) => m.id !== streamId), aiMsg]);
 
         const outcomes = proposed.length ? await runTools(proposed, 'chat') : [];
@@ -750,14 +838,18 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
 
         // Something failed, was ambiguous, or a read tool returned data: let the model answer with the truth.
         if (outcomes.some((o) => !o.ok || Boolean(o.output))) {
-          const follow = await aiRequest<{ reply?: string; provider?: string }>(
+          // v10: when no key is free to phrase it, the app's own account of the batch is shown
+          // (it used to be swallowed and the user saw an unexplained half-done batch).
+          const followRes = await aiRequestOrLocal<{ reply?: string; provider?: string }>(
             '/api/agent',
             { ...body, history: [...history, { role: 'assistant' as const, text: firstText }], actionResults: outcomes.map(stripOutcome) },
-            40000
-          ).catch(() => null);
+            () => ({ reply: localOutcomeReply(outcomes) }),
+            { timeoutMs: 40000 }
+          );
+          const follow = followRes.value;
           const finalText = follow?.reply?.trim();
           if (finalText) {
-            const followMsg = appendAssistant({ text: finalText, provider: follow?.provider, outcomes, actions: aiMsg.actions });
+            const followMsg = appendAssistant({ text: finalText, provider: follow?.provider, outcomes, actions: aiMsg.actions, note: followRes.local ? followRes.note : undefined });
             if (latest.settings.autoSpeak && !liveOpenRef.current) await speakReply(followMsg.id, finalText);
           }
         }
@@ -853,25 +945,43 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
       window.clearTimeout(watchdogRef.current);
       watchdogRef.current = null;
     }
-    speechRecoRef.current?.abort();
+    if (resultWatchdogRef.current) {
+      window.clearTimeout(resultWatchdogRef.current);
+      resultWatchdogRef.current = null;
+    }
+    // v10: forget the session BEFORE aborting. `abort()` fires the recognizer's onEnd synchronously,
+    // and that callback must see the session is already over — the old order let it re-arm or start
+    // a SECOND provider listener on top of the one the caller was about to start.
+    const reco = speechRecoRef.current;
     speechRecoRef.current = null;
+    reco?.abort();
     setVoiceTalk(false);
     setHeardText('');
     setTalkMicLevel(0);
   }, []);
   stopVoiceTalkRef.current = stopVoiceTalk;
 
+  /** v10: is this transcript the user's voice, our own echo, or a turn that arrived while the coach is still busy? */
+  const judgeForCoach = useCallback(
+    (text: string): TranscriptVerdict =>
+      judgeTranscript(text, { echo: looksLikeEcho(text.trim(), coachLastLineRef.current, appAudioEndedAtMs()), busy: busyRef.current }),
+    []
+  );
+
   /** A transcript that is really the user's voice: not our own echo coming back. */
   const acceptTranscript = useCallback(
     (text: string): boolean => {
-      const said = text.trim();
-      if (!said) return false;
-      if (looksLikeEcho(said, coachLastLineRef.current, appAudioEndedAtMs())) return false;
-      emptyTurnsRef.current = 0;
-      if (!busyRef.current) void sendMessage(said, undefined, true);
-      return true;
+      const verdict = judgeForCoach(text);
+      if (verdict === 'send') {
+        emptyTurnsRef.current = 0;
+        // v10: the engine just proved it works — a stale "blocked" notice from the other engine must not linger.
+        setVoiceTalkError('');
+        void sendMessageRef.current(text, undefined, true);
+        return true;
+      }
+      return verdict === 'busy';
     },
-    [sendMessage]
+    [judgeForCoach]
   );
 
   /** Re-arms the mic after the coach has finished speaking, so the conversation stays hands-free. */
@@ -886,10 +996,10 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
         stopVoiceTalkRef.current();
         return;
       }
-      voiceTalkOnRef.current = false;
-      startVoiceTalkRef.current();
+      armListenerRef.current();
     }, 350);
   }, []);
+  rearmVoiceTalkRef.current = rearmVoiceTalk;
 
   /** True when speech-to-text can run: a profile with an STT key on this device, or the bundled server (which holds the key). */
   const sttAvailable = useCallback((): boolean => hasSttProvider(getAiProfiles()) || serverAiAvailable().sttAvailable, []);
@@ -905,8 +1015,62 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
     return status.sttAvailable;
   }, []);
 
+  // v10: on the web, remember whether the microphone permission is already denied, so a tap can say
+  // so at once instead of flashing "Listening…" and failing a second later. Inside the app WebView
+  // the permission API does not describe the Android permission (getUserMedia asks for it itself).
+  useEffect(() => {
+    if (isNativeApp() || typeof navigator === 'undefined' || !navigator.permissions || typeof navigator.permissions.query !== 'function') return;
+    let alive = true;
+    const probe = () => {
+      navigator.permissions
+        .query({ name: 'microphone' } as unknown as PermissionDescriptor)
+        .then((status) => {
+          if (!alive) return;
+          micPermissionRef.current = status.state === 'denied' ? 'denied' : status.state === 'granted' ? 'granted' : 'prompt';
+        })
+        .catch(() => undefined);
+    };
+    probe();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') probe();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      alive = false;
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
+
+  /**
+   * v10: which engine listens next, and — when nothing can — the honest reason. The provider engine
+   * (microphone → AI transcription) leads inside the app WebView, where the browser recognizer exists
+   * but does not work, and once the browser recognizer has failed here.
+   */
+  const listenReadiness = useCallback((): ListenReadiness => {
+    const profilesHaveStt = hasSttProvider(getAiProfiles());
+    const serverStt = serverAiAvailable().sttAvailable;
+    return decideListenEngine({
+      webEngine: getSpeechRecognitionCtor() !== null,
+      canRecord: canRecord(),
+      sttProvider: profilesHaveStt || serverStt,
+      nativeApp: isNativeApp(),
+      webEngineFailed: webEngineFailedRef.current,
+      micPermission: micPermissionRef.current,
+    });
+  }, []);
+
   /** v5 engine 2 — record with the microphone and transcribe through the AI provider. */
   const startProviderListeningRef = useRef<() => void>(() => undefined);
+
+  /** v10: hands the microphone to the provider engine — from now on it leads on this device. */
+  const switchToProvider = useCallback(() => {
+    webEngineFailedRef.current = true;
+    // Whatever the browser engine complained about ("Microphone blocked…", "service unreachable…")
+    // is that engine's problem; the provider engine reports its own, if it has one.
+    setVoiceTalkError('');
+    startProviderListeningRef.current();
+  }, []);
+
   const startProviderListening = useCallback(() => {
     if (!canRecord()) {
       setVoiceTalkError('Voice Talk needs a microphone. Check the permission and try again.');
@@ -922,17 +1086,21 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
       // `sttAvailable`, so Voice Talk must not refuse there just because no client profile has a key.
       if (!(await sttAvailableNow())) {
         if (!voiceTalkOnRef.current) return;
-        setVoiceTalkError('This device has no working built-in speech engine. Add an AI key with speech-to-text (Gemini or Groq Whisper) in Settings → AI Providers and Core will transcribe your voice with it.');
+        setVoiceTalkError(listenBlockerMessage('no-stt-key'));
         stopVoiceTalkRef.current();
         return;
       }
       // Never open the microphone while our own voice is still playing (echo) or within its tail.
       for (let i = 0; i < 50 && !micSafeToOpen(); i++) await new Promise((r) => setTimeout(r, 200));
       if (!voiceTalkOnRef.current) return;
+      let micFailure: MicOpenFailure | null = null;
       const rec = await recordUntil(() => providerStopRef.current, 30_000, {
         onLevel: (lvl) => setTalkMicLevel(lvl),
         onSpeechStart: () => setHeardText('Listening…'),
         openDelayMs: 250,
+        onMicError: (reason) => {
+          micFailure = reason;
+        },
       });
       setTalkMicLevel(0);
       if (!voiceTalkOnRef.current) return; // the user ended Voice Talk
@@ -940,64 +1108,143 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
         if (rearmAfterAnnounceRef.current && !oneShotRef.current) {
           // stopped by announceSpokenLine (a reminder is speaking) — wait for it, then listen again
           rearmAfterAnnounceRef.current = false;
-          rearmVoiceTalk();
+          rearmVoiceTalkRef.current();
         }
         return;
       }
       if (!rec) {
-        setVoiceTalkError('Could not access the microphone — allow the microphone for Core and try again.');
+        // v10: say WHY the microphone did not open — permission, no device, busy — never a generic "could not access".
+        setVoiceTalkError(micFailure ? micFailureMessage(micFailure) : 'Could not access the microphone — allow the microphone for Core and try again.');
         stopVoiceTalkRef.current();
         return;
       }
+      // The microphone works: a notice left over from the browser engine ("Microphone blocked…") is history now.
+      setVoiceTalkError('');
       setHeardText('Transcribing…');
       // v7: the detailed route keeps the real error and passes the spoken language as a hint.
       const { text, error } = await transcribeWithProviderDetailed(rec, settings.sttLanguage || 'en-US');
       if (!voiceTalkOnRef.current) return;
       setHeardText('');
-      if (text && acceptTranscript(text)) {
-        rearmVoiceTalk();
-      } else if (text) {
-        if (voiceTalkOnRef.current) startProviderListeningRef.current(); // our own echo — keep listening, no turn burned
-      } else if (error && /no ai provider|no key|not configured|api key|503/i.test(error)) {
-        setVoiceTalkError('Speech-to-text is not available on this route — add a Gemini or Groq key in Settings → AI Providers, or type your answer.');
-        stopVoiceTalkRef.current();
-      } else if ((rec as { tooShort?: boolean }).tooShort || rec.durationMs < 2500) {
-        emptyTurnsRef.current++;
-        if (emptyTurnsRef.current >= 4 && !oneShotRef.current) {
-          setVoiceTalkError('Voice Talk kept hearing its own voice. Tap the mic to restart it, or use Tap-to-talk.');
-          stopVoiceTalkRef.current();
-        } else if (voiceTalkOnRef.current) {
+      // v10: one pure decision for what follows — a failed request is reported as that (it used to
+      // become "Nothing was heard"), echo and noise keep listening a bounded number of times.
+      const outcome = decideProviderTurn({
+        text,
+        error: error || '',
+        durationMs: rec.durationMs,
+        tooShort: Boolean((rec as { tooShort?: boolean }).tooShort),
+        verdict: judgeForCoach(text),
+        emptyTurnsBefore: emptyTurnsRef.current,
+        oneShot: oneShotRef.current,
+      });
+      emptyTurnsRef.current = outcome.emptyTurns;
+      switch (outcome.action) {
+        case 'send':
+          void sendMessageRef.current(outcome.text, undefined, true);
+          rearmVoiceTalkRef.current();
+          break;
+        case 'rearm':
+          rearmVoiceTalkRef.current();
+          break;
+        case 'listen':
           startProviderListeningRef.current();
-        }
-      } else {
-        setVoiceTalkError('Nothing was heard. Speak a little louder, closer to the microphone.');
-        stopVoiceTalkRef.current();
+          break;
+        default:
+          setVoiceTalkError(outcome.error);
+          stopVoiceTalkRef.current();
       }
     })();
-  }, [acceptTranscript, rearmVoiceTalk, settings.sttLanguage, sttAvailableNow]);
+  }, [judgeForCoach, settings.sttLanguage, sttAvailableNow]);
   startProviderListeningRef.current = startProviderListening;
 
-  const startVoiceTalk = useCallback(() => {
+  /**
+   * v10: arms ONE listening turn with the engine `listenReadiness()` picks. Nothing else: the
+   * counters, the last error and the one-shot flag belong to the whole session and are reset by
+   * `beginVoiceTalk`, never by a re-arm.
+   */
+  const armListener = useCallback(() => {
     const lang = settings.sttLanguage || 'en-US';
-    const providerAvailable = sttAvailable();
+    const readiness = listenReadiness();
+    if (readiness.engine === 'none') {
+      // Honest at once: no engine can listen here, and the bubble says why instead of "Listening…".
+      setVoiceTalkError(readiness.message);
+      stopVoiceTalkRef.current();
+      return;
+    }
+    if (readiness.engine === 'provider') {
+      startProviderListeningRef.current();
+      return;
+    }
+    // ---- the browser recognizer, with the provider engine as its fallback ----
+    const providerAvailable = canRecord() && sttAvailable();
     let started = false;
     let gotResult = false;
-    // v6: show the listening state immediately — the browser engine can take a moment to start.
+    let errorCode = '';
+    let hung = false;
+    let settled = false;
+    let session: ReturnType<typeof listen> = null;
+    const clearWatchdogs = () => {
+      if (watchdogRef.current) {
+        window.clearTimeout(watchdogRef.current);
+        watchdogRef.current = null;
+      }
+      if (resultWatchdogRef.current) {
+        window.clearTimeout(resultWatchdogRef.current);
+        resultWatchdogRef.current = null;
+      }
+    };
+    /**
+     * Ends this browser session exactly once and decides what listens next. `abort()` fires the
+     * recognizer's onEnd synchronously, so a caller sets its reason (`hung`, `errorCode`) BEFORE
+     * aborting — this function then runs from inside that onEnd.
+     */
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      clearWatchdogs();
+      if (speechRecoRef.current === session) speechRecoRef.current = null;
+      if (!voiceTalkOnRef.current) {
+        setVoiceTalk(false);
+        return;
+      }
+      const emptySessions = gotResult ? webEmptySessionsRef.current : webEmptySessionsRef.current + 1;
+      webEmptySessionsRef.current = emptySessions;
+      const outcome = decideWebSessionOutcome({ started, gotResult, errorCode, providerAvailable, emptySessions, hung });
+      if (outcome.action === 'provider') {
+        switchToProvider();
+        return;
+      }
+      if (outcome.action === 'stop') {
+        setVoiceTalkError(outcome.error);
+        stopVoiceTalkRef.current();
+        return;
+      }
+      rearmVoiceTalkRef.current();
+    };
+    /**
+     * Watchdog 2 (v10): the recognizer started but stays silent — no interim or final result and no
+     * end. Such a recognizer is hung; it used to leave the bubble on "Listening…" until the user gave up.
+     * Re-armed on every interim result, so a long answer is never cut off.
+     */
+    const armResultWatchdog = () => {
+      if (resultWatchdogRef.current) window.clearTimeout(resultWatchdogRef.current);
+      resultWatchdogRef.current = window.setTimeout(() => {
+        if (gotResult || settled || !voiceTalkOnRef.current) return;
+        hung = true;
+        session?.abort(); // → onEnd → settle()
+        settle();
+      }, WEB_RESULT_WATCHDOG_MS);
+    };
     voiceTalkOnRef.current = true;
     setVoiceTalk(true);
-    // Watchdog: on some Android WebViews the browser engine exists but never starts. If it has not
-    // started within 2.5 s, switch to the AI-provider engine instead of silently switching off.
+    setHeardText('');
+    // Watchdog 1: on some Android WebViews the browser engine exists but never starts. If it has not
+    // started within 2.5 s, the provider engine takes over instead of silently switching off.
     watchdogRef.current = window.setTimeout(() => {
-      if (started || !voiceTalkOnRef.current) return;
-      speechRecoRef.current?.abort();
-      speechRecoRef.current = null;
-      if (providerAvailable || canRecord()) startProviderListeningRef.current();
-      else {
-        setVoiceTalkError('The built-in speech engine did not start on this device. Add an AI key with speech-to-text in Settings → AI Providers.');
-        stopVoiceTalkRef.current();
-      }
-    }, 2500);
-    const session = listen(lang, {
+      if (started || settled || !voiceTalkOnRef.current) return;
+      session?.abort(); // → onEnd → settle()
+      settle();
+    }, WEB_START_WATCHDOG_MS);
+    session = listen(lang, {
       onStart: () => {
         started = true;
         if (watchdogRef.current) {
@@ -1006,10 +1253,15 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
         }
         setVoiceTalk(true);
         setHeardText('Listening…');
+        armResultWatchdog();
       },
-      onInterim: (t) => setHeardText(t),
+      onInterim: (t) => {
+        setHeardText(t);
+        if (!settled) armResultWatchdog();
+      },
       onFinal: (said) => {
         gotResult = true;
+        webEmptySessionsRef.current = 0;
         setHeardText('');
         if (said) {
           const accepted = acceptTranscript(said);
@@ -1022,62 +1274,74 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
           }
         }
       },
-      onError: (msg) => setVoiceTalkError(msg),
-      onEnd: () => {
-        if (speechRecoRef.current !== session) return; // aborted on purpose (stop / watchdog)
-        speechRecoRef.current = null;
-        if (!voiceTalkOnRef.current) {
-          setVoiceTalk(false);
-          return;
+      // v10: the raw code decides — "not available here" (permission, capture, network, language) hands
+      // over to the provider engine at once instead of re-arming the engine that just said it cannot work.
+      onErrorCode: (code) => {
+        errorCode = code;
+        if (!settled && RECO_NOT_AVAILABLE_CODES.has(code)) {
+          session?.abort(); // → onEnd → settle()
+          settle();
         }
-        // The engine gave up without ever starting or hearing anything → fall back to the provider.
-        if (!started && !gotResult && (providerAvailable || canRecord())) {
-          startProviderListeningRef.current();
-          return;
-        }
-        rearmVoiceTalk();
       },
+      onError: (msg) => setVoiceTalkError(msg),
+      onEnd: () => settle(),
     });
     if (!session) {
-      if (watchdogRef.current) {
-        window.clearTimeout(watchdogRef.current);
-        watchdogRef.current = null;
-      }
+      clearWatchdogs();
       startProviderListeningRef.current();
       return;
     }
+    if (settled) {
+      // The recognizer answered before `listen()` even returned (a synchronous error) — the fallback is already running.
+      try {
+        session.abort();
+      } catch {
+        // Already stopped
+      }
+      return;
+    }
     speechRecoRef.current = session;
-  }, [acceptTranscript, rearmVoiceTalk, settings.sttLanguage, sttAvailable]);
-  startVoiceTalkRef.current = startVoiceTalk;
+  }, [acceptTranscript, listenReadiness, settings.sttLanguage, sttAvailable, switchToProvider]);
+  armListenerRef.current = armListener;
+
+  /**
+   * v10: a fresh Voice Talk start from any page. The bubble used to call the bare `startVoiceTalk`,
+   * which skipped what the Coach page's button did (audio unlock, clearing the last error and the
+   * echo counters, ending a Live session or a stale barge-in listener).
+   */
+  const beginVoiceTalk = useCallback(
+    (oneShot: boolean) => {
+      unlockAudio();
+      setErrorMsg('');
+      setVoiceTalkError('');
+      setHeardText('');
+      setTalkMicLevel(0);
+      emptyTurnsRef.current = 0;
+      webEmptySessionsRef.current = 0;
+      oneShotRef.current = oneShot;
+      if (liveOpenRef.current) stopLive();
+      stopBargeIn();
+      armListenerRef.current();
+    },
+    [stopBargeIn, stopLive]
+  );
+
+  /** Starts hands-free Voice Talk (the bubble, the native launch action, the re-arm path). */
+  const startVoiceTalk = useCallback(() => beginVoiceTalk(false), [beginVoiceTalk]);
 
   const toggleVoiceTalk = useCallback(() => {
-    unlockAudio();
-    setErrorMsg('');
-    setVoiceTalkError('');
-    setHeardText('');
-    emptyTurnsRef.current = 0;
     if (voiceTalk || voiceTalkOnRef.current) {
       stopVoiceTalk();
       return;
     }
-    if (liveOpenRef.current) stopLive();
-    oneShotRef.current = false;
-    stopBargeIn();
-    startVoiceTalk();
-  }, [startVoiceTalk, stopBargeIn, stopLive, stopVoiceTalk, voiceTalk]);
+    beginVoiceTalk(false);
+  }, [beginVoiceTalk, stopVoiceTalk, voiceTalk]);
 
   /** v5.3: Tap-to-talk — one exchange, no auto re-arm, no echo risk. */
   const tapToTalk = useCallback(() => {
-    unlockAudio();
-    setErrorMsg('');
-    setVoiceTalkError('');
-    setHeardText('');
-    emptyTurnsRef.current = 0;
     if (voiceTalk || voiceTalkOnRef.current) stopVoiceTalk();
-    if (liveOpenRef.current) stopLive();
-    oneShotRef.current = true;
-    startVoiceTalk();
-  }, [startVoiceTalk, stopLive, stopVoiceTalk, voiceTalk]);
+    beginVoiceTalk(true);
+  }, [beginVoiceTalk, stopVoiceTalk, voiceTalk]);
 
   const switchMode = useCallback(
     (next: 'live' | 'talk') => {
@@ -1095,7 +1359,7 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
   const lastScreenCueRef = useRef(0);
   useEffect(() => {
     if (!isLive) return;
-    const now = Date.now();
+    const now = realNowMs();
     if (now - lastScreenCueRef.current < 1500) return;
     lastScreenCueRef.current = now;
     liveSendTextCue(buildScreenCue(PAGE_LABELS[activeTab] || activeTab, pageItems(activeTab, dataRef.current)));
@@ -1161,7 +1425,10 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
       voiceTalkOnRef.current = false;
       providerStopRef.current = true;
       if (watchdogRef.current) window.clearTimeout(watchdogRef.current);
-      speechRecoRef.current?.abort();
+      if (resultWatchdogRef.current) window.clearTimeout(resultWatchdogRef.current);
+      const reco = speechRecoRef.current;
+      speechRecoRef.current = null;
+      reco?.abort();
     },
     []
   );

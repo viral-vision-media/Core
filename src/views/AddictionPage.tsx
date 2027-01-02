@@ -27,6 +27,7 @@ import { BedEscapeState, CoreData, HealthBooster, NavTab, QuitHabit, Reminder, U
 import { QuitPlanCard } from '../components/QuitPlanCard';
 import { playTone, speakCoachSpeech, unlockAudio } from '../utils/audio';
 import { toDateKey } from '../utils/date';
+import { now as clockNow, realNowMs } from '../utils/clock';
 import { playSfx } from '../utils/sfx';
 
 interface AddictionPageProps {
@@ -152,7 +153,7 @@ export const AddictionPage: React.FC<AddictionPageProps> = ({
   onAddReminder,
 }) => {
   const [section, setSection] = useState<'bed' | 'quit' | 'boosters'>('bed');
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [nowMs, setNowMs] = useState(() => realNowMs());
   const [urgeTimerSec, setUrgeTimerSec] = useState(0);
   const [urgeHabitId, setUrgeHabitId] = useState<string | null>(null);
   const [resetLockHabit, setResetLockHabit] = useState<QuitHabit | null>(null);
@@ -192,7 +193,7 @@ export const AddictionPage: React.FC<AddictionPageProps> = ({
   const todayBoosters = data.boosterLogs?.[todayKey] || {};
   const bed: BedEscapeState = data.bedEscape || {
     inBedNow: false,
-    lastStatusAt: new Date().toISOString(),
+    lastStatusAt: clockNow().toISOString(),
     escapesToday: {},
     minutesOutToday: {},
     phoneOutOfBedRule: true,
@@ -203,7 +204,7 @@ export const AddictionPage: React.FC<AddictionPageProps> = ({
   };
 
   useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    const id = window.setInterval(() => setNowMs(realNowMs()), 1000);
     return () => window.clearInterval(id);
   }, []);
 

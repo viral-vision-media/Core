@@ -5,9 +5,9 @@
 import React, { useEffect, useState } from 'react';
 import { CalendarCheck, RefreshCw, Sparkles, X } from 'lucide-react';
 import type { CoreData } from '../../types/core';
-import { aiRequest } from '../../services/ai';
+import { aiRequestOrLocal } from '../../services/aiResilient';
 import { buildContextSnapshot, plannerExistingText } from '../../utils/aiSnapshot';
-import { formatTime12h } from '../../utils/date';
+import { formatHHMM12h, formatTime12h, isHabitComplete, parseHHMMToMinutes, toDateKey } from '../../utils/date';
 import { wall } from '../../utils/clock';
 import { Btn, Chip } from './v3ui';
 
@@ -31,19 +31,66 @@ const CAT_COLOR: Record<string, 'teal' | 'sky' | 'amber' | 'rose' | 'violet' | '
   General: 'slate', Care: 'teal', Room: 'slate', Wake: 'amber', Posture: 'teal', Activity: 'violet',
 };
 
+const hmOf = (min: number) => `${String(Math.floor((min / 60) % 24)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+
+/**
+ * v10: the day plan the app proposes by itself when no AI key can answer (busy, offline, no key) —
+ * the same `{ time, title, category, aiNote }` items the coach returns, built from the day's own
+ * facts: water checkpoints for the remaining goal, the first open habit, a focus block on the first
+ * open task, a movement break when nothing was trained, and the wind-down before bedtime. Nothing
+ * is scheduled before now or inside the sleep window, and nothing that already exists is repeated.
+ */
+export function localDayPlan(data: CoreData, now: Date = wall()): PlannerItem[] {
+  const today = toDateKey(now);
+  const metrics = data.dailyLogs?.[today];
+  const settings = data.settings || ({} as CoreData['settings']);
+  const nowMin = now.getHours() * 60 + now.getMinutes() + 5;
+  const bedMin = parseHHMMToMinutes(settings.bedTime, 23 * 60);
+  const items: PlannerItem[] = [];
+  const existing = new Set<string>(
+    [
+      ...((data.dayPlans?.[today] || []).map((p) => p.title)),
+      ...(data.reminders || []).filter((r) => r.enabled).map((r) => r.title),
+    ].map((t) => String(t).toLowerCase())
+  );
+  const add = (min: number, title: string, category: string, aiNote: string) => {
+    const time = Math.round(min);
+    if (time < nowMin || time >= bedMin - 15) return; // never in the past, never inside the wind-down
+    if (existing.has(title.toLowerCase()) || items.some((it) => it.time === hmOf(time))) return;
+    items.push({ time: hmOf(time), title: title.slice(0, 80), category, aiNote });
+  };
+
+  const waterDone = metrics?.waterMl || 0;
+  const waterGoal = settings.waterGoalMl || 3000;
+  const openHabit = (data.habits || []).find((h) => !isHabitComplete(h, data.habitLogs?.[today]?.[h.id]));
+  if (openHabit) add(nowMin + 10, openHabit.title, 'General', 'The smallest open habit first — two minutes, then tick it.');
+  const openTask = (data.tasks || []).find((t) => !t.completed);
+  if (openTask) add(nowMin + 40, `Focus block: ${openTask.title}`, 'Focus', 'One task, one 25-minute timer, nothing else until it rings.');
+  if (!metrics?.workoutMinutes) add(Math.max(nowMin + 90, 16 * 60), 'Move for 10 minutes', 'Activity', 'Ten push-ups and twenty squats already count as training.');
+  add(bedMin - 60, 'Wind down — phone away', 'Sleep', `Lights out at ${formatHHMM12h(settings.bedTime)}; protect tomorrow's energy.`);
+  if (waterDone < waterGoal) {
+    const glasses = Math.max(1, Math.ceil((waterGoal - waterDone) / 250));
+    for (const t of [9 * 60, 11 * 60 + 30, 14 * 60, 16 * 60 + 30, 19 * 60]) add(t, 'Drink a glass of water', 'Water', `${glasses} more glasses to reach today's goal.`);
+  }
+  return items.sort((a, b) => a.time.localeCompare(b.time)).slice(0, 9);
+}
+
 export const DayPlannerModal: React.FC<DayPlannerModalProps> = ({ open, data, weatherText, onClose, onApply }) => {
   const [items, setItems] = useState<PlannerItem[]>([]);
   const [picked, setPicked] = useState<boolean[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  /** v10: one calm line when the schedule on screen came from the app's own rules, not the AI. */
+  const [note, setNote] = useState('');
   const [started, setStarted] = useState(false);
 
   const run = async () => {
     setBusy(true);
     setError('');
+    setNote('');
     try {
       const now = wall();
-      const res = await aiRequest<{ items?: PlannerItem[] }>('/api/coach/plan-day', {
+      const res = await aiRequestOrLocal<{ items?: PlannerItem[] }>('/api/coach/plan-day', {
         name: data.settings.name,
         snapshot: buildContextSnapshot(data, weatherText, now),
         existing: plannerExistingText(data, now),
@@ -51,9 +98,13 @@ export const DayPlannerModal: React.FC<DayPlannerModalProps> = ({ open, data, we
         bedTime: data.settings.bedTime,
         wakeTime: data.settings.wakeTime,
         nowMinutes: now.getHours() * 60 + now.getMinutes() + 5,
-      }, 45000);
-      const list = Array.isArray(res.items) ? res.items : [];
-      if (!list.length) throw new Error('Nothing left to schedule — the day looks full or it is late.');
+      }, () => ({ items: localDayPlan(data, now) }), { timeoutMs: 45000 });
+      if (res.local) setNote(res.note || '');
+      const list = Array.isArray(res.value?.items) ? res.value.items : [];
+      if (!list.length) {
+        setError('Nothing left to schedule — the day looks full or it is late.');
+        return;
+      }
       setItems(list);
       setPicked(list.map(() => true));
     } catch (err) {
@@ -68,6 +119,7 @@ export const DayPlannerModal: React.FC<DayPlannerModalProps> = ({ open, data, we
     setItems([]);
     setPicked([]);
     setError('');
+    setNote('');
     setStarted(false);
     setBusy(false);
   }, [open]);
@@ -125,6 +177,7 @@ export const DayPlannerModal: React.FC<DayPlannerModalProps> = ({ open, data, we
               </div>
             </>
           )}
+          {note && <p className="text-[11px] text-slate-400 dark:text-slate-500">{note}</p>}
           {error && <p className="text-[11px] text-rose-600 dark:text-rose-400">{error}</p>}
         </div>
       </div>

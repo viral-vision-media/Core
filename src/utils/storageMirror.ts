@@ -12,6 +12,7 @@
  *     launch, a missing or corrupt localStorage is restored from the mirror.
  */
 import type { CoreData } from '../types/core';
+import { realNowMs } from './clock';
 
 const MIRROR_DB = 'core_store_mirror_v1';
 const MIRROR_STORE = 'kv';
@@ -44,7 +45,7 @@ export async function mirrorWrite(json: string): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     try {
       const tx = db.transaction(MIRROR_STORE, 'readwrite');
-      tx.objectStore(MIRROR_STORE).put({ key: MIRROR_KEY, json, at: Date.now() });
+      tx.objectStore(MIRROR_STORE).put({ key: MIRROR_KEY, json, at: realNowMs() });
       tx.oncomplete = () => {
         db.close();
         resolve(true);

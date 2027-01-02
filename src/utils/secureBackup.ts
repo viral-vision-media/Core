@@ -3,6 +3,8 @@
  * File shape is plain JSON so a user can see what it is, but the payload is unreadable
  * without the passphrase. There is no recovery: forget the phrase, lose the backup.
  */
+import { now as clockNow } from './clock';
+
 export const ENC_FORMAT = 'core-enc';
 export const ENC_ITERATIONS = 150_000;
 export const MIN_PASSPHRASE = 6;
@@ -61,7 +63,7 @@ export async function encryptText(plain: string, passphrase: string, iterations 
   const iv = cryptoApi().getRandomValues(new Uint8Array(12));
   const key = await deriveKey(passphrase, salt, iterations);
   const cipher = await cryptoApi().subtle.encrypt({ name: 'AES-GCM', iv: iv as BufferSource }, key, new TextEncoder().encode(plain));
-  return { format: ENC_FORMAT, v: 1, salt: b64(salt), iv: b64(iv), iterations, data: b64(new Uint8Array(cipher)), createdAt: new Date().toISOString() };
+  return { format: ENC_FORMAT, v: 1, salt: b64(salt), iv: b64(iv), iterations, data: b64(new Uint8Array(cipher)), createdAt: clockNow().toISOString() };
 }
 
 export async function decryptText(bundle: EncryptedBackup, passphrase: string): Promise<string> {

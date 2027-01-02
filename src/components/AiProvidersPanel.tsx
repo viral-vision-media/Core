@@ -4,6 +4,7 @@ import type { AiCapability, CoreData, UserSettings } from '../types/core';
 import { AI_PRESETS, addAiProfile, createProfileFromPreset, getDailyUsage, moveAiProfile, removeAiProfile, resetAiUsage, updateAiProfile, useAiProfiles, voiceCharsThisMonth } from '../services/aiProfiles';
 import { recheckServerRoute, testAiConnection, testAiProfile, getAiUsageSummary, useServerAiStatus } from '../services/ai';
 import { toDateKey } from '../utils/date';
+import { realNowMs } from '../utils/clock';
 import { SPEECHIFY_DEFAULT_FORMAT, SPEECHIFY_DEFAULT_MODEL, SPEECHIFY_MODELS } from '../services/voices';
 
 const CAPS: Array<{ id: AiCapability; label: string; hint: string }> = [
@@ -156,7 +157,7 @@ export const AiProvidersPanel: React.FC<AiProvidersPanelProps> = ({ data, onUpda
         {profiles.map((p, idx) => {
           const u = usage[p.id];
           const open = expanded[p.id] ?? idx === 0;
-          const cooling = (u?.cooldownUntil || 0) > Date.now();
+          const cooling = (u?.cooldownUntil || 0) > realNowMs();
           const model = drafts[p.id]?.model ?? p.model;
           const keyDraft = drafts[p.id]?.apiKey ?? p.apiKey;
           return (

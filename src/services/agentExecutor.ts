@@ -63,7 +63,7 @@ import type { Routine, RoutineStep, ScheduleEvent, ScheduleCategory, SchedulePla
 import { setMusicVolume } from '../utils/music';
 import { adherence, adherenceLabel, dosesForDate, normalizeHhmmList, stockDaysLeft } from '../utils/medicines';
 import { addDays, createId, emptyDailyMetrics, formatHHMM12h, fromDateKey, getLastNDays, keyDiffDays, toDateKey, weekStartKey } from '../utils/date';
-import { instantAtWall, now as clockNow } from '../utils/clock';
+import { instantAtWall, now as clockNow, realNowMs, wall, wallHHMM, wallHoursOf } from '../utils/clock';
 import { forecastBrief } from '../utils/forecastStore';
 import { getRandomStoicQuote } from '../data/stoic';
 import { habitMissedPeriods, isHabitCompleteOn, isReminderDueOn, outcomeStats } from '../utils/recurrence';
@@ -163,8 +163,7 @@ function text(v: unknown, max: number): string {
 }
 
 function hhmmNow(): string {
-  const d = new Date();
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return wallHHMM();
 }
 
 const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
@@ -530,7 +529,7 @@ export function resolvePage(raw: unknown): NavTab | null {
 const PAGE_NAMES: Record<NavTab, string> = {
   today: 'Today', discipline: 'Discipline', quit: 'Quit', habits: 'Habits', counters: 'Counters', tasks: 'Tasks', routines: 'Routines', goals: 'Goals',
   water: 'Water', breathing: 'Breathing', gym: 'Gym', sleep: 'Sleep', meals: 'Meals', timers: 'Timers', reminders: 'Reminders', ai: 'Coach',
-  charts: 'Charts', focus: 'Focus', journal: 'Journal', journey: 'Journey', settings: 'Settings', medicines: 'Medicines', music: 'Music', scripts: 'Scripts', books: 'Reading Studio',
+  charts: 'Charts', focus: 'Focus', journal: 'Journal', journey: 'Journey', settings: 'Settings', medicines: 'Medicines', music: 'Music', scripts: 'Scripts', books: 'Reading Studio', avatar: 'My Avatar',
   schedule: 'Schedule', skincare: 'Skincare',
 };
 
@@ -979,7 +978,7 @@ const HANDLERS: Record<AgentToolName, Handler> = {
       const completed = bool(a.completed, !t.completed);
       if (completed !== t.completed) {
         patch.completed = completed;
-        patch.completedAt = completed ? new Date().toISOString() : undefined;
+        patch.completedAt = completed ? clockNow().toISOString() : undefined;
         changes.push(completed ? 'done' : 'reopened');
       }
     }
@@ -1183,7 +1182,7 @@ const HANDLERS: Record<AgentToolName, Handler> = {
       })
       .filter((st) => st.title)
       .slice(0, 10)
-      .map((st, i) => ({ id: `st_${Date.now()}_${i}`, title: st.title, minutes: st.minutes, done: false }));
+      .map((st, i) => ({ id: `st_${realNowMs()}_${i}`, title: st.title, minutes: st.minutes, done: false }));
     if (!steps.length) return invalid(ctx.name, 'No steps were given for the routine.');
     const title = `${period} flow`;
     store.addRoutine({ title, period, steps });
@@ -1537,9 +1536,9 @@ const HANDLERS: Record<AgentToolName, Handler> = {
     const { a, store, today } = ctx;
     const activity = text(a.activity, 200);
     if (!activity) return invalid(ctx.name, 'What are you doing right now?');
-    const now = new Date();
+    const now = clockNow();
     const v = String(a.verdict || '');
-    const id = store.addActivitySample({ at: now.toISOString(), date: today, hour: now.getHours(), activity, verdict: (['good', 'neutral', 'bad', 'unclear'].includes(v) ? v : 'neutral') as ActivityVerdict, note: text(a.note, 300) || undefined, source: 'user' });
+    const id = store.addActivitySample({ at: now.toISOString(), date: today, hour: wallHoursOf(now), activity, verdict: (['good', 'neutral', 'bad', 'unclear'].includes(v) ? v : 'neutral') as ActivityVerdict, note: text(a.note, 300) || undefined, source: 'user' });
     return mutate(ctx, `Logged: ${activity.slice(0, 40)}`, 'Removed the activity log', () => store.deleteActivitySample(id));
   },
   ask_check_in: (ctx) => {
@@ -2213,7 +2212,7 @@ const HANDLERS: Record<AgentToolName, Handler> = {
     const quits = ctx.data.quitHabits || [];
     if (!quits.length) return ok(ctx.name, 'No quit clocks yet.', { output: 'No quit clocks. add_quit_habit starts one.' });
     const lines = quits.map((q) => {
-      const days = ((Date.now() - new Date(q.startedAt).getTime()) / 86400000).toFixed(1);
+      const days = ((realNowMs() - new Date(q.startedAt).getTime()) / 86400000).toFixed(1);
       return `• ${q.title}: ${days} days clean, ${q.cravingsDefeated} urges beaten, $${(Number(days) * (q.dailyCost || 0)).toFixed(2)} saved${q.why ? ` — why: ${q.why}` : ''}`;
     });
     return ok(ctx.name, `${quits.length} quit clock${quits.length === 1 ? '' : 's'}`, { output: lines.join('\n') });
@@ -2286,7 +2285,7 @@ const HANDLERS: Record<AgentToolName, Handler> = {
       if (st.current > 0 || st.best > 0) lines.push(`• ${h.title}: ${st.current} day${st.current === 1 ? '' : 's'} current (best ${st.best})`);
     });
     (data.quitHabits || []).forEach((q) => {
-      const days = ((Date.now() - new Date(q.startedAt).getTime()) / 86400000).toFixed(1);
+      const days = ((realNowMs() - new Date(q.startedAt).getTime()) / 86400000).toFixed(1);
       lines.push(`• ${q.title}: ${days} days clean (best ${q.bestStreak || 0})`);
     });
     if (data.bedEscape?.bedEscapeStreak) lines.push(`• Bed-escape streak: ${data.bedEscape.bedEscapeStreak} days`);
@@ -2628,7 +2627,7 @@ const HANDLERS: Record<AgentToolName, Handler> = {
       })
       .filter((st) => st.title)
       .slice(0, 10)
-      .map((st, i) => ({ id: `st_${Date.now()}_${i}`, title: st.title, minutes: st.minutes, done: false }));
+      .map((st, i) => ({ id: `st_${realNowMs()}_${i}`, title: st.title, minutes: st.minutes, done: false }));
     if (!steps.length) return invalid(ctx.name, 'Give the steps as "title:minutes", e.g. ["Drink water:2", "Stretch:10"].');
     store.addRoutine({ title, period, steps });
     const box = { id: '' };
@@ -3050,7 +3049,7 @@ function todaySummary(ctx: Ctx): string {
   const { data, today } = ctx;
   const s = data.settings;
   const day = data.dailyLogs[today] || emptyDailyMetrics();
-  const lines: string[] = [`${dayName(new Date())} ${today} · ${hhmmNow()}`];
+  const lines: string[] = [`${dayName(wall())} ${today} · ${hhmmNow()}`];
 
   const habits = data.habits || [];
   const doneHabits = habits.filter((h) => isHabitCompleteOn(h, data.habitLogs, today));
@@ -3160,7 +3159,7 @@ export function executeAgentActionsDetailed(actions: AgentAction[], data: CoreDa
       today,
       undo: (label, run) => {
         const id = `undo_${++undoSeq}`;
-        inverses.push({ order: index, entry: { id, label, at: Date.now(), run } });
+        inverses.push({ order: index, entry: { id, label, at: realNowMs(), run } });
         return id;
       },
     };

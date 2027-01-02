@@ -22,7 +22,8 @@ import { toDateKey } from '../../utils/date';
 import { getProofImagesMap } from '../../utils/mediaDb';
 import { speakCoachSpeech, stopActiveSpeech } from '../../utils/audio';
 import { playSfx } from '../../utils/sfx';
-import { aiRequest, AiError } from '../../services/ai';
+import { AiError } from '../../services/ai';
+import { aiRequestOrLocal } from '../../services/aiResilient';
 import { requestCoachCue } from '../../utils/coachCue';
 
 export interface ChallengeHubProps {
@@ -53,6 +54,17 @@ const DOT: Record<CalendarCellStatus, string> = {
 
 function daysOptions(): number[] {
   return [7, 10, 14, 21, 30, 45, 60, 75, 90, 120, 180, 365];
+}
+
+type ChallengePhotoVerdict = { caption?: string; coachComment?: string };
+
+/**
+ * v10: the day's photo when no AI key can describe it (busy, offline, no key) — the challenge's own
+ * words become the caption and nothing is claimed about a photo nobody saw. Same shape as the AI
+ * answer, so the proof record and the toast need no special case.
+ */
+export function localChallengePhoto(calendarDay: number, title: string): ChallengePhotoVerdict {
+  return { caption: `Day ${calendarDay} photo — ${title}` };
 }
 
 /**
@@ -107,10 +119,14 @@ export const ChallengeHub: React.FC<ChallengeHubProps> = ({ data, onStart, onChe
       try {
         const base64 = dataUrl.split(',')[1] || '';
         const mimeType = dataUrl.match(/^data:([^;]+);/)?.[1] || 'image/jpeg';
-        const res = await aiRequest<{ caption?: string; coachComment?: string }>('/api/proof/verify', { imageBase64: base64, mimeType, category: 'Challenge', note: ch.title, name });
-        onUpdateProofVerification?.(id, { caption: res.caption, coachComment: res.coachComment, verdict: 'Captured' });
-        if (res.caption) onToast?.(`Day ${p.calendarDay} photo: ${res.caption}`, 'success');
+        const res = await aiRequestOrLocal<ChallengePhotoVerdict>('/api/proof/verify', { imageBase64: base64, mimeType, category: 'Challenge', note: ch.title, name }, () => localChallengePhoto(p.calendarDay, ch.title));
+        const r = res.value;
+        onUpdateProofVerification?.(id, { caption: r.caption, coachComment: r.coachComment, verdict: 'Captured' });
+        // v10: when the photo could not be described, the toast says so instead of a bare "saved".
+        if (res.local) onToast?.(`Day ${p.calendarDay} photo saved. ${res.note || ''}`.trim(), 'success');
+        else if (r.caption) onToast?.(`Day ${p.calendarDay} photo: ${r.caption}`, 'success');
       } catch (err) {
+        // Only an input error (an unreadable photo) still lands here — the photo itself is already saved.
         const reason = err instanceof AiError && err.code === 'no-key' ? ' (add a Gemini key for the AI caption)' : '';
         onToast?.(`Day ${p.calendarDay} photo saved${reason}.`, 'success');
       }

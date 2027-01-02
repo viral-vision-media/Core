@@ -3,6 +3,7 @@ import { DEFAULT_VOICE_ID, isCoachVoice, isSpeechifyVoice, voiceById } from '../
 import type { SpeechUnit, TimedWord } from './voiceText';
 import { countWords, evenWordTimings, pauseAfterUnit, splitSpeechUnits, wordIndexAt } from './voiceText';
 import { cacheGet, cachePut, clipCacheKey } from './ttsCache';
+import { realNowMs } from './clock';
 import { duckMusic } from './music';
 import { ScriptSection, TTSEngine, UserSettings, VoiceName } from '../types/core';
 
@@ -29,7 +30,7 @@ export function beginAppPlayback(): () => void {
     if (released) return;
     released = true;
     appAudioPlays = Math.max(0, appAudioPlays - 1);
-    appAudioEndedAt = Date.now();
+    appAudioEndedAt = realNowMs();
   };
 }
 
@@ -48,7 +49,7 @@ export function appAudioEndedAtMs(): number {
  * been over for at least `settleMs` (the tail of "…good." must not be heard as the user talking).
  */
 export function micSafeToOpen(settleMs = 450): boolean {
-  return appAudioPlays === 0 && Date.now() - appAudioEndedAt > settleMs;
+  return appAudioPlays === 0 && realNowMs() - appAudioEndedAt > settleMs;
 }
 
 // ---------------------------------------------------------------------------
@@ -156,7 +157,7 @@ function drainAnnounceQueue(): void {
   }
   const next = announceQueue.shift();
   if (!next) return;
-  if (Date.now() - next.at > ANNOUNCE_MAX_AGE_MS) {
+  if (realNowMs() - next.at > ANNOUNCE_MAX_AGE_MS) {
     next.opts.onEnd?.();
     drainAnnounceQueue();
     return;
@@ -354,7 +355,7 @@ let alarmBufferSource: AudioBufferSourceNode | null = null;
 export function startAlarmSound(customAudioDataUrl?: string, boostGain = 2.4) {
   stopAlarmSound();
   unlockAudio();
-  alarmStartedAt = Date.now();
+  alarmStartedAt = realNowMs();
   const safeBoost = Math.max(1, Math.min(2.8, boostGain || 2.4));
 
   if (customAudioDataUrl) {
@@ -434,7 +435,7 @@ function playSynthAlarmLoop(boostMultiplier = 2.4) {
   };
 
   const ring = () => {
-    const elapsedMin = (Date.now() - alarmStartedAt) / 60000;
+    const elapsedMin = (realNowMs() - alarmStartedAt) / 60000;
     const baseVol = Math.min(0.38, 0.24 + elapsedMin * 0.025);
     playBoostedBeep(587.33, 0.24, baseVol);
     window.setTimeout(() => playBoostedBeep(783.99, 0.24, baseVol), 190);
@@ -1325,7 +1326,7 @@ async function loadClip(text: string, voice: string, style: string): Promise<Loa
   // Only a clip the requested voice spoke itself is persisted (same rule as before); a fallback
   // clip lives in memory under its own voice so a later request for THAT voice can reuse it.
   if (producedVoice === voice) {
-    void cachePut({ key: producedKey, audio: res.audioBase64, mime, words: marks, chars: text.length, savedAt: Date.now(), usedAt: Date.now() });
+    void cachePut({ key: producedKey, audio: res.audioBase64, mime, words: marks, chars: text.length, savedAt: realNowMs(), usedAt: realNowMs() });
   }
   return clip;
 }
@@ -1557,7 +1558,7 @@ export function startStreamSpeech(settings: Partial<UserSettings>, style: string
   let ended = false;
   // v7: a stream is a reply — it owns the voice from its first word, so announcements wait for it.
   const token = ++speechToken;
-  currentSpeech = { priority: 'reply', token, at: Date.now() };
+  currentSpeech = { priority: 'reply', token, at: realNowMs() };
   const end = () => {
     if (ended) return;
     ended = true;
@@ -1669,7 +1670,7 @@ export async function speakCoachSpeech(
     opts.onEnd?.();
     return;
   }
-  if (currentSpeech && Date.now() - currentSpeech.at > SPEECH_STUCK_MS) currentSpeech = null;
+  if (currentSpeech && realNowMs() - currentSpeech.at > SPEECH_STUCK_MS) currentSpeech = null;
   const busy = currentSpeech;
   if (busy) {
     if (priority === 'cue') {
@@ -1680,7 +1681,7 @@ export async function speakCoachSpeech(
         return;
       }
     } else if (priority === 'announce' && busy.priority !== 'cue') {
-      enqueueAnnounce({ text: clean, settings, style, opts, at: Date.now() });
+      enqueueAnnounce({ text: clean, settings, style, opts, at: realNowMs() });
       return;
     }
     // A reply always takes over; an announcement takes over from a cue; a cue replaces a cue.
@@ -1688,7 +1689,7 @@ export async function speakCoachSpeech(
 
   if (settings.coachDucksMusic !== false) duckMusic(true);
   const token = ++speechToken;
-  currentSpeech = { priority, token, at: Date.now() };
+  currentSpeech = { priority, token, at: realNowMs() };
   if (priority === 'announce') lastAnnounceText = clean;
   notifyLineStart(clean);
   const restore = () => {
@@ -1763,7 +1764,7 @@ export function onTtsFailure(listener: (message: string) => void): () => void {
   };
 }
 function notifyTtsFailure(message: string): void {
-  const now = Date.now();
+  const now = realNowMs();
   if (now - lastTtsFailureNotice < 20_000) return; // one notice per 20 s is enough
   lastTtsFailureNotice = now;
   ttsFailureListeners.forEach((fn) => {
@@ -1844,10 +1845,10 @@ export function narrateScript(
   let cancelled = false;
   let prefetch: PrefetchHandle | null = null;
   const done = (async () => {
-    const startedAt = Date.now();
+    const startedAt = realNowMs();
     for (const [i, section] of sections.entries()) {
       if (cancelled) break;
-      if (opts.maxSeconds && Date.now() - startedAt > opts.maxSeconds * 1000) break;
+      if (opts.maxSeconds && realNowMs() - startedAt > opts.maxSeconds * 1000) break;
       opts.onSection?.(i, section.label || '');
       // v5.4 lookahead: the next section is synthesized while this one plays → no gap between sections.
       const next = sections[i + 1];

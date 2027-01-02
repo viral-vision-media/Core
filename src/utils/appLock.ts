@@ -3,6 +3,8 @@
  * localStorage key, so backups and exports never contain it.
  * Unit-tested in tests/v3.test.ts.
  */
+import { now as clockNow } from './clock';
+
 const PIN_KEY = 'core_pin_v1';
 const ROUNDS = 1500;
 
@@ -64,7 +66,7 @@ export async function derivePin(pin: string, salt: string, rounds = ROUNDS): Pro
 export async function setPin(pin: string): Promise<boolean> {
   if (!isValidPinFormat(pin)) return false;
   const salt = randomHex(16);
-  const record: PinRecord = { salt, hash: await derivePin(pin, salt), rounds: ROUNDS, createdAt: new Date().toISOString() };
+  const record: PinRecord = { salt, hash: await derivePin(pin, salt), rounds: ROUNDS, createdAt: clockNow().toISOString() };
   try {
     localStorage.setItem(PIN_KEY, JSON.stringify(record));
     return true;

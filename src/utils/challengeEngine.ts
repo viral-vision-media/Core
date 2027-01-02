@@ -9,6 +9,7 @@
  * al., 2010), so most templates are forgiving; streak-breaking apps are the ones people quit.
  */
 import type { Challenge, ChallengeCategory, ChallengeDayStatus, ChallengeMode, ChallengeStatus } from '../types/core';
+import { now as clockNow, realNowMs, wallOf } from './clock';
 import { addDays, keyDiffDays, toDateKey } from './date';
 
 export const FLEX_GRACE_DAYS = 3;
@@ -76,15 +77,15 @@ export interface NewChallengeInput {
 }
 
 /** Builds a challenge that starts right now — the live timer runs from this moment. */
-export function buildChallenge(input: NewChallengeInput, nowIso = new Date().toISOString()): Challenge {
+export function buildChallenge(input: NewChallengeInput, nowIso = clockNow().toISOString()): Challenge {
   const days = Math.max(MIN_CHALLENGE_DAYS, Math.min(MAX_CHALLENGE_DAYS, Math.round(Number(input.days) || 30)));
   return {
-    id: `chg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    id: `chg_${realNowMs().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
     title: input.title.trim().slice(0, 80) || `${days}-Day Challenge`,
     days,
     category: input.category,
     mode: input.mode,
-    startDate: toDateKey(new Date(nowIso)),
+    startDate: toDateKey(wallOf(new Date(nowIso))),
     startedAt: nowIso,
     rules: input.rules.map((r) => r.trim()).filter(Boolean).slice(0, 8),
     ...(input.templateId ? { templateId: input.templateId } : {}),
@@ -147,7 +148,7 @@ export function evaluateChallenge(ch: Challenge, today: string): ChallengeProgre
     return {
       id: ch.id, status: ch.status, daysDone: done, run: 0, missed: 0, freeUsed: 0, freeLeft: 0,
       todayStatus: undefined, todayKept: false, todayIsRest: false, canRest: false, calendarDay,
-      projectedEnd: ch.endedAt ? toDateKey(new Date(ch.endedAt)) : today, daysUntilEnd: 0,
+      projectedEnd: ch.endedAt ? toDateKey(wallOf(new Date(ch.endedAt))) : today, daysUntilEnd: 0,
       progressPct: Math.min(100, Math.round((done / Math.max(1, ch.days)) * 100)), completed: ch.status === 'completed', failed: ch.status === 'failed',
       runStartDate: ch.startDate, milestones: milestonesHit(done),
     };

@@ -7,7 +7,8 @@ import { activeChallenges, evaluateChallenge } from '../utils/challengeEngine';
 import { toDateKey } from '../utils/date';
 import { playSfx } from '../utils/sfx';
 import { stopActiveSpeech, speakCoachSpeech } from '../utils/audio';
-import { aiRequest, AiError } from '../services/ai';
+import { AiError } from '../services/ai';
+import { aiRequestOrLocal } from '../services/aiResilient';
 
 export interface CaptureSheetProps {
   open: boolean;
@@ -22,6 +23,18 @@ export interface CaptureSheetProps {
   /** The saved capture's id — callers link it to a review / habit / challenge. */
   onSaved?: (proofId: string, category: ProofCategory) => void;
   onToast?: (text: string, kind?: 'info' | 'success' | 'warn') => void;
+}
+
+type ProofVerdict = { verified?: boolean; score?: number; verdict?: string; coachComment?: string; caption?: string };
+
+/**
+ * v10: what the app keeps from a capture when no AI key can look at the photo (busy, offline, no
+ * key): the user's own note becomes the description, and nothing is claimed about a photo nobody
+ * judged — `verified` / `score` / `verdict` / `coachComment` stay unset, exactly as before the AI
+ * answered. Same shape as the AI answer, so the gallery and the toast need no special case.
+ */
+export function localCapture(note: string): ProofVerdict {
+  return { caption: note.trim() };
 }
 
 /**
@@ -92,21 +105,26 @@ export const CaptureSheet: React.FC<CaptureSheetProps> = ({ open, onClose, data,
       try {
         const base64 = dataUrl.split(',')[1] || '';
         const mimeType = dataUrl.match(/^data:([^;]+);/)?.[1] || 'image/jpeg';
-        const res = await aiRequest<{ verified?: boolean; score?: number; verdict?: string; coachComment?: string; caption?: string }>('/api/proof/verify', {
+        const res = await aiRequestOrLocal<ProofVerdict>('/api/proof/verify', {
           imageBase64: base64,
           mimeType,
           category,
           note: note.trim(),
           name: data.settings.name,
-        });
-        caption = res.caption || '';
-        onUpdateProofVerification?.(id, { verified: res.verified, score: res.score, verdict: res.verdict, coachComment: res.coachComment, caption: res.caption });
-        onToast?.(isJudgedCategory(category) ? `${res.verdict || 'Saved'}${res.score !== undefined ? ` · ${res.score}/100` : ''}` : caption ? caption : 'Saved to your journey.', 'success');
-        if ((data.settings.autoSpeak || data.settings.stoicAutoVoice) && res.coachComment) {
+        }, () => localCapture(note));
+        const r = res.value;
+        caption = r.caption || '';
+        onUpdateProofVerification?.(id, { verified: r.verified, score: r.score, verdict: r.verdict, coachComment: r.coachComment, caption: r.caption });
+        const saved = isJudgedCategory(category) ? `${r.verdict || 'Saved'}${r.score !== undefined ? ` · ${r.score}/100` : ''}` : caption ? caption : 'Saved to your journey.';
+        // v10: when the photo could not be looked at, the toast says so (the note is the only place
+        // left — the sheet is already closed) instead of silently showing a bare "Saved".
+        onToast?.(res.local ? `Saved to your journey. ${res.note || ''}`.trim() : saved, 'success');
+        if ((data.settings.autoSpeak || data.settings.stoicAutoVoice) && r.coachComment) {
           stopActiveSpeech();
-          void speakCoachSpeech(res.coachComment, data.settings, undefined, { isCue: true }).catch(() => undefined);
+          void speakCoachSpeech(r.coachComment, data.settings, undefined, { isCue: true }).catch(() => undefined);
         }
       } catch (err) {
+        // Only an input error (an unreadable photo) still lands here — the photo itself is already saved.
         const reason = err instanceof AiError && err.code === 'no-key' ? ' Add a Gemini key for the AI caption.' : '';
         onToast?.(`Saved to your journey.${reason}`, 'success');
       }

@@ -59,6 +59,11 @@ export const VoiceBubble: React.FC<{ hidden: boolean; onOpenCoach: () => void; o
   const speaking = c.isLive ? c.liveStatus === 'speaking' : Boolean(c.speakingId);
   const level = c.isLive ? c.liveMicLevel : c.talkMicLevel;
   const transcript = (c.isLive ? c.liveModelText || c.liveUserText : c.heardText || '').trim();
+  // v10: why Voice Talk stopped (no speech engine, no key, microphone off, a failed request). The
+  // Coach page shows this in its error box; on every other page it used to vanish — the orb just
+  // went back to idle and the user saw nothing but "listening" before that.
+  const talkError = c.isLive ? '' : (c.voiceTalkError || '').trim();
+  const talkErrorFixable = /settings/i.test(talkError);
 
   // Default position: the right edge at mid-screen (like a picture-in-picture window) — clear of
   // the dock and of the rows just above it. Dragging moves it; it snaps to the nearest edge.
@@ -117,7 +122,9 @@ export const VoiceBubble: React.FC<{ hidden: boolean; onOpenCoach: () => void; o
       } else if (c.mode === 'live') {
         c.startLive({ id: 'coach' });
       } else {
-        c.startVoiceTalk();
+        // v10: the same entry as the Coach page button (audio unlock, stale error / counters cleared,
+        // a hung barge-in listener ended) — the bare startVoiceTalk skipped all of that.
+        c.toggleVoiceTalk();
       }
       return;
     }
@@ -138,7 +145,7 @@ export const VoiceBubble: React.FC<{ hidden: boolean; onOpenCoach: () => void; o
     void setVoiceBubbleState({ listening: listeningOn, speaking: speakingOn });
   }, [listeningOn, speakingOn]);
 
-  const ring = listening ? 'bg-emerald-500' : speaking ? 'bg-teal-500' : c.voiceActive ? 'bg-amber-500 animate-pulse' : 'bg-slate-400 dark:bg-slate-600';
+  const ring = listening ? 'bg-emerald-500' : speaking ? 'bg-teal-500' : c.voiceActive ? 'bg-amber-500 animate-pulse' : talkError ? 'bg-rose-500' : 'bg-slate-400 dark:bg-slate-600';
   const gradient = listening
     ? 'from-emerald-500 to-teal-600'
     : speaking
@@ -152,6 +159,17 @@ export const VoiceBubble: React.FC<{ hidden: boolean; onOpenCoach: () => void; o
 
   return (
     <div className="fixed z-[46] select-none" style={{ left: pos?.x ?? vw - SIZE - 12, top: pos?.y ?? Math.round(vh * 0.38), width: SIZE }} aria-live="polite">
+      {/* v10: the reason the last Voice Talk stopped, on the orb itself (the floating bar is gone by then) */}
+      {talkError && !open && (
+        <div role="alert" className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 w-[min(80vw,270px)] rounded-xl bg-rose-950/95 text-rose-50 backdrop-blur border border-rose-400/40 shadow-[0_10px_30px_-10px_rgba(0,0,0,0.7)] px-2.5 py-2 text-[11px] leading-snug v2-fade-up">
+          <p className="line-clamp-4">{talkError}</p>
+          {onOpenSettings && talkErrorFixable && (
+            <button type="button" onClick={onOpenSettings} className="mt-1.5 h-7 px-2.5 rounded-lg bg-rose-500/30 hover:bg-rose-500/40 active:scale-95 text-[11px] font-semibold">
+              Open settings
+            </button>
+          )}
+        </div>
+      )}
       {open && (
         <div className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 w-[min(92vw,300px)] rounded-2xl bg-slate-900/95 dark:bg-[#121820]/95 text-white backdrop-blur-xl border border-teal-400/30 shadow-[0_14px_40px_-14px_rgba(0,0,0,0.7)] p-3 v2-fade-up" role="dialog" aria-label="Voice coach">
           <div className="flex items-center gap-2">
@@ -159,7 +177,7 @@ export const VoiceBubble: React.FC<{ hidden: boolean; onOpenCoach: () => void; o
             <p className="text-[11px] font-semibold truncate flex-1">{state.label}</p>
             <button type="button" onClick={() => setOpen(false)} className="h-7 w-7 rounded-lg flex items-center justify-center text-white/70 hover:bg-white/10" aria-label="Close"><X className="h-4 w-4" /></button>
           </div>
-          <p className="text-[11px] text-white/70 mt-1 line-clamp-2 min-h-[2.2em]">{transcript || (listening ? (c.isLive && c.liveMicMuted ? 'Mic paused — tap the orb to resume' : 'Listening… speak naturally') : 'Tap the orb to talk to Core.')}</p>
+          <p className="text-[11px] text-white/70 mt-1 line-clamp-3 min-h-[2.2em]">{talkError ? <span className="text-rose-200">{talkError}</span> : transcript || (listening ? (c.isLive && c.liveMicMuted ? 'Mic paused — tap the orb to resume' : 'Listening… speak naturally') : 'Tap the orb to talk to Core.')}</p>
           <div className="flex items-center gap-1.5 mt-2">
             <button type="button" onClick={() => c.switchMode(c.mode === 'live' ? 'talk' : 'live')} className="h-8 px-2.5 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-medium flex items-center gap-1.5" title="Switch voice mode">
               {c.mode === 'live' ? <Mic className="h-3.5 w-3.5" /> : <Radio className="h-3.5 w-3.5" />} {c.mode === 'live' ? 'Voice Talk' : 'Live Call'}
@@ -202,8 +220,8 @@ export const VoiceBubble: React.FC<{ hidden: boolean; onOpenCoach: () => void; o
         onPointerCancel={onPointerUp}
         className={`relative rounded-full bg-gradient-to-br ${gradient} text-white shadow-[0_10px_28px_-8px_rgba(20,184,166,0.65)] flex items-center justify-center transition-all ${dragging ? 'scale-110 opacity-100' : c.voiceActive ? 'opacity-100 active:scale-95' : 'opacity-90 hover:opacity-100 active:scale-95'}`}
         style={{ width: SIZE, height: SIZE, touchAction: 'none' }}
-        aria-label={c.voiceActive ? 'Stop voice coach' : 'Talk to Core'}
-        title={c.voiceActive ? 'Tap to stop' : 'Tap to talk · hold for options'}
+        aria-label={c.voiceActive ? 'Stop voice coach' : talkError ? 'Voice Talk stopped — tap to try again' : 'Talk to Core'}
+        title={c.voiceActive ? 'Tap to stop' : talkError ? 'Voice Talk stopped — tap to try again' : 'Tap to talk · hold for options'}
       >
         {/* pulsing rings while the mic is open */}
         {listening && <span className="absolute inset-0 rounded-full ring-2 ring-emerald-400/70 animate-ripple" />}

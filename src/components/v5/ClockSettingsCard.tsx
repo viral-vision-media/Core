@@ -1,7 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { Clock, Crosshair, Loader2, MapPin, RefreshCw, Trash2, Wifi, WifiOff } from 'lucide-react';
 import type { CoreData, UserSettings } from '../../types/core';
-import { currentZone, currentZoneSource, detectZone, deviceClockSkewSeconds, isNetworkSynced, networkSyncedAt, syncNetworkTime, zoneLabel, zoneOffsetText } from '../../utils/clock';
+import { clockStatusText, currentZone, currentZoneSource, detectZone, now as clockNow, syncNetworkTime, useNetClock, wallOf, zoneLabel, zoneOffsetText, zoneSourceName, type NetClockStatus } from '../../utils/clock';
 import { createSeedData } from '../../data/seed';
 import { SinceTimer } from './SinceTimer';
 
@@ -28,6 +28,22 @@ export function hasPrebuiltItems(data: CoreData): boolean {
   return lists.some((list) => (list || []).some((x) => ids.has(x.id)));
 }
 
+/** Short heading of the network-time tile; `clockStatusText` supplies the detail line under it. */
+function netClockTitle(status: NetClockStatus): string {
+  switch (status.state) {
+    case 'syncing':
+      return 'Syncing…';
+    case 'synced':
+      return 'Synced';
+    case 'offline':
+      return status.corrected ? 'Offline — last sync kept' : 'Not synced';
+    case 'disabled':
+      return 'Off';
+    default:
+      return status.corrected ? 'Synced earlier' : 'Not synced';
+  }
+}
+
 /**
  * v5 Settings → Clock & location. The clock follows the user's location (GPS → time zone, offline)
  * and is corrected with network time, so reminders fire at the right moment even when the phone's
@@ -37,8 +53,9 @@ export const ClockSettingsCard: React.FC<ClockSettingsCardProps> = ({ data, onUp
   const [busy, setBusy] = useState(false);
   const [zone, setZone] = useState(() => currentZone());
   const [source, setSource] = useState(() => currentZoneSource());
-  const [synced, setSynced] = useState(() => isNetworkSynced());
-  const skew = deviceClockSkewSeconds();
+  // v10: the live network-clock state — it re-renders the moment a sync starts, lands or fails.
+  const net = useNetClock();
+  const netLive = net.state === 'synced' || net.state === 'syncing' || net.corrected;
   const autoZone = data.settings.clockMode !== 'device';
   const netSync = data.settings.networkTimeSync !== false;
   const prebuilt = Boolean(onRemovePrebuilt) && hasPrebuiltItems(data);
@@ -49,19 +66,18 @@ export const ClockSettingsCard: React.FC<ClockSettingsCardProps> = ({ data, onUp
       const [z, ok] = await Promise.all([detectZone(autoZone), syncNetworkTime(netSync)]);
       setZone(z.zone);
       setSource(z.source);
-      setSynced(ok);
       const patch: Partial<UserSettings> = { timeZone: z.zone };
       if (z.lat !== null && z.lon !== null) {
         patch.locationLat = z.lat;
         patch.locationLon = z.lon;
-        patch.locationDetectedAt = new Date().toISOString();
+        patch.locationDetectedAt = clockNow().toISOString();
       }
       onUpdateSettings(patch);
       onToast?.(z.source === 'gps' ? `Location found — time zone ${z.zone}` : ok ? 'Could not read location — using the device zone' : 'Location unavailable — using the device zone');
     } finally {
       setBusy(false);
     }
-  }, [autoZone, netSync, onUpdateSettings, onToast]);
+  }, [autoZone, onUpdateSettings, onToast]);
 
   const toggleZone = (next: boolean) => {
     onUpdateSettings({ clockMode: next ? 'auto' : 'device' });
@@ -71,7 +87,7 @@ export const ClockSettingsCard: React.FC<ClockSettingsCardProps> = ({ data, onUp
 
   const toggleSync = (next: boolean) => {
     onUpdateSettings({ networkTimeSync: next });
-    void syncNetworkTime(next).then(setSynced);
+    void syncNetworkTime(next);
   };
 
   const removePrebuilt = () => {
@@ -113,16 +129,16 @@ export const ClockSettingsCard: React.FC<ClockSettingsCardProps> = ({ data, onUp
         <div>
           <p className="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 inline-flex items-center gap-1"><MapPin className="w-3 h-3" />Time zone</p>
           <p className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white truncate" title={zoneLabel(zone)}>{zone.split('/').pop()?.replace(/_/g, ' ')}</p>
-          <p className="text-[10px] text-slate-500 dark:text-slate-400">{zoneOffsetText(zone)} · {source === 'gps' ? 'from location' : 'device zone'}</p>
+          <p className="text-[10px] text-slate-500 dark:text-slate-400">{zoneOffsetText(zone)} · {zoneSourceName(source)}</p>
         </div>
         <div>
-          <p className="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">{synced ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}Network time</p>
-          <p className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">{synced ? 'Synced' : 'Not synced'}</p>
-          <p className="text-[10px] text-slate-500 dark:text-slate-400">{synced ? (skew ? `Phone clock off by ${Math.abs(skew)} s` : 'Phone clock is accurate') : 'Using the phone clock'}</p>
+          <p className="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">{netLive ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}Network time</p>
+          <p className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">{netClockTitle(net)}</p>
+          <p className="text-[10px] text-slate-500 dark:text-slate-400">{clockStatusText(net)}</p>
         </div>
         <div>
           <p className="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 inline-flex items-center gap-1"><Crosshair className="w-3 h-3" />Last check</p>
-          <p className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">{data.settings.locationDetectedAt ? new Date(data.settings.locationDetectedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—'}</p>
+          <p className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">{data.settings.locationDetectedAt ? wallOf(new Date(data.settings.locationDetectedAt)).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—'}</p>
           <p className="text-[10px] text-slate-500 dark:text-slate-400">{data.settings.locationLat != null ? `${data.settings.locationLat.toFixed(2)}, ${data.settings.locationLon?.toFixed(2)}` : 'Location kept on this device only'}</p>
         </div>
       </div>

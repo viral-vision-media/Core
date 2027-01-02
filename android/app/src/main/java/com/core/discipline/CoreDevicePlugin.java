@@ -255,11 +255,16 @@ public class CoreDevicePlugin extends Plugin {
             String body = call.getString("body", "");
             String time = call.getString("time", null);
             String repeatDays = call.getString("repeatDays", null);
+            // v10: `at` already arrives on the phone's clock (the web side converts real time);
+            // these two let a repeating alarm advance itself in REAL time and the user's zone.
+            Long offsetObj = call.getLong("clockOffset");
+            long clockOffset = offsetObj == null ? 0L : offsetObj;
+            String zoneId = call.getString("zoneId", null);
             long now = System.currentTimeMillis();
             // A repeating alarm whose moment passed today goes to its next occurrence instead of
             // being dropped (the web side may be catching up after the phone was asleep).
             if (time != null && time.length() > 0 && at <= now) {
-                long next = AlarmScheduler.nextOccurrence(time, repeatDays, now);
+                long next = AlarmScheduler.nextDeviceOccurrence(time, repeatDays, now, clockOffset, zoneId);
                 if (next > now) at = next;
             }
             if (at <= now) {
@@ -270,7 +275,7 @@ public class CoreDevicePlugin extends Plugin {
             }
             Context ctx = getContext();
             boolean exact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || canExact(ctx);
-            AlarmScheduler.scheduleAt(ctx, id, at, title, body, time, repeatDays, true);
+            AlarmScheduler.scheduleAt(ctx, id, at, title, body, time, repeatDays, true, clockOffset, zoneId);
             JSObject ret = new JSObject();
             ret.put("scheduled", true);
             ret.put("exact", exact);

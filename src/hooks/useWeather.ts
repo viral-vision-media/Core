@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { fetchWeather as requestWeather } from '../services/ai';
 import { dayHighlights, parseOpenMeteoForecast, type DayForecast, type HourPoint } from '../utils/weather';
-import { wallMinutes } from '../utils/clock';
+import { wallMinutes, realNowMs, now as clockNow } from '../utils/clock';
 import { setForecast } from '../utils/forecastStore';
 
 export interface WeatherState {
@@ -45,7 +45,7 @@ function loadCached(): CachedWeather | null {
     const raw = localStorage.getItem(CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CachedWeather;
-    if (Date.now() - parsed.savedAt > CACHE_TTL_MS) return null;
+    if (realNowMs() - parsed.savedAt > CACHE_TTL_MS) return null;
     if (!parsed.hourly || !parsed.daily) return null;
     return parsed;
   } catch {
@@ -113,8 +113,8 @@ export function useWeather(): WeatherState {
         humidity: Math.round(Number(data.humidity ?? 0)),
         windKmh: Math.round(Number(data.windKmh ?? 0)),
         locationLabel: coords.label,
-        updatedAt: new Date().toISOString(),
-        savedAt: Date.now(),
+        updatedAt: clockNow().toISOString(),
+        savedAt: realNowMs(),
         hourly,
         daily,
       };

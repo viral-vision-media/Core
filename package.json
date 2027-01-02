@@ -1,8 +1,8 @@
 {
   "name": "core",
   "private": true,
-  "version": "9.0.0",
-  "description": "Core \u2014 the 24/7 AI discipline coach: one voice at a time, time-aware coaching and smart reminders, gym / cardio / yoga music, photo proofs, location-aware clock, daily/weekly/monthly tracking with missed detection, Core Index candlestick chart, 83 reminder + 52 habit templates, multi-provider AI with voice (PWA + Android)",
+  "version": "10.0.0",
+  "description": "Core — the 24/7 AI discipline coach: one voice at a time, time-aware coaching and smart reminders, gym / cardio / yoga music, photo proofs, location-aware clock, daily/weekly/monthly tracking with missed detection, Core Index candlestick chart, 83 reminder + 52 habit templates, multi-provider AI with voice (PWA + Android)",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -29,6 +29,7 @@
     "lucide-react": "^0.546.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
+    "three": "^0.188.0",
     "tsx": "^4.21.0",
     "tz-lookup": "^6.1.25",
     "ws": "^8.23.4"
@@ -40,6 +41,7 @@
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@types/three": "^0.188.0",
     "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^6.1.1",
     "esbuild": "^0.28.2",

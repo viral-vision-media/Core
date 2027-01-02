@@ -554,6 +554,10 @@ export const AgentView: React.FC<AgentViewProps> = ({ data, onChangeVoice, onUpd
                   {msg.role === 'assistant' && !msg.error && i === messages.length - 1 && speakingId === msg.id && backupVoice && (
                     <p className="mt-1 text-[10px] text-amber-600 dark:text-amber-400">Spoken with the Gemini backup voice — the primary voice is over its rate or monthly limit.</p>
                   )}
+                  {/* v10: this answer came from Core's own rules because no AI key was free — say so, calmly */}
+                  {msg.role === 'assistant' && msg.note && (
+                    <p className="mt-1 text-[11px] text-slate-400 dark:text-slate-500">{msg.note}</p>
+                  )}
                   {/* v6: what really happened, per tool */}
                   {msg.outcomes && msg.outcomes.length > 0 ? (
                     <div className="mt-2 pt-2 border-t border-slate-200/70 dark:border-slate-700 text-xs font-mono space-y-1">

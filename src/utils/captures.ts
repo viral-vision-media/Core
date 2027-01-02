@@ -6,6 +6,7 @@
  * the link to what they belong to and an AI description.
  */
 import type { CoreData, DayReview, ProofCategory, ProofPhoto } from '../types/core';
+import { wallOf } from './clock';
 
 /** The original ten AI-judged proof categories (a photo either passes or fails the task). */
 export const JUDGED_CATEGORIES: ProofCategory[] = ['Body Progress', 'Wake Up', 'Make Bed', 'Workout', 'Meal', 'Brush Teeth', 'Face Wash', 'Book Reading', 'Clean Room', 'Shampoo'];
@@ -46,12 +47,13 @@ export function isJudgedCategory(category: ProofCategory): boolean {
   return JUDGED_CATEGORIES.includes(category);
 }
 
-/** Local HH:MM of the moment a capture was taken. */
+/** HH:MM (user's wall clock) of the moment a capture was taken. */
 export function captureClock(iso: string | undefined): string {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const w = wallOf(d);
+  return `${String(w.getHours()).padStart(2, '0')}:${String(w.getMinutes()).padStart(2, '0')}`;
 }
 
 export interface CaptureGroup {

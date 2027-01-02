@@ -52,7 +52,7 @@ const DOCK_COLORS: Record<string, { activeClass: string; barClass: string }> = {
   slate: { activeClass: 'text-slate-900 dark:text-white', barClass: 'bg-slate-900 dark:bg-teal-400' },
 };
 const DOCK_COLOR_OF: Record<NavTab, keyof typeof DOCK_COLORS> = {
-  today: 'teal', ai: 'teal', schedule: 'teal', reminders: 'indigo', tasks: 'slate', habits: 'teal', routines: 'emerald', goals: 'amber', counters: 'indigo', books: 'violet', focus: 'amber',
+  today: 'teal', avatar: 'teal', ai: 'teal', schedule: 'teal', reminders: 'indigo', tasks: 'slate', habits: 'teal', routines: 'emerald', goals: 'amber', counters: 'indigo', books: 'violet', focus: 'amber',
   water: 'sky', gym: 'emerald', meals: 'amber', skincare: 'rose', sleep: 'indigo', medicines: 'rose', breathing: 'teal', journal: 'sky', scripts: 'teal', music: 'fuchsia', timers: 'amber',
   journey: 'teal', charts: 'teal', discipline: 'rose', quit: 'rose', settings: 'slate',
 };

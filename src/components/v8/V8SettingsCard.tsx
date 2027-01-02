@@ -3,6 +3,7 @@ import { AlarmClock, BatteryCharging, CalendarDays, Check, MessageCircle, Mic, S
 import type { CoreData, UserSettings } from '../../types/core';
 import { canScheduleExactAlarms, canUseFullScreenIntent, hasOverlayPermission, isVoiceBubbleShowing, requestExactAlarms, requestFullScreenIntent, requestOverlayPermission, scheduleWakeAlarm, showVoiceBubble, hideVoiceBubble } from '../../services/nativeDevice';
 import { isNativeApp } from '../../services/ai';
+import { realNowMs } from '../../utils/clock';
 
 interface V8SettingsCardProps {
   data: CoreData;
@@ -80,7 +81,8 @@ export const V8SettingsCard: React.FC<V8SettingsCardProps> = ({ data, onUpdateSe
 
   const testAlarm = async () => {
     setTesting(true);
-    const at = Date.now() + 20_000;
+    // A REAL instant (the native layer converts it to the device clock for the alarm manager).
+    const at = realNowMs() + 20_000;
     const ok = await scheduleWakeAlarm({ id: 7999, at, title: 'Core alarm test', body: 'This is how the real alarm rings — full volume, even on silent. Lock your phone to see it wake the screen.' });
     onToast?.(ok ? 'Test alarm rings in 20 seconds — lock your phone now.' : 'The test alarm could not be scheduled (is the exact-alarm permission on?)', ok ? 'info' : 'warn');
     window.setTimeout(() => setTesting(false), 30_000);

@@ -39,7 +39,7 @@ import {
   toDateKey,
 } from '../utils/date';
 import { MAX_ALARM_SONG_BYTES, deleteAlarmAudio, getAlarmAudio, saveAlarmAudio } from '../utils/mediaDb';
-import { wall } from '../utils/clock';
+import { realNowMs, wall } from '../utils/clock';
 
 interface SleepPageProps {
   data: CoreData;
@@ -129,7 +129,7 @@ export const SleepPage: React.FC<SleepPageProps> = ({
   useEffect(() => {
     if (sleepTimerMin <= 0) return;
     const id = window.setInterval(() => {
-      const remaining = Math.max(0, Math.ceil((timerEndsAtRef.current - Date.now()) / 1000));
+      const remaining = Math.max(0, Math.ceil((timerEndsAtRef.current - realNowMs()) / 1000));
       setTimerSecLeft(remaining);
       if (remaining <= 0) {
         window.clearInterval(id);
@@ -159,7 +159,7 @@ export const SleepPage: React.FC<SleepPageProps> = ({
   };
 
   const pickTimer = (mins: number) => {
-    timerEndsAtRef.current = Date.now() + mins * 60000;
+    timerEndsAtRef.current = realNowMs() + mins * 60000;
     setSleepTimerMin(mins);
     setTimerSecLeft(mins * 60);
   };

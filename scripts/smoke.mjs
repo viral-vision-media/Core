@@ -13,11 +13,18 @@ page.on('console', (m) => {
   if (m.type() !== 'error') return;
   // "Failed to load resource" is reported again below with its URL, where /api/* on a static host is expected.
   if (/Failed to load resource/.test(m.text())) return;
+  // The network clock asks public time / IP sources; a sandbox proxy without CORS headers makes the browser
+  // print a CORS error for them. The app handles the failure (next source / last offset), so it is not a bug.
+  if (/blocked by CORS policy/.test(m.text()) && /(timeapi\.io|cloudflare\.com|ipwho\.is|ipinfo\.io)/.test(m.text())) return;
   errors.push(`console.error: ${m.text()}`);
 });
+/** The 3D model is optional until the GLB is added to public/avatar (the app then shows its clay figure). */
+const OPTIONAL_ASSET = '/avatar/SelfDev_Avatar_Male_v1.glb';
+/** HTTP failures that are expected on a static host: the API (no server), fonts, and the optional model's 404. */
+const expectedHttpError = (u, status) => status === 429 || u.includes('/api/') || u.includes('fonts.g') || (u.includes(OPTIONAL_ASSET) && status === 404);
 page.on('response', (r) => {
   const u = r.url();
-  if (r.status() >= 400 && r.status() !== 429 && !u.includes('/api/') && !u.includes('fonts.g')) errors.push(`HTTP ${r.status()}: ${u}`);
+  if (r.status() >= 400 && !expectedHttpError(u, r.status())) errors.push(`HTTP ${r.status()}: ${u}`);
 });
 page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
 page.on('requestfailed', (r) => {
@@ -101,9 +108,11 @@ await ctx.close();
 
 const desktop = await browser.newContext({ viewport: { width: 1280, height: 900 } });
 const d = await desktop.newPage();
-d.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(`console.error: ${m.text()}`); });
+/** Console errors the browser itself prints for the external clock sources (see the note above). */
+const expectedConsoleError = (text) => /Failed to load resource/.test(text) || (/blocked by CORS policy/.test(text) && /(timeapi\.io|cloudflare\.com|ipwho\.is|ipinfo\.io)/.test(text));
+d.on('console', (m) => { if (m.type() === 'error' && !expectedConsoleError(m.text())) errors.push(`console.error: ${m.text()}`); });
 d.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
-d.on('response', (r) => { const u = r.url(); if (r.status() >= 400 && r.status() !== 429 && !u.includes('/api/') && !u.includes('fonts.g')) errors.push(`HTTP ${r.status()}: ${u}`); });
+d.on('response', (r) => { const u = r.url(); if (r.status() >= 400 && !expectedHttpError(u, r.status())) errors.push(`HTTP ${r.status()}: ${u}`); });
 await d.goto(base, { waitUntil: 'load' });
 await d.waitForSelector('main', { timeout: 20000 });
 // v3: second fresh profile — the Skip path of the wizard
@@ -134,7 +143,7 @@ for (let i = 0; i < 7; i++) {
   await d.waitForTimeout(150);
 }
 // v9: labels come from the shared nav map (src/utils/navMap.ts).
-const pages = ['Discipline HQ', 'Quit & Bed Escape', 'AI Voice Coach', 'Habits', 'Counters', 'To-Do Tasks', 'Routines', 'Life Goals', 'Water', 'Meals', 'Medicines', 'Breathing', 'Workout & Yoga', 'Sleep & Alarm', 'Timers & HIIT', 'Reminders', 'Music', 'AI Scripts', 'Charts & Growth', 'Focus Timer', 'Journal', 'Settings', 'Smart Schedule', 'Skincare & Shower', 'Reading Studio', 'Journey'];
+const pages = ['My Avatar', 'Discipline HQ', 'Quit & Bed Escape', 'AI Voice Coach', 'Habits', 'Counters', 'To-Do Tasks', 'Routines', 'Life Goals', 'Water', 'Meals', 'Medicines', 'Breathing', 'Workout & Yoga', 'Sleep & Alarm', 'Timers & HIIT', 'Reminders', 'Music', 'AI Scripts', 'Charts & Growth', 'Focus Timer', 'Journal', 'Settings', 'Smart Schedule', 'Skincare & Shower', 'Reading Studio', 'Journey'];
 let visited = 0;
 for (const name of pages) {
   try {

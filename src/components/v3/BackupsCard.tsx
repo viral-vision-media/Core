@@ -7,6 +7,7 @@ import { FileDown, FileText, History, Printer, RotateCcw, Save, Trash2, X } from
 import type { CoreData } from '../../types/core';
 import { buildDataExport, downloadText, exportFilename } from '../../utils/csv';
 import { formatFullDate, formatTime12h, getLastNDays, toDateKey } from '../../utils/date';
+import { wallOf } from '../../utils/clock';
 import { monthKeyOf, monthLabel, monthReport, previousMonthKey } from '../../utils/reportData';
 import { deleteSnapshot, listSnapshots, readSnapshot, saveSnapshot, type SnapshotMeta } from '../../utils/snapshots';
 import { Btn, Meter, V3Card } from './v3ui';
@@ -77,7 +78,7 @@ export const BackupsCard: React.FC<BackupsCardProps> = ({ data, onRestore, onToa
               <li key={s.key} className="flex items-center gap-2 py-2">
                 <span className="flex-1 min-w-0">
                   <span className="block text-xs font-semibold text-slate-900 dark:text-white">{s.manual ? 'Manual' : 'Automatic'} · {formatFullDate(s.date)}</span>
-                  <span className="block text-[10px] font-mono text-slate-400">{formatTime12h(new Date(s.savedAt))} · {Math.max(1, Math.round(s.bytes / 1024))} KB</span>
+                  <span className="block text-[10px] font-mono text-slate-400">{formatTime12h(wallOf(new Date(s.savedAt)))} · {Math.max(1, Math.round(s.bytes / 1024))} KB</span>
                 </span>
                 <Btn small tone="ghost" onClick={() => void restore(s.key)} disabled={busy} title="Restore this snapshot"><RotateCcw className="w-3.5 h-3.5" /> Restore</Btn>
                 <button type="button" onClick={() => void remove(s.key)} aria-label="Delete snapshot" className="p-1.5 text-slate-400 hover:text-rose-500 rounded-lg"><Trash2 className="w-3.5 h-3.5" /></button>

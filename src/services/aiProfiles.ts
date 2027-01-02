@@ -18,6 +18,7 @@ import { AI_MODELS, isStaleModelId, type AiModelKey } from './aiModels';
 import { PRESET_GEMINI_KEYS, PRESET_SPEECHIFY_KEYS, presetGeminiSignature, presetSpeechifySignature } from './presetKey';
 import { SPEECHIFY_API_BASE, SPEECHIFY_DEFAULT_FORMAT, SPEECHIFY_DEFAULT_MODEL } from './voices';
 import { toDateKey } from '../utils/date';
+import { now as clockNow, realNowMs, wall, wallOf } from '../utils/clock';
 
 const STORE_KEY = 'core_ai_profiles_v2';
 const DAILY_KEY = 'core_ai_daily_usage_v2';
@@ -248,7 +249,7 @@ export function createProfileFromPreset(key: string, apiKey = ''): AiProfile {
 }
 
 export function createProfileId(prefix: string): string {
-  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  return `${prefix}_${realNowMs().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
 export const EMPTY_STORE: AiProfileStore = { profiles: [], usage: {}, migrated: false };
@@ -369,6 +370,15 @@ function load(): AiProfileStore {
     store = migrated;
     writeStorage(store);
   }
+  // v10: the built-in keys are applied on the very FIRST read of the store, not only from the
+  // React effect that runs after the first render. Until that effect ran, a request made during
+  // app start (a reminder line, a restored chat, the health chip) saw "no key". The same compare
+  // also brings a key added by an app update to installs whose migration effect already ran.
+  const withPresets = applyBuiltInPresets(store);
+  if (withPresets !== store) {
+    store = withPresets;
+    writeStorage(store);
+  }
   cache = store;
   return store;
 }
@@ -395,35 +405,49 @@ export function useAiProfiles(): AiProfileStore {
  * v5: makes sure the app has a working AI key on first launch. Adds the built-in Gemini profile when
  * the user has no keyed profile of their own. Never re-adds it once the user removed it.
  * v5.4: a voice-only profile (Speechify) does not count as "a key of their own" — chat needs a chat profile.
+ * v10: the same rule already runs on the first store read (`load`), so this normally finds nothing
+ * to do; it stays the explicit entry point for the store effect and "Restore built-in keys".
  */
 export function ensurePresetProfile(): boolean {
   const store = load();
-  const sig = presetGeminiSignature();
-  if (!PRESET_GEMINI_KEYS.length) {
-    if (!store.presetApplied) persist({ ...store, presetApplied: true });
-    if (store.geminiPresetSig !== '') persist({ ...store, geminiPresetSig: '' });
-    return false;
+  const next = applyGeminiPresets(store, PRESET_GEMINI_KEYS, presetGeminiSignature());
+  if (next === store) return false;
+  persist(next);
+  return next.profiles.length > store.profiles.length;
+}
+
+/**
+ * Pure: the store with the built-in Gemini keys applied. The same key set is never applied twice
+ * (the signature is remembered); a key the user removed by hand is never added back; a rotated
+ * key set applies again. Returns the SAME object when nothing needed changing.
+ */
+export function applyGeminiPresets(store: AiProfileStore, keys: string[], sig: string): AiProfileStore {
+  if (!keys.length) {
+    if (store.presetApplied && store.geminiPresetSig === '') return store;
+    return { ...store, presetApplied: true, geminiPresetSig: '' };
   }
-  if (store.geminiPresetSig === sig) return false;
+  if (store.geminiPresetSig === sig) return store;
   const profiles = [...store.profiles];
   const removed = new Set(store.geminiPresetRemoved || []);
   const ownChat = profiles.some((p) => p.enabled && p.apiKey.trim() && p.caps.includes('chat') && !String(p.label).includes('built-in'));
-  let added = false;
-  PRESET_GEMINI_KEYS.forEach((key, i) => {
+  keys.forEach((key, i) => {
     if (removed.has(key.slice(-6))) return;
     if (profiles.some((p) => p.apiKey === key)) return;
     const preset = createProfileFromPreset('gemini', key);
-    preset.label = PRESET_GEMINI_KEYS.length > 1 ? `Gemini (built-in key ${i + 1})` : 'Gemini (built-in key)';
+    preset.label = keys.length > 1 ? `Gemini (built-in key ${i + 1})` : 'Gemini (built-in key)';
     // The user's own key stays first; the built-in ones are the safety net behind it.
     preset.priority = (ownChat ? 5 : 0) + i;
     preset.notes = i === 0
       ? 'Works out of the box. Add your own free Google AI Studio key in Settings -> AI Providers for your own quota.'
       : 'A second built-in key with its own free daily quota - the coach moves to it automatically when the first key is rate limited.';
     profiles.push(preset);
-    added = true;
   });
-  persist({ ...store, profiles, presetApplied: true, geminiPresetSig: sig });
-  return added;
+  return { ...store, profiles, presetApplied: true, geminiPresetSig: sig };
+}
+
+/** Pure: the store with every built-in key set (Gemini chat keys, Speechify voice keys) applied. */
+export function applyBuiltInPresets(store: AiProfileStore): AiProfileStore {
+  return applyTtsPresets(applyGeminiPresets(store, PRESET_GEMINI_KEYS, presetGeminiSignature()), PRESET_SPEECHIFY_KEYS, presetSpeechifySignature());
 }
 
 /** Labels of the built-in voice profiles (so the UI can mark them as "built-in"). */
@@ -436,27 +460,40 @@ export const BUILT_IN_VOICE_LABEL = 'Speechify voice (built-in';
  */
 export function ensureTtsPresets(): boolean {
   const store = load();
-  const sig = presetSpeechifySignature();
-  if (!PRESET_SPEECHIFY_KEYS.length) {
-    if (store.ttsPresetSig !== '') persist({ ...store, ttsPresetSig: '' });
-    return false;
+  const next = applyTtsPresets(store, PRESET_SPEECHIFY_KEYS, presetSpeechifySignature());
+  if (next === store) return false;
+  persist(next);
+  return next.profiles.length > store.profiles.length;
+}
+
+/** Pure: the store with the built-in Speechify voice profiles applied (see `ensureTtsPresets`). */
+export function applyTtsPresets(store: AiProfileStore, keys: string[], sig: string): AiProfileStore {
+  if (!keys.length) {
+    if (store.ttsPresetSig === '') return store;
+    return { ...store, ttsPresetSig: '' };
   }
-  if (store.ttsPresetSig === sig) return false;
+  if (store.ttsPresetSig === sig) return store;
   const profiles = [...store.profiles];
   const existing = profiles.filter((p) => p.provider === 'speechify');
-  let added = false;
-  PRESET_SPEECHIFY_KEYS.forEach((key, i) => {
+  keys.forEach((key, i) => {
     if (existing.some((p) => p.apiKey === key)) return;
     const profile = createProfileFromPreset('speechify', key);
-    profile.label = PRESET_SPEECHIFY_KEYS.length > 1 ? `${BUILT_IN_VOICE_LABEL} ${i + 1})` : `${BUILT_IN_VOICE_LABEL})`;
+    profile.label = keys.length > 1 ? `${BUILT_IN_VOICE_LABEL} ${i + 1})` : `${BUILT_IN_VOICE_LABEL})`;
     profile.notes = i === 0
       ? 'The coach voice. Free monthly characters renew every month; the second built-in key takes over when this one is used up.'
       : 'Second built-in voice key — its own monthly free quota, used when the first is rate or quota limited.';
     profiles.push(profile);
-    added = true;
   });
-  persist({ ...store, profiles, ttsPresetSig: sig });
-  return added;
+  return { ...store, profiles, ttsPresetSig: sig };
+}
+
+/**
+ * v10: True when an enabled profile holds a key for `cap` — cooldowns do NOT count. Use this for
+ * "is the AI set up?" gates: `hasAnyProvider` also answers "no" while every key rests for one
+ * minute after a rate limit, which made features give up during a normal, short pause.
+ */
+export function hasKeyedProvider(cap: AiCapability = 'chat'): boolean {
+  return load().profiles.some((p) => p.enabled && Boolean(p.apiKey) && p.caps.includes(cap));
 }
 
 /** True when at least one keyed voice profile is ready to speak right now. */
@@ -583,13 +620,13 @@ export interface TokenCount {
   voiceChars?: number;
 }
 
-/** YYYY-MM of an instant — the unit the voice pools renew on (the provider's own renewal day is not published). */
-export function monthKey(now: Date = new Date()): string {
+/** YYYY-MM of the user's calendar month — the unit the voice pools renew on (the provider's own renewal day is not published). `now` is the location wall clock. */
+export function monthKey(now: Date = wall()): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 }
 
-/** Characters a voice key billed in the current calendar month (0 when none or when the month rolled). */
-export function voiceCharsThisMonth(u: AiProfileUsage | undefined, now: Date = new Date()): number {
+/** Characters a voice key billed in the current calendar month (0 when none or when the month rolled). `now` is the location wall clock. */
+export function voiceCharsThisMonth(u: AiProfileUsage | undefined, now: Date = wall()): number {
   if (!u || u.voiceMonth !== monthKey(now)) return 0;
   return Math.max(0, u.voiceChars || 0);
 }
@@ -611,7 +648,7 @@ export function recordAiSuccess(id: string, tokens: TokenCount): void {
     }
     u.voiceChars = (u.voiceChars || 0) + Math.max(0, tokens.voiceChars);
   }
-  u.lastUsedAt = new Date().toISOString();
+  u.lastUsedAt = clockNow().toISOString();
   u.cooldownUntil = undefined;
   persist({ ...store, usage: { ...store.usage, [id]: u } });
   addDailyUsage(today, tokens);
@@ -622,10 +659,11 @@ export function recordAiFailure(id: string, code: string, message: string, coold
   const u = rollUsage(store.usage[id], toDateKey());
   u.errors += 1;
   u.lastError = `${code}: ${message}`.slice(0, 240);
-  u.lastErrorAt = new Date().toISOString();
+  u.lastErrorAt = clockNow().toISOString();
   if (cooldownMs > 0) {
-    u.cooldownUntil = Date.now() + cooldownMs;
-    u.cooldownStartedAt = Date.now();
+    const startedAt = realNowMs();
+    u.cooldownUntil = startedAt + cooldownMs;
+    u.cooldownStartedAt = startedAt;
     u.cooldownDaily = daily;
   }
   persist({ ...store, usage: { ...store.usage, [id]: u } });
@@ -651,16 +689,17 @@ export interface VoicePoolEntry {
   builtIn: boolean;
 }
 
-/** v5.6: what the voice keys billed this month — the "voice pool" meter in Settings. */
-export function voicePool(now: Date = new Date()): VoicePoolEntry[] {
+/** v5.6: what the voice keys billed this month — the "voice pool" meter in Settings. `now` is a REAL instant (cooldowns are real time). */
+export function voicePool(now: Date = clockNow()): VoicePoolEntry[] {
   const store = load();
   const presets = PRESET_SPEECHIFY_KEYS;
+  const wallNow = wallOf(now);
   return store.profiles
     .filter((p) => p.provider === 'speechify' && p.apiKey)
     .map((p) => {
       const u = store.usage[p.id];
       const builtIn = presets.includes(p.apiKey);
-      return { id: p.id, label: p.label, chars: voiceCharsThisMonth(u, now), freeChars: builtIn ? SPEECHIFY_FREE_MONTH_CHARS : undefined, cooling: Boolean(u?.cooldownUntil && u.cooldownUntil > now.getTime()), builtIn };
+      return { id: p.id, label: p.label, chars: voiceCharsThisMonth(u, wallNow), freeChars: builtIn ? SPEECHIFY_FREE_MONTH_CHARS : undefined, cooling: Boolean(u?.cooldownUntil && u.cooldownUntil > now.getTime()), builtIn };
     });
 }
 
@@ -742,13 +781,14 @@ export function rankProfiles(
   cap: AiCapability,
   options: RouteOptions = {}
 ): AiProfile[] {
-  const now = options.now ?? Date.now();
+  const now = options.now ?? realNowMs();
+  const today = toDateKey(wallOf(new Date(now)));
   const ready = profiles.filter((p) => {
     if (!p.enabled || !p.apiKey) return false;
     if (!p.caps.includes(cap)) return false;
     const u = usage[p.id];
     if (u?.cooldownUntil && u.cooldownUntil > now) return false;
-    if (u?.day === toDateKey(new Date(now)) && p.maxTokensPerDay && (u.todayTokens || 0) >= p.maxTokensPerDay) return false;
+    if (u?.day === today && p.maxTokensPerDay && (u.todayTokens || 0) >= p.maxTokensPerDay) return false;
     return true;
   });
   const tierRank = (p: AiProfile) => (p.tier === 'paid' ? 1 : 0);
@@ -763,7 +803,7 @@ export function rankProfiles(
     // v5.6: with two voice keys of the same priority, start from the one that billed fewer characters
     // this month — both free pools drain evenly and an exhausted key is never tried first.
     if (cap === 'tts' && a.provider === 'speechify' && b.provider === 'speechify') {
-      const used = voiceCharsThisMonth(usage[a.id], options.now ? new Date(options.now) : undefined) - voiceCharsThisMonth(usage[b.id], options.now ? new Date(options.now) : undefined);
+      const used = voiceCharsThisMonth(usage[a.id], options.now ? wallOf(new Date(options.now)) : undefined) - voiceCharsThisMonth(usage[b.id], options.now ? wallOf(new Date(options.now)) : undefined);
       if (used !== 0) return used;
     }
     return capRank(a) - capRank(b) || a.label.localeCompare(b.label);
@@ -772,6 +812,9 @@ export function rankProfiles(
 
 /** How long the router skips a profile after a failure of this kind. */
 export function cooldownMsFor(code: string, status = 0, provider?: string, retry?: { retryMs: number | null; daily: boolean } | null): number {
+  // v10: a malformed answer is the model's fault, not the key's — the key stays in rotation.
+  // (A parse error used to bench the key for two minutes, so three odd answers emptied the pool.)
+  if (code === 'parse') return 0;
   if (code === 'rate-limit' || status === 429) {
     // v9: Google says how long to wait. The per-minute window (10 requests) clears in about a
     // minute - waiting ten minutes for it is what made the coach say "finished" when it was not.

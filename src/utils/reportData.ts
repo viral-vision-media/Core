@@ -4,6 +4,7 @@
  */
 import type { CoreData, DailyMetrics } from '../types/core';
 import { getLastNDays, toDateKey } from './date';
+import { wall } from './clock';
 import { calculateDisciplineScore } from './discipline';
 import { isHabitComplete, getHabitStreak } from './date';
 
@@ -42,14 +43,15 @@ export interface MonthReport {
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-export function monthKeyOf(date: Date = new Date()): string {
+/** "YYYY-MM" of the location's calendar month (`date` is a wall-clock Date, see `wall()`). */
+export function monthKeyOf(date: Date = wall()): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
 }
 
 export function previousMonthKey(monthKey: string): string {
   const [y, m] = monthKey.split('-').map(Number);
-  const d = new Date(y, (m || 1) - 2, 1);
-  return monthKeyOf(d);
+  const month = m || 1;
+  return month === 1 ? `${y - 1}-12` : `${y}-${String(month - 1).padStart(2, '0')}`;
 }
 
 export function monthLabel(monthKey: string): string {

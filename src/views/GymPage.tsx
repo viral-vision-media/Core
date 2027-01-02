@@ -60,7 +60,7 @@ import { WorkoutPlanCard } from '../components/v3/WorkoutPlanCard';
 import type { WorkoutPlan } from '../types/core';
 import { playByRequest, playProcedural, playTrack, stopMusic, tracksForScope, useMusicPlayer, getMusicState } from '../utils/music';
 import { assetUrl } from '../utils/assetUrl';
-import { wall } from '../utils/clock';
+import { realNowMs, wall } from '../utils/clock';
 
 interface GymPageProps {
   data: CoreData;
@@ -218,12 +218,12 @@ export const GymPage: React.FC<GymPageProps> = ({
   const targetRepsRef = useRef(1);
   targetRepsRef.current = targetReps;
   const startRest = useCallback((seconds: number) => {
-    restEndsAtRef.current = Date.now() + seconds * 1000;
+    restEndsAtRef.current = realNowMs() + seconds * 1000;
     setRestLeft(seconds);
     setChallengeState('resting');
   }, []);
   const addRest = useCallback((seconds: number) => {
-    const base = Math.max(Date.now(), restEndsAtRef.current || Date.now());
+    const base = Math.max(realNowMs(), restEndsAtRef.current || realNowMs());
     restEndsAtRef.current = base + seconds * 1000;
     setRestLeft((r) => r + seconds);
   }, []);
@@ -287,7 +287,7 @@ export const GymPage: React.FC<GymPageProps> = ({
   }, [prs]);
 
   const recordTapTempo = useCallback((delta = 1) => {
-    const now = Date.now();
+    const now = realNowMs();
     const recent = [...tapTimesRef.current.filter((t) => now - t < 15000), now];
     tapTimesRef.current = recent;
     if (recent.length >= 2) {
@@ -486,7 +486,7 @@ export const GymPage: React.FC<GymPageProps> = ({
 
       setLog((prev) => [
         {
-          id: `${Date.now()}`,
+          id: `${realNowMs()}`,
           name: selected.name,
           amount: loggedAmount,
           unit: selected.unit,
@@ -680,7 +680,7 @@ export const GymPage: React.FC<GymPageProps> = ({
     }
     const id = window.setInterval(() => {
       setRestLeft((prev) => {
-        const next = Math.max(0, Math.ceil((restEndsAtRef.current - Date.now()) / 1000));
+        const next = Math.max(0, Math.ceil((restEndsAtRef.current - realNowMs()) / 1000));
         if (next !== prev && next <= 3 && next > 0 && next !== lastBeepedSecRef.current) {
           lastBeepedSecRef.current = next;
           if (data.settings.soundAlerts) playSfx('countdown');
@@ -706,7 +706,7 @@ export const GymPage: React.FC<GymPageProps> = ({
   useEffect(() => {
     if (!swRunning || swStartRefMs === null) return;
     const id = window.setInterval(() => {
-      setSwMs(Date.now() - swStartRefMs);
+      setSwMs(realNowMs() - swStartRefMs);
     }, 50);
     return () => window.clearInterval(id);
   }, [swRunning, swStartRefMs]);
@@ -715,7 +715,7 @@ export const GymPage: React.FC<GymPageProps> = ({
     if (swRunning) {
       setSwRunning(false);
     } else {
-      setSwStartRefMs(Date.now() - swMs);
+      setSwStartRefMs(realNowMs() - swMs);
       setSwRunning(true);
     }
   };
@@ -732,7 +732,7 @@ export const GymPage: React.FC<GymPageProps> = ({
     const mins = Math.max(1, Math.round(secs / 60));
     setLog((prev) => [
       {
-        id: `${Date.now()}`,
+        id: `${realNowMs()}`,
         name: `${selected.name} (Timed)`,
         amount: secs,
         unit: 'sec',
@@ -803,7 +803,7 @@ export const GymPage: React.FC<GymPageProps> = ({
     if (qCmd?.kind === 'workout_reps') {
       setLog((prev) => [
         {
-          id: `${Date.now()}`,
+          id: `${realNowMs()}`,
           name: qCmd.exercise.name,
           amount: qCmd.count,
           unit: qCmd.exercise.unit,

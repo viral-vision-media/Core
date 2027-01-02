@@ -7,6 +7,7 @@
  * new sentences. LRU-bounded; falls back to memory when IndexedDB is unavailable (private mode).
  */
 import type { TimedWord } from './voiceText';
+import { realNowMs } from './clock';
 
 const DB_NAME = 'core_voice_cache';
 const STORE = 'clips';
@@ -80,7 +81,7 @@ export async function cacheGet(key: string): Promise<CachedClip | null> {
   try {
     const clip = (await request(db.transaction(STORE, 'readwrite').objectStore(STORE).get(key))) as CachedClip | undefined;
     if (!clip || !clip.audio) return null;
-    clip.usedAt = Date.now();
+    clip.usedAt = realNowMs();
     try {
       db.transaction(STORE, 'readwrite').objectStore(STORE).put(clip);
     } catch {

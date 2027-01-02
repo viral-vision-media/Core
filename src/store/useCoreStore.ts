@@ -5,6 +5,7 @@ import { createEmptyData, createSeedData } from '../data/seed';import {
   BodyMeasurement,
   BookEntry,
   BookPagePhoto,
+  AvatarData,
   CoachLogEntry,
   WaterDrink,
   ChallengeState,
@@ -71,7 +72,7 @@ import { pushHistory } from '../utils/counterStats';
 import { seedSkincare } from '../utils/skincare';
 import { buildChallenge, evaluateChallenge, NewChallengeInput } from '../utils/challengeEngine';
 import { captureClock } from '../utils/captures';
-import { now as clockNow, todayKey as clockTodayKey, wall } from '../utils/clock';
+import { instantAtWall, now as clockNow, realNowMs, todayKey as clockTodayKey, wall, wallHoursOf, wallOf } from '../utils/clock';
 import { DEFAULT_MISSED_GRACE_MIN, habitProgress, isHabitCompleteOn, isReminderDueOn, missedReminders, reminderFrequency } from '../utils/recurrence';
 import { calculateDisciplineScore } from '../utils/discipline';
 import { dueMilestones } from '../utils/quitEngine';
@@ -91,6 +92,7 @@ import { logDose as logDosePure, normalizeHhmmList } from '../utils/medicines';
 const VALID_MALE_VOICES = new Set<VoiceName>(coachVoiceIds());
 
 const STORAGE_KEY = 'core_self_improvement_v1';
+const DEFAULT_AVATAR_LOOK: AvatarData['look'] = { hair: 'short01', brows: '01', skin: 'Light', eyes: 'Brown' };
 /** Snapshot written just before a backup import so the user can undo a bad import. */
 export const SAFETY_BACKUP_KEY = 'core_self_improvement_safety_v1';
 const SAFETY_BACKUP_AT_KEY = 'core_self_improvement_safety_at_v1';
@@ -120,6 +122,8 @@ function migrateChallenges(parsed: Partial<CoreData>): Challenge[] {
     const checkIns = legacy.checkIns || {};
     const log: Record<string, ChallengeDayStatus> = {};
     for (const [d, v] of Object.entries(checkIns)) if (v) log[d] = 'done';
+    // Noon of the start day in the user's zone, not the device's.
+    const startedAt = instantAtWall(legacy.startDate || toDateKey(), 12 * 60).toISOString();
     list.push({
       id: legacy.id,
       title: legacy.title,
@@ -127,13 +131,13 @@ function migrateChallenges(parsed: Partial<CoreData>): Challenge[] {
       category: 'custom',
       mode: 'flexible',
       startDate: legacy.startDate || toDateKey(),
-      startedAt: new Date(`${legacy.startDate || toDateKey()}T12:00:00`).toISOString(),
+      startedAt,
       rules: legacy.rules || [],
       log,
       resets: legacy.resets || 0,
       bestRun: 0,
       status: 'active',
-      createdAt: new Date(`${legacy.startDate || toDateKey()}T12:00:00`).toISOString(),
+      createdAt: startedAt,
     });
   }
   return list;
@@ -275,7 +279,7 @@ export function normalizeCoreData(input: unknown, fallbackName = 'Friend'): Core
         parsed.bedEscape && typeof parsed.bedEscape === 'object'
           ? {
               inBedNow: Boolean(parsed.bedEscape.inBedNow),
-              lastStatusAt: parsed.bedEscape.lastStatusAt || new Date().toISOString(),
+              lastStatusAt: parsed.bedEscape.lastStatusAt || clockNow().toISOString(),
               escapesToday: parsed.bedEscape.escapesToday || {},
               minutesOutToday: parsed.bedEscape.minutesOutToday || {},
               phoneOutOfBedRule: parsed.bedEscape.phoneOutOfBedRule ?? true,
@@ -691,7 +695,7 @@ export function useCoreStore() {
 
   // Counters
   const addCounter = useCallback((counter: Omit<Counter, 'id' | 'updatedAt' | 'startedAt'>) => {
-    const now = new Date().toISOString();
+    const now = clockNow().toISOString();
     const next: Counter = {
       ...counter,
       id: createId('cnt'),
@@ -705,7 +709,7 @@ export function useCoreStore() {
   }, []);
 
   const stepCounter = useCallback((id: string, delta: number) => {
-    const now = new Date().toISOString();
+    const now = clockNow().toISOString();
     setData((prev) => ({
       ...prev,
       counters: prev.counters.map((c) => {
@@ -718,7 +722,7 @@ export function useCoreStore() {
   }, []);
 
   const resetCounter = useCallback((id: string) => {
-    const now = new Date().toISOString();
+    const now = clockNow().toISOString();
     setData((prev) => ({
       ...prev,
       counters: prev.counters.map((c) =>
@@ -756,7 +760,7 @@ export function useCoreStore() {
           ? {
               ...t,
               completed: !t.completed,
-              completedAt: !t.completed ? new Date().toISOString() : undefined,
+              completedAt: !t.completed ? clockNow().toISOString() : undefined,
             }
           : t
       ),
@@ -1011,7 +1015,7 @@ export function useCoreStore() {
     const next: FocusSession = {
       ...session,
       id: createId('fc'),
-      completedAt: new Date().toISOString(),
+      completedAt: clockNow().toISOString(),
     };
     setData((prev) => {
       const current = prev.dailyLogs[session.date] || emptyDailyMetrics();
@@ -1037,7 +1041,7 @@ export function useCoreStore() {
     const next: JournalEntry = {
       ...entry,
       id: createId('jr'),
-      createdAt: new Date().toISOString(),
+      createdAt: clockNow().toISOString(),
     };
     setData((prev) => ({ ...prev, journal: [next, ...prev.journal] }));
   }, []);
@@ -1132,7 +1136,7 @@ export function useCoreStore() {
         // Safety net: keep the previous data so a bad import can be undone.
         try {
           localStorage.setItem(SAFETY_BACKUP_KEY, JSON.stringify(data));
-          localStorage.setItem(SAFETY_BACKUP_AT_KEY, new Date().toISOString());
+          localStorage.setItem(SAFETY_BACKUP_AT_KEY, clockNow().toISOString());
         } catch {
           // Ignore — best effort.
         }
@@ -1167,7 +1171,7 @@ export function useCoreStore() {
 
   const appendRankLog = useCallback((ids: string[]) => {
     if (!ids.length) return;
-    const at = new Date().toISOString();
+    const at = clockNow().toISOString();
     setData((prev) => ({ ...prev, rankLog: [...(prev.rankLog || []), ...ids.map((id) => ({ id, at }))] }));
   }, []);
 
@@ -1443,7 +1447,7 @@ export function useCoreStore() {
       const sample = createSeedData();
       try {
         localStorage.setItem(SAFETY_BACKUP_KEY, JSON.stringify(prev));
-        localStorage.setItem(SAFETY_BACKUP_AT_KEY, new Date().toISOString());
+        localStorage.setItem(SAFETY_BACKUP_AT_KEY, clockNow().toISOString());
       } catch {
         // Ignore
       }
@@ -1482,7 +1486,7 @@ export function useCoreStore() {
           date: dateKey,
           wins: cleanWins,
           locked,
-          signedAt: new Date().toISOString(),
+          signedAt: clockNow().toISOString(),
         },
       },
     }));
@@ -1490,7 +1494,7 @@ export function useCoreStore() {
 
   const saveNightAudit = useCallback((audit: Omit<NightAudit, 'createdAt'>) => {
     playSfx('bell');
-    const now = new Date().toISOString();
+    const now = clockNow().toISOString();
     const entry: NightAudit = { ...audit, createdAt: now };
     setData((prev) => {
       const filtered = (prev.nightAudits || []).filter((a) => a.date !== audit.date);
@@ -1513,12 +1517,12 @@ export function useCoreStore() {
   }, []);
 
   const addTriggerLog = useCallback((trigger: Omit<TriggerLog, 'id' | 'timestamp' | 'hour'>) => {
-    const now = new Date();
+    const now = clockNow();
     const next: TriggerLog = {
       ...trigger,
       id: createId('trg'),
       timestamp: now.toISOString(),
-      hour: now.getHours(),
+      hour: wallHoursOf(now),
     };
     setData((prev) => ({
       ...prev,
@@ -1544,7 +1548,7 @@ export function useCoreStore() {
     ): string => {
       const id = createId('prf');
       const mediaId = `media_${id}`;
-      const createdAt = new Date().toISOString();
+      const createdAt = clockNow().toISOString();
 
       // Store binary image into high-capacity IndexedDB so user can inspect 100+ days without bloating localStorage
       void saveProofImage({
@@ -1629,7 +1633,7 @@ export function useCoreStore() {
     const next: ExpenseEntry = {
       ...entry,
       id: createId('exp'),
-      createdAt: new Date().toISOString(),
+      createdAt: clockNow().toISOString(),
     };
     setData((prev) => {
       const current = prev.dailyLogs[entry.date] || emptyDailyMetrics();
@@ -1701,8 +1705,8 @@ export function useCoreStore() {
 
   const settleChallenge = useCallback((ch: Challenge, today: string): Challenge => {
     const p = evaluateChallenge({ ...ch, status: 'active' }, today);
-    if (p.completed) return { ...ch, status: 'completed', endedAt: new Date().toISOString(), finalDays: p.daysDone };
-    if (p.failed) return { ...ch, status: 'failed', endedAt: new Date().toISOString(), finalDays: p.daysDone };
+    if (p.completed) return { ...ch, status: 'completed', endedAt: clockNow().toISOString(), finalDays: p.daysDone };
+    if (p.failed) return { ...ch, status: 'failed', endedAt: clockNow().toISOString(), finalDays: p.daysDone };
     return ch;
   }, []);
 
@@ -1715,7 +1719,7 @@ export function useCoreStore() {
     if (already) delete log[dateKey];
     else log[dateKey] = 'done';
     const wasCompleted = active.status === 'completed';
-    const next = { ...active, log, status: (wasCompleted ? 'active' : active.status) as Challenge['status'], lastCheckInAt: already ? active.lastCheckInAt : new Date().toISOString() };
+    const next = { ...active, log, status: (wasCompleted ? 'active' : active.status) as Challenge['status'], lastCheckInAt: already ? active.lastCheckInAt : clockNow().toISOString() };
     if (!already) {
       const p = evaluateChallenge({ ...next, status: 'active' }, dateKey);
       if (p.completed) playSfx('challengeComplete');
@@ -1742,7 +1746,7 @@ export function useCoreStore() {
       challenges: (prev.challenges || []).map((c) => {
         if (c.id !== id) return c;
         const doneCount = Object.values(c.log).filter((v) => v === 'done').length;
-        return { ...c, status: 'active', log: {}, startDate: toDateKey(), startedAt: new Date().toISOString(), resets: (c.resets || 0) + 1, bestRun: Math.max(c.bestRun || 0, c.finalDays || 0, doneCount), endedAt: undefined, finalDays: undefined };
+        return { ...c, status: 'active', log: {}, startDate: toDateKey(), startedAt: clockNow().toISOString(), resets: (c.resets || 0) + 1, bestRun: Math.max(c.bestRun || 0, c.finalDays || 0, doneCount), endedAt: undefined, finalDays: undefined };
       }),
     }));
   }, []);
@@ -1751,7 +1755,7 @@ export function useCoreStore() {
     playSfx('challengeFail');
     setData((prev) => ({
       ...prev,
-      challenges: (prev.challenges || []).map((c) => (c.id === id ? { ...c, status: 'abandoned', endedAt: new Date().toISOString(), finalDays: Object.values(c.log).filter((v) => v === 'done').length } : c)),
+      challenges: (prev.challenges || []).map((c) => (c.id === id ? { ...c, status: 'abandoned', endedAt: clockNow().toISOString(), finalDays: Object.values(c.log).filter((v) => v === 'done').length } : c)),
     }));
   }, []);
 
@@ -1781,7 +1785,7 @@ export function useCoreStore() {
   // ---- v5.5 day review ----
   const saveDayReview = useCallback((dateKey: string, review: Omit<DayReview, 'date' | 'createdAt'>) => {
     playSfx('stamp');
-    setData((prev) => ({ ...prev, dayReviews: { ...(prev.dayReviews || {}), [dateKey]: { ...review, date: dateKey, createdAt: new Date().toISOString() } } }));
+    setData((prev) => ({ ...prev, dayReviews: { ...(prev.dayReviews || {}), [dateKey]: { ...review, date: dateKey, createdAt: clockNow().toISOString() } } }));
   }, []);
 
   // ---- v5.5 habit completion details (note / rating / photo) ----
@@ -1790,13 +1794,13 @@ export function useCoreStore() {
       const key = `${dateKey}:${habitId}`;
       const map = { ...(prev.habitDetails || {}) };
       if (!detail) delete map[key];
-      else map[key] = { note: detail.note || '', rating: detail.rating, photoId: detail.photoId, at: new Date().toISOString() };
+      else map[key] = { note: detail.note || '', rating: detail.rating, photoId: detail.photoId, at: clockNow().toISOString() };
       return { ...prev, habitDetails: map };
     });
   }, []);
 
   const recordExerciseOverload = useCallback((exerciseId: string, stepBonus = 1, reset = false) => {
-    const now = new Date().toISOString();
+    const now = clockNow().toISOString();
     setData((prev) => {
       const current = prev.exerciseOverload?.[exerciseId] || { bonusReps: 0, cleanSets: 0, lastUpdated: now };
       const next = reset
@@ -1821,7 +1825,7 @@ export function useCoreStore() {
     const next: QuitHabit = {
       ...entry,
       id: createId('quit'),
-      startedAt: new Date().toISOString(),
+      startedAt: clockNow().toISOString(),
       cravingsDefeated: 0,
       resets: 0,
     };
@@ -1848,7 +1852,7 @@ export function useCoreStore() {
   }, []);
 
   const resetQuitHabit = useCallback((id: string) => {
-    const now = new Date().toISOString();
+    const now = clockNow().toISOString();
     setData((prev) => ({
       ...prev,
       quitHabits: (prev.quitHabits || []).map((q) =>
@@ -1928,7 +1932,7 @@ export function useCoreStore() {
   // Bed-Loop Breaker
   const setBedStatus = useCallback((inBedNow: boolean) => {
     const today = toDateKey();
-    const nowIso = new Date().toISOString();
+    const nowIso = clockNow().toISOString();
     setData((prev) => {
       const cur: BedEscapeState = prev.bedEscape || {
         inBedNow: false,
@@ -1963,7 +1967,7 @@ export function useCoreStore() {
   }, []);
 
   const recordBedEscape = useCallback((dateKey = toDateKey()) => {
-    const nowIso = new Date().toISOString();
+    const nowIso = clockNow().toISOString();
     setData((prev) => {
       const cur: BedEscapeState = prev.bedEscape || {
         inBedNow: false,
@@ -2002,7 +2006,7 @@ export function useCoreStore() {
     setData((prev) => {
       const cur: BedEscapeState = prev.bedEscape || {
         inBedNow: false,
-        lastStatusAt: new Date().toISOString(),
+        lastStatusAt: clockNow().toISOString(),
         escapesToday: {},
         minutesOutToday: {},
         phoneOutOfBedRule: true,
@@ -2169,6 +2173,11 @@ export function useCoreStore() {
     return next.id;
   }, []);
 
+  // ---- v10: the 3D avatar (look + body profile) ----
+  const setAvatar = useCallback((patch: Partial<AvatarData>) => {
+    setData((prev) => ({ ...prev, avatar: { ...(prev.avatar || {}), ...patch, look: { ...DEFAULT_AVATAR_LOOK, ...(prev.avatar?.look || {}), ...(patch.look || {}) } as AvatarData['look'] } }));
+  }, []);
+
   /** Undo: deletes the reminder the coach created (if any) and forgets the log entry. */
   const undoCoachInitiative = useCallback((logId: string) => {
     const entry = dataRef.current.coachLog?.find((e) => e.id === logId);
@@ -2220,7 +2229,7 @@ export function useCoreStore() {
       const next: WorkoutLogEntry = {
         ...entry,
         id: createId('wl'),
-        timestamp: new Date().toISOString(),
+        timestamp: clockNow().toISOString(),
       };
       setData((prev) => ({
         ...prev,
@@ -2267,7 +2276,7 @@ export function useCoreStore() {
   }
 
   const addMedicine = useCallback((med: Omit<Medicine, 'id' | 'createdAt'>) => {
-    const next: Medicine = { ...med, id: createId('med'), createdAt: new Date().toISOString() };
+    const next: Medicine = { ...med, id: createId('med'), createdAt: clockNow().toISOString() };
     const reminders = doseRemindersFor(next);
     setData((prev) => ({ ...prev, medicines: [next, ...(prev.medicines || [])], reminders: [...prev.reminders, ...reminders] }));
     return next.id;
@@ -2306,7 +2315,7 @@ export function useCoreStore() {
 
   // ---- v2 Music library ----
   const addMusicTrack = useCallback((track: Omit<MusicTrack, 'id' | 'addedAt'>) => {
-    const next: MusicTrack = { ...track, id: createId('trk'), addedAt: new Date().toISOString() };
+    const next: MusicTrack = { ...track, id: createId('trk'), addedAt: clockNow().toISOString() };
     setData((prev) => ({ ...prev, musicTracks: [next, ...(prev.musicTracks || [])].slice(0, 200) }));
     return next.id;
   }, []);
@@ -2324,7 +2333,7 @@ export function useCoreStore() {
 
   // ---- v2 Script Library ----
   const addScript = useCallback((script: Omit<Script, 'id' | 'createdAt'>) => {
-    const next: Script = { ...script, id: createId('sc'), createdAt: new Date().toISOString(), playCount: 0 };
+    const next: Script = { ...script, id: createId('sc'), createdAt: clockNow().toISOString(), playCount: 0 };
     setData((prev) => ({ ...prev, scripts: [next, ...(prev.scripts || [])].slice(0, 120) }));
     return next.id;
   }, []);
@@ -2341,7 +2350,7 @@ export function useCoreStore() {
     setData((prev) => ({
       ...prev,
       scripts: (prev.scripts || []).map((s) =>
-        s.id === id ? { ...s, playCount: (s.playCount || 0) + 1, lastPlayedAt: new Date().toISOString() } : s
+        s.id === id ? { ...s, playCount: (s.playCount || 0) + 1, lastPlayedAt: clockNow().toISOString() } : s
       ),
     }));
   }, []);
@@ -2376,7 +2385,7 @@ export function useCoreStore() {
     const clean: Record<string, string> = {};
     for (const [k, v] of Object.entries(lines)) if (typeof v === 'string' && v.trim()) clean[k] = v.trim().slice(0, 240);
     if (!Object.keys(clean).length) return;
-    const cutoff = toDateKey(new Date(Date.now() - AI_LINE_KEEP_DAYS * 86400000));
+    const cutoff = toDateKey(wallOf(new Date(realNowMs() - AI_LINE_KEEP_DAYS * 86400000)));
     setData((prev) => {
       const days = { ...(prev.aiLines?.days || {}), [dateKey]: { ...(prev.aiLines?.days?.[dateKey] || {}), ...clean } };
       for (const d of Object.keys(days)) if (d < cutoff) delete days[d];
@@ -2427,7 +2436,7 @@ export function useCoreStore() {
       category,
       active: true,
       misses: 0,
-      createdAt: new Date().toISOString(),
+      createdAt: clockNow().toISOString(),
     };
     setData((prev) => ({ ...prev, stakes: [item, ...(prev.stakes || [])] }));
     return item.id;
@@ -2457,7 +2466,7 @@ export function useCoreStore() {
   }, []);
 
   const logPenalty = useCallback((entry: Omit<PenaltyEntry, 'id' | 'createdAt'>) => {
-    const item: PenaltyEntry = { ...entry, id: createId('pen'), createdAt: new Date().toISOString() };
+    const item: PenaltyEntry = { ...entry, id: createId('pen'), createdAt: clockNow().toISOString() };
     setData((prev) => ({ ...prev, penalties: [item, ...(prev.penalties || []).slice(0, 200)] }));
     return item.id;
   }, []);
@@ -2475,7 +2484,7 @@ export function useCoreStore() {
       requirementValue: Math.max(1, Math.round(requirementValue)),
       subject: subject?.trim().slice(0, 120),
       claimed: false,
-      createdAt: new Date().toISOString(),
+      createdAt: clockNow().toISOString(),
     };
     setData((prev) => ({ ...prev, rewards: [item, ...(prev.rewards || [])] }));
     return item.id;
@@ -2486,7 +2495,7 @@ export function useCoreStore() {
   }, []);
 
   const claimReward = useCallback((id: string) => {
-    setData((prev) => ({ ...prev, rewards: (prev.rewards || []).map((r) => (r.id === id ? { ...r, claimed: true, claimedAt: new Date().toISOString() } : r)) }));
+    setData((prev) => ({ ...prev, rewards: (prev.rewards || []).map((r) => (r.id === id ? { ...r, claimed: true, claimedAt: clockNow().toISOString() } : r)) }));
   }, []);
 
   // ---- v3 fasting ----
@@ -2497,7 +2506,7 @@ export function useCoreStore() {
   const logFast = useCallback((hours: number, dateKey = toDateKey()) => {
     setData((prev) => ({
       ...prev,
-      fastLogs: { ...prev.fastLogs, [dateKey]: { hours: Math.max(0, Math.min(48, Math.round(hours * 10) / 10)), endedAt: new Date().toISOString() } },
+      fastLogs: { ...prev.fastLogs, [dateKey]: { hours: Math.max(0, Math.min(48, Math.round(hours * 10) / 10)), endedAt: clockNow().toISOString() } },
     }));
   }, []);
 
@@ -2521,7 +2530,7 @@ export function useCoreStore() {
       if (items.length === 0) delete next[dateKey];
       else next[dateKey] = items;
       // Keep only the current + previous week of plans so storage stays small.
-      const cutoff = new Date();
+      const cutoff = wall();
       cutoff.setDate(cutoff.getDate() - 14);
       const cutKey = toDateKey(cutoff);
       for (const key of Object.keys(next)) if (key < cutKey) delete next[key];
@@ -2540,7 +2549,7 @@ export function useCoreStore() {
       if (match) {
         return { ...prev, agentMemory: existing.map((e) => (e.id === match.id ? { ...e, fact: clean, category, importance: Math.max(e.importance || 0, importance) } : e)) };
       }
-      return { ...prev, agentMemory: [{ id: createId('mem'), fact: clean, category, source, importance, createdAt: new Date().toISOString() }, ...existing].slice(0, AGENT_MEMORY_MAX) };
+      return { ...prev, agentMemory: [{ id: createId('mem'), fact: clean, category, source, importance, createdAt: clockNow().toISOString() }, ...existing].slice(0, AGENT_MEMORY_MAX) };
     });
     return clean;
   }, []);
@@ -2552,7 +2561,7 @@ export function useCoreStore() {
 
   // ---- v3 weekly review, audits, refill, shopping ----
   const addWeeklyReview = useCallback((review: Omit<WeeklyReview, 'id' | 'createdAt'>) => {
-    const item: WeeklyReview = { ...review, id: createId('rev'), createdAt: new Date().toISOString() };
+    const item: WeeklyReview = { ...review, id: createId('rev'), createdAt: clockNow().toISOString() };
     setData((prev) => ({ ...prev, weeklyReviews: [item, ...(prev.weeklyReviews || []).filter((r) => r.weekKey !== review.weekKey)] }));
     return item.id;
   }, []);
@@ -2774,6 +2783,7 @@ export function useCoreStore() {
     removeBookPage,
     logCoachInitiative,
     undoCoachInitiative,
+    setAvatar,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [data]

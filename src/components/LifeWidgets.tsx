@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { CoreData, DailyChecklist, MAX_WATER_ML, NavTab } from '../types/core';
 import { addDays, emptyDailyMetrics, toDateKey } from '../utils/date';
+import { now as clockNow, realNowMs } from '../utils/clock';
 import { playTone } from '../utils/audio';
 
 interface LifeWidgetsProps {
@@ -53,7 +54,7 @@ export const LifeWidgets: React.FC<LifeWidgetsProps> = ({
   onOpenBedEscape,
   onOpenPanic,
 }) => {
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [nowMs, setNowMs] = useState(() => realNowMs());
   const todayKey = toDateKey();
   const dayKey = selectedDate || todayKey;
   const metrics = data.dailyLogs[dayKey] || emptyDailyMetrics();
@@ -65,7 +66,7 @@ export const LifeWidgets: React.FC<LifeWidgetsProps> = ({
   const todayBoosters = data.boosterLogs?.[dayKey] || {};
   const bed = data.bedEscape || {
     inBedNow: false,
-    lastStatusAt: new Date().toISOString(),
+    lastStatusAt: clockNow().toISOString(),
     escapesToday: {},
     minutesOutToday: {},
     phoneOutOfBedRule: true,
@@ -76,7 +77,7 @@ export const LifeWidgets: React.FC<LifeWidgetsProps> = ({
   };
 
   useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 5000);
+    const id = window.setInterval(() => setNowMs(realNowMs()), 5000);
     return () => window.clearInterval(id);
   }, []);
 

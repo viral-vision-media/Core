@@ -5,6 +5,8 @@
  * Unit-tested in tests/v3.test.ts (pruning rules only; IndexedDB itself is exercised in the browser).
  */
 import type { CoreData } from '../types/core';
+import { now as clockNow, wallOf } from './clock';
+import { toDateKey } from './date';
 
 const DB_NAME = 'core_snapshots_v1';
 const STORE = 'snapshots';
@@ -52,10 +54,11 @@ function requestDone<T>(req: IDBRequest<T>): Promise<T> {
   });
 }
 
-export async function saveSnapshot(data: CoreData, manual = false, now: Date = new Date()): Promise<SnapshotMeta | null> {
+/** `now` is a REAL instant (`now()`); the snapshot's day is the location's. */
+export async function saveSnapshot(data: CoreData, manual = false, now: Date = clockNow()): Promise<SnapshotMeta | null> {
   try {
     const db = await openDb();
-    const dateKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const dateKey = toDateKey(wallOf(now));
     const key = manual ? `m-${now.getTime()}` : dateKey;
     const record: SnapshotRecord = { key, date: dateKey, savedAt: now.toISOString(), bytes: JSON.stringify(data).length, manual, data };
     const tx = db.transaction(STORE, 'readwrite');

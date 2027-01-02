@@ -180,6 +180,18 @@ await page2.evaluate(() => window.scrollTo(0, 0));
 await page2.waitForTimeout(300);
 await shot2('v9-sidebar', false);
 
+// v10: the avatar page (clay figure when the model file is absent) and the Home card.
+await go2('My Avatar');
+await page2.waitForTimeout(2500);
+await shot2('v10-avatar', false);
+await page2.getByRole('button', { name: 'Look', exact: true }).click();
+await page2.waitForTimeout(400);
+await shot2('v10-avatar-look', false);
+await go2('Home');
+await page2.evaluate(() => window.scrollTo(0, 700));
+await page2.waitForTimeout(2500);
+await shot2('v10-home-avatar', false);
+
 // Phone viewport: dock + hub + bubble panel.
 const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
 // Reuse the desktop profile (onboarded + seeded) so the phone starts inside the app.

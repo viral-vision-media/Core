@@ -20,6 +20,7 @@ import type { AiCapability, AiProfile, AiRouterSettings } from '../types/core';
 import {
   clearAiCooldown,
   cooldownMsFor,
+  ensurePresetProfile,
   getAiProfile,
   getAiProfiles,
   getAiUsage,
@@ -33,27 +34,41 @@ import {
   todayTokens,
   type TokenCount,
 } from './aiProfiles';
+import { toDateKey } from '../utils/date';
+import { realNowMs, wallOf } from '../utils/clock';
 
 // ---------------------------------------------------------------------------
 // v9: the daily request budget for BACKGROUND features, and the AI status chip
+// v10: the budget adapts — background features back off as the day's requests add up, and stop
+//      for the day as soon as any key reports that its DAILY quota is used.
 // ---------------------------------------------------------------------------
 
 const BG_KEY = 'core_ai_bg_requests_v1';
-/** Google's free tier allows 250 requests a day per key; background coaching may use at most this many of them. */
+/** The day a key answered "daily quota used up" (background features stay quiet for that day). */
+const DAILY_QUOTA_KEY = 'core_ai_daily_quota_v1';
+/** Absolute ceiling for background requests per day (what the health chip shows as the budget). */
 export const BACKGROUND_REQUESTS_PER_DAY = 60;
+/** Google's free tier allows this many requests a day per key. */
+export const FREE_REQUESTS_PER_KEY_PER_DAY = 250;
+/**
+ * Background features may run only while the day's TOTAL requests (the user's own plus the
+ * background ones) stay under this share of the daily pool — so roughly half of every key's free
+ * requests are always reserved for the user's own chats, scripts and photos.
+ */
+export const BACKGROUND_SHARE = 0.55;
 /** A per-minute rate limit is over after this long; a user's own request may retry after it. */
 const MINUTE_WINDOW_MS = 60_000;
 
 function bgCounter(): { day: string; count: number } {
+  const today = toDateKey();
   try {
     const raw = localStorage.getItem(BG_KEY);
     const parsed = raw ? (JSON.parse(raw) as { day?: string; count?: number }) : null;
-    const today = new Date().toISOString().slice(0, 10);
     if (parsed && parsed.day === today && typeof parsed.count === 'number') return { day: today, count: parsed.count };
   } catch {
     // ignore
   }
-  return { day: new Date().toISOString().slice(0, 10), count: 0 };
+  return { day: today, count: 0 };
 }
 
 export function backgroundRequestsToday(): number {
@@ -69,61 +84,153 @@ function countBackgroundRequest(): void {
   }
 }
 
+/** The day (YYYY-MM-DD) a key last answered "daily quota used up", or null when never. */
+function dailyQuotaHitDay(): string | null {
+  try {
+    const raw = localStorage.getItem(DAILY_QUOTA_KEY);
+    const parsed = raw ? (JSON.parse(raw) as { day?: string }) : null;
+    return parsed?.day || null;
+  } catch {
+    return null;
+  }
+}
+
+function markDailyQuotaHit(): void {
+  try {
+    localStorage.setItem(DAILY_QUOTA_KEY, JSON.stringify({ day: toDateKey() }));
+  } catch {
+    // ignore
+  }
+}
+
+export interface BackgroundBudgetInput {
+  /** Enabled, keyed chat profiles — the keys the user's own requests can use. */
+  keys: number;
+  /** Requests those keys made today (the user's own and the background ones). */
+  requestsToday: number;
+  /** Background requests already made today. */
+  backgroundUsed: number;
+  /** A key reported its daily quota used up today. */
+  dailyQuotaHit: boolean;
+  /** Requests per key per day (default: Google's free tier). */
+  perKey?: number;
+  /** Share of the daily pool background features may sit behind (default 0.55). */
+  share?: number;
+  /** Absolute background ceiling per day (default `BACKGROUND_REQUESTS_PER_DAY`). */
+  hardCap?: number;
+}
+
+export interface BackgroundBudget {
+  allowed: boolean;
+  /** Total requests (user + background) after which background features stop for the day. */
+  ceiling: number;
+  hardCap: number;
+  reason: 'ok' | 'no-keys' | 'daily-quota' | 'share-used' | 'cap-used';
+}
+
+/**
+ * Pure decision: may a background feature use the AI right now? Background use stops for the day
+ * as soon as any key hit its daily quota, once the day's requests reach `share` of the pool
+ * (keys × perKey), or once the absolute ceiling is reached — whichever comes first.
+ */
+export function backgroundBudget(input: BackgroundBudgetInput): BackgroundBudget {
+  const keys = Math.max(0, Math.floor(input.keys));
+  const perKey = input.perKey ?? FREE_REQUESTS_PER_KEY_PER_DAY;
+  const share = input.share ?? BACKGROUND_SHARE;
+  const hardCap = input.hardCap ?? BACKGROUND_REQUESTS_PER_DAY;
+  const ceiling = Math.round(keys * perKey * share);
+  if (!keys) return { allowed: false, ceiling, hardCap, reason: 'no-keys' };
+  if (input.dailyQuotaHit) return { allowed: false, ceiling, hardCap, reason: 'daily-quota' };
+  if (input.requestsToday >= ceiling) return { allowed: false, ceiling, hardCap, reason: 'share-used' };
+  if (input.backgroundUsed >= hardCap) return { allowed: false, ceiling, hardCap, reason: 'cap-used' };
+  return { allowed: true, ceiling, hardCap, reason: 'ok' };
+}
+
+/** The live background budget, read from the profiles and the usage counters. */
+export function backgroundBudgetNow(now: number = realNowMs()): BackgroundBudget {
+  const usage = getAiUsage();
+  const today = toDateKey(wallOf(new Date(now)));
+  const chat = getAiProfiles().filter((p) => p.enabled && p.apiKey && p.caps.includes('chat'));
+  return backgroundBudget({
+    keys: chat.length,
+    requestsToday: chat.reduce((sum, p) => (usage[p.id]?.day === today ? sum + (usage[p.id].todayRequests || 0) : sum), 0),
+    backgroundUsed: backgroundRequestsToday(),
+    dailyQuotaHit: dailyQuotaHitDay() === today,
+  });
+}
+
 export interface AiHealth {
   /** A chat provider can serve a request right now. */
   ready: boolean;
-  /** Short human line for the chip ("AI ready", "Rate limit · retry in 42s"). */
+  /** Short human line for the chip ("AI ready", "Keys busy · back in 42s"). */
   label: string;
   reason: 'ready' | 'no-key' | 'offline' | 'cooling' | 'budget';
-  /** Requests the first chat key made today (Google's free tier: 250 a day). */
+  /** Requests the chat keys made today (Google's free tier: 250 a day per key). */
   requestsToday: number;
   /** Chat providers currently in cooldown. */
-  cooling: Array<{ id: string; label: string; until: number; secondsLeft: number; code: string }>;
-  /** Background requests used today out of the budget. */
+  cooling: Array<{ id: string; label: string; until: number; secondsLeft: number; code: string; daily?: boolean }>;
+  /** Background requests used today out of the absolute budget. */
   backgroundUsed: number;
   backgroundBudget: number;
   /** Number of built-in / own chat keys. */
   keys: number;
+  /** v10: total requests after which background features stop for the day (keys × 250 × 0.55). */
+  requestsCeiling: number;
+  /** v10: may background features use the AI right now. */
+  backgroundAllowed: boolean;
+  /** v10: a key reported its daily quota used up today (background stays quiet until tomorrow). */
+  dailyQuotaHit: boolean;
 }
 
 /** v9: what the AI chip on Home and the Coach page shows. */
-export function getAiHealth(now: number = Date.now()): AiHealth {
+export function getAiHealth(now: number = realNowMs()): AiHealth {
   const profiles = getAiProfiles();
   const usage = getAiUsage();
   const chat = profiles.filter((p) => p.enabled && p.apiKey && p.caps.includes('chat'));
   const cooling = chat
     .filter((p) => (usage[p.id]?.cooldownUntil || 0) > now)
-    .map((p) => ({ id: p.id, label: p.label, until: usage[p.id].cooldownUntil || 0, secondsLeft: Math.max(0, Math.ceil(((usage[p.id].cooldownUntil || 0) - now) / 1000)), code: (usage[p.id].lastError || '').split(':')[0] || 'rate-limit' }))
+    .map((p) => ({ id: p.id, label: p.label, until: usage[p.id].cooldownUntil || 0, secondsLeft: Math.max(0, Math.ceil(((usage[p.id].cooldownUntil || 0) - now) / 1000)), code: (usage[p.id].lastError || '').split(':')[0] || 'rate-limit', daily: Boolean(usage[p.id].cooldownDaily) }))
     .sort((a, b) => a.until - b.until);
-  const today = new Date(now).toISOString().slice(0, 10);
+  const today = toDateKey(wallOf(new Date(now)));
   const requestsToday = chat.reduce((sum, p) => (usage[p.id]?.day === today ? sum + (usage[p.id].todayRequests || 0) : sum), 0);
   const backgroundUsed = backgroundRequestsToday();
-  const base = { requestsToday, cooling, backgroundUsed, backgroundBudget: BACKGROUND_REQUESTS_PER_DAY, keys: chat.length };
+  const budget = backgroundBudget({ keys: chat.length, requestsToday, backgroundUsed, dailyQuotaHit: dailyQuotaHitDay() === today });
+  const base = {
+    requestsToday,
+    cooling,
+    backgroundUsed,
+    backgroundBudget: budget.hardCap,
+    keys: chat.length,
+    requestsCeiling: budget.ceiling,
+    backgroundAllowed: budget.allowed,
+    dailyQuotaHit: budget.reason === 'daily-quota',
+  };
   if (isOffline()) return { ...base, ready: false, reason: 'offline', label: 'Offline' };
   if (!chat.length) return { ...base, ready: false, reason: 'no-key', label: 'No AI key' };
   // A per-minute cooldown that started over a minute ago does not block a user's own request.
   const blocking = cooling.filter((c) => !(c.code === 'rate-limit' && c.secondsLeft <= 0));
-  const shortOnly = cooling.length > 0 && cooling.every((c) => c.code === 'rate-limit');
+  // A per-minute limit is short; a spent daily quota (also reported as a rate limit) is not.
+  const shortOnly = cooling.length > 0 && cooling.every((c) => c.code === 'rate-limit' && !c.daily);
   if (!blocking.length && cooling.length) return { ...base, ready: true, reason: 'ready', label: 'AI ready' };
   if (shortOnly) {
     const s = cooling[0].secondsLeft;
-    return { ...base, ready: false, reason: 'cooling', label: s > 0 ? `Rate limit · retry in ${s < 60 ? `${s}s` : `${Math.ceil(s / 60)} min`}` : 'AI ready' };
+    // v10: a short rate limit is not a failure — the app waits for the key and answers by itself.
+    return { ...base, ready: false, reason: 'cooling', label: s > 0 ? `Keys busy · back in ${s < 60 ? `${s}s` : `${Math.ceil(s / 60)} min`}` : 'AI ready' };
   }
   if (cooling.length) {
-    const s = cooling[0].secondsLeft;
-    return { ...base, ready: false, reason: 'cooling', label: `Key resting · ${Math.ceil(s / 60)} min` };
+    return { ...base, ready: false, reason: 'cooling', label: `Keys resting · retry at ${clockTime(cooling[0].until)}` };
   }
   return { ...base, ready: true, reason: 'ready', label: 'AI ready' };
 }
 
-import { AiError, fetchWithTimeout, isOffline, NO_KEY_MESSAGE, type AiErrorCode, type AiRoute, type Json } from './aiCore';
+import { AiError, clockTime, fetchWithTimeout, isOffline, NO_KEY_MESSAGE, planRetry, rateLimitMessage, RETRY_POLL_MS, RETRY_WAIT_CAP_MS, type AiErrorCode, type AiRoute, type CoolingKey, type Json } from './aiCore';
 import { isTransientError, withRetry } from '../utils/retry';
 
 export { AiError, NO_KEY_MESSAGE };
 export type { AiErrorCode, AiRoute };
 
 export interface AiRequestOptions {
-  /** Proactive / background coaching: prefers free tiers and is skipped over the daily budget. */
+  /** Proactive / background coaching: prefers free tiers, is skipped over the daily budget and NEVER waits for a rate-limited key. */
   background?: boolean;
   /** Force one profile (Settings → "Test" button). */
   profileId?: string;
@@ -131,6 +238,10 @@ export interface AiRequestOptions {
   onAttempt?: (label: string) => void;
   /** v5.5 stream-to-speak: receives the partial reply text as it streams (when the provider streams). */
   onDelta?: (partial: string) => void;
+  /** v10: skip the automatic wait for a rate-limited key (Settings → connection test answers at once). */
+  noWait?: boolean;
+  /** v10: every few seconds while the request waits for a free key — how much longer the wait may take. */
+  onWait?: (secondsLeft: number) => void;
 }
 
 /**
@@ -255,7 +366,7 @@ let serverAiStatusInflight: Promise<ServerAiStatus> | null = null;
 export function serverAiAvailable(): ServerAiStatus {
   if (isNativeApp()) return SERVER_AI_STATUS_NATIVE;
   const c = serverAiStatusCache;
-  if (!c || Date.now() - c.at > c.ttl) return allFalseStatus(false);
+  if (!c || realNowMs() - c.at > c.ttl) return allFalseStatus(false);
   return c.data;
 }
 
@@ -272,7 +383,7 @@ export function resetServerAiStatus(): void {
 export async function refreshServerAiStatus(opts: { force?: boolean } = {}): Promise<ServerAiStatus> {
   if (isNativeApp()) return SERVER_AI_STATUS_NATIVE;
   const cached = serverAiStatusCache;
-  if (!opts.force && cached && Date.now() - cached.at <= cached.ttl) return cached.data;
+  if (!opts.force && cached && realNowMs() - cached.at <= cached.ttl) return cached.data;
   if (serverAiStatusInflight) return serverAiStatusInflight;
   serverAiStatusInflight = (async () => {
     let data: ServerAiStatus;
@@ -297,7 +408,7 @@ export async function refreshServerAiStatus(opts: { force?: boolean } = {}): Pro
       data = allFalseStatus(true);
       ttl = SERVER_AI_STATUS_ERROR_TTL_MS;
     }
-    serverAiStatusCache = { data, at: Date.now(), ttl };
+    serverAiStatusCache = { data, at: realNowMs(), ttl };
     return data;
   })().finally(() => {
     serverAiStatusInflight = null;
@@ -333,7 +444,7 @@ export function useServerAiStatus(): ServerAiStatus {
 function warmServerAiStatus(): void {
   if (isNativeApp()) return;
   const c = serverAiStatusCache;
-  if (c && Date.now() - c.at <= c.ttl) return;
+  if (c && realNowMs() - c.at <= c.ttl) return;
   void refreshServerAiStatus().catch(() => undefined);
 }
 
@@ -373,8 +484,11 @@ function getCachedRoute(): AiRoute | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<CachedRoute>;
     if (parsed.route !== 'server' && parsed.route !== 'direct') return null;
-    // A cached "no server here" expires: the server may come back (deploy, network).
-    if (parsed.route === 'direct' && Date.now() - (Number(parsed.at) || 0) > DIRECT_ROUTE_REPROBE_MS) return null;
+    // A cached "no server here" expires: the server may come back (deploy, network). A stamp from
+    // the future can only come from a clock that jumped (the network correction landing), so it
+    // is treated as expired rather than "fresh for as long as the clock was wrong".
+    const age = realNowMs() - (Number(parsed.at) || 0);
+    if (parsed.route === 'direct' && (age < 0 || age > DIRECT_ROUTE_REPROBE_MS)) return null;
     return parsed.route;
   } catch {
     return null;
@@ -383,7 +497,7 @@ function getCachedRoute(): AiRoute | null {
 
 function cacheRoute(route: AiRoute): void {
   try {
-    localStorage.setItem(ROUTE_CACHE_KEY, JSON.stringify({ route, at: Date.now() } satisfies CachedRoute));
+    localStorage.setItem(ROUTE_CACHE_KEY, JSON.stringify({ route, at: realNowMs() } satisfies CachedRoute));
     // v1 cached a bare route forever — make sure it never comes back.
     localStorage.removeItem(LEGACY_ROUTE_CACHE_KEY);
   } catch {
@@ -537,7 +651,8 @@ async function callServer<T>(path: string, body: unknown, timeoutMs: number): Pr
 export function capabilityFor(path: string, body?: Json): AiCapability {
   if (path === '/api/voice/speak') return 'tts';
   if (path === '/api/voice/transcribe') return 'stt';
-  if (path === '/api/nutrition/analyze' || path === '/api/proof/verify') return 'vision';
+  // v10: the book page and the avatar body photo need a model that can see, like meals and proofs.
+  if (path === '/api/nutrition/analyze' || path === '/api/proof/verify' || path === '/api/books/page' || path === '/api/avatar/body') return 'vision';
   if (path === '/api/agent' && body && typeof body.imageBase64 === 'string' && body.imageBase64) return 'vision';
   return 'chat';
 }
@@ -551,7 +666,18 @@ function loadTransport(): Promise<typeof import('./aiTransport')> {
   return transportPromise;
 }
 
+/** Every enabled, keyed profile with `cap` and its cooldown (0 = usable) — the inputs of the retry queue. */
+function coolingFor(cap: AiCapability): CoolingKey[] {
+  const usage = getAiUsage();
+  return getAiProfiles()
+    .filter((p) => p.enabled && p.apiKey && p.caps.includes(cap))
+    .map((p) => ({ until: usage[p.id]?.cooldownUntil || 0, since: usage[p.id]?.cooldownStartedAt, daily: Boolean(usage[p.id]?.cooldownDaily) }));
+}
+
 async function callDirect<T>(path: string, body: Json, opts: AiRequestOptions): Promise<T> {
+  // v10: cheap (a signature compare after the first call) — the built-in key is present for every
+  // request, even one made before the store's start-up effect ran or after an app update.
+  ensurePresetProfile();
   const settings = readRouterSettings(readSettings());
   const { handleDirect } = await loadTransport();
   const profiles = getAiProfiles();
@@ -562,7 +688,7 @@ async function callDirect<T>(path: string, body: Json, opts: AiRequestOptions): 
   // v9: a USER's own request may retry a key whose per-minute rate limit started over a minute ago -
   // the window has passed, and "cooling down" used to hide a key that would have worked.
   if (!opts.profileId && !background) {
-    const now = Date.now();
+    const now = realNowMs();
     const relaxed = profiles.filter((p) => {
       if (!p.enabled || !p.apiKey || !p.caps.includes(cap) || candidates.includes(p)) return false;
       const u = usage[p.id];
@@ -578,26 +704,37 @@ async function callDirect<T>(path: string, body: Json, opts: AiRequestOptions): 
     clearAiCooldown(candidates[0].id);
     candidates[0] = { ...candidates[0], enabled: true };
   }
-  if (candidates.length === 0) {
-    const cooling = profiles.filter((p) => p.enabled && p.apiKey && p.caps.includes(cap) && (usage[p.id]?.cooldownUntil || 0) > Date.now());
-    if (cooling.length) {
-      throw new AiError(
-        `Every ${cap === 'chat' ? 'AI provider' : cap.toUpperCase() + ' provider'} is cooling down after a quota or network error. Next free in ${Math.ceil((Math.min(...cooling.map((p) => usage[p.id].cooldownUntil || 0)) - Date.now()) / 60000)} min. Add another free API key in Settings → AI Providers to keep the coach alive.`,
-        'rate-limit',
-        429
-      );
-    }
-    throw new AiError(cap === 'tts' ? 'No AI voice provider is connected. Add a profile with TTS (Gemini or Groq) in Settings → AI Providers.' : NO_KEY_MESSAGE, 'no-key', 503);
-  }
   if (background && todayTokens() >= settings.aiDailyTokenBudget) {
     throw new AiError('Today\'s AI token budget is spent — background coaching pauses until tomorrow. User requests still work.', 'budget', 402);
   }
   // v9: Google limits REQUESTS a day, not tokens. Background coaching gets its own, smaller share so
   // it can never use up the free daily requests the user needs for the coach, scripts and photos.
-  if (background && backgroundRequestsToday() >= BACKGROUND_REQUESTS_PER_DAY) {
-    throw new AiError('Background coaching used its share of today\'s AI requests — your own requests still work.', 'budget', 402);
+  // v10: the share adapts — background use stops once the day's requests pass BACKGROUND_SHARE of
+  // the keys' daily pool, and for the rest of the day as soon as any key ran out of daily quota.
+  // (Checked before the cooldowns: a spent budget is a plain "skip", never a "busy keys" error.)
+  if (background) {
+    const budget = backgroundBudgetNow();
+    if (!budget.allowed) {
+      throw new AiError(
+        budget.reason === 'daily-quota'
+          ? 'A key used up today\'s free requests — background coaching pauses so your own requests keep the rest.'
+          : 'Background coaching used its share of today\'s AI requests — your own requests still work.',
+        'budget',
+        402
+      );
+    }
+    countBackgroundRequest();
   }
-  if (background) countBackgroundRequest();
+  if (candidates.length === 0) {
+    const cooling = profiles.filter((p) => p.enabled && p.apiKey && p.caps.includes(cap) && (usage[p.id]?.cooldownUntil || 0) > realNowMs());
+    if (cooling.length) {
+      // v10: never "cooling down after a quota error" — a per-minute limit is the keys being busy,
+      // a daily quota is them resting, and the app (not the user) retries when the first one is free.
+      const keys = cooling.map((p) => ({ until: usage[p.id].cooldownUntil || 0, since: usage[p.id].cooldownStartedAt, daily: Boolean(usage[p.id].cooldownDaily) }));
+      throw new AiError(rateLimitMessage(keys), 'rate-limit', 429);
+    }
+    throw new AiError(cap === 'tts' ? 'No AI voice provider is connected. Add a profile with TTS (Gemini or Groq) in Settings → AI Providers.' : NO_KEY_MESSAGE, 'no-key', 503);
+  }
   if (!settings.aiAutoRotate || opts.profileId) candidates = candidates.slice(0, 1);
 
   let lastError: AiError | null = null;
@@ -616,6 +753,8 @@ async function callDirect<T>(path: string, body: Json, opts: AiRequestOptions): 
           : new AiError(err instanceof Error ? err.message : 'Unexpected AI error.', 'server');
       e.profileId = profile.id;
       const retry = e.code === 'rate-limit' ? { retryMs: e.retryMs ?? null, daily: Boolean(e.daily) } : null;
+      // v10: a spent DAILY quota silences the background features for the rest of the day.
+      if (retry?.daily) markDailyQuotaHit();
       recordAiFailure(profile.id, e.code, e.message, cooldownMsFor(e.code, e.status, profile.provider, retry), Boolean(retry?.daily));
       lastError = e;
       if (!isRotatable(e.code)) throw e;
@@ -623,6 +762,35 @@ async function callDirect<T>(path: string, body: Json, opts: AiRequestOptions): 
     }
   }
   throw lastError || new AiError(NO_KEY_MESSAGE, 'no-key', 503);
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * v10: a USER request never dead-ends on a rate limit. When every key is busy it waits for the
+ * earliest cooldown to end (re-reading the keys every `RETRY_POLL_MS`, so a key that becomes
+ * usable is used at once) and tries again, for at most `RETRY_WAIT_CAP_MS` in total. Only then
+ * does it throw — with a calm explanation instead of the provider's error text.
+ * Background requests, forced profile tests and `noWait` callers go straight to `callDirect`.
+ */
+async function callDirectWithWait<T>(path: string, body: Json, opts: AiRequestOptions): Promise<T> {
+  if (opts.background || opts.profileId || opts.noWait) return callDirect<T>(path, body, opts);
+  const started = realNowMs();
+  let rounds = 0;
+  for (;;) {
+    try {
+      return await callDirect<T>(path, body, opts);
+    } catch (err) {
+      if (!(err instanceof AiError) || err.code !== 'rate-limit') throw err;
+      const elapsed = realNowMs() - started;
+      const cooling = coolingFor(capabilityFor(path, body));
+      const wait = planRetry(realNowMs(), cooling, RETRY_WAIT_CAP_MS - elapsed);
+      // Nothing to wait for (no key, or a daily quota), or the wait budget is spent: explain calmly.
+      if (wait === null || ++rounds > 40) throw new AiError(rateLimitMessage(cooling), 'rate-limit', 429);
+      opts.onWait?.(Math.ceil(wait / 1000));
+      await sleep(Math.min(wait, RETRY_POLL_MS));
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -702,8 +870,12 @@ async function fetchForecastArrays(lat: number, lon: number): Promise<{ hourly: 
 
 /**
  * Perform an AI request by `/api/*` path. Picks the best profile per capability and rotates
- * to the next one on quota / key / network failures. Throws `AiError` with a user-facing
- * message when no provider can serve the request.
+ * to the next one on quota / key / network failures.
+ *
+ * v10: a user-facing request never dead-ends on a rate limit — when every key is busy it waits
+ * (at most `RETRY_WAIT_CAP_MS`) and retries by itself. It throws `AiError` with a user-facing
+ * message only when no provider can serve the request; background requests (`opts.background`)
+ * never wait.
  */
 export async function aiRequest<T = Json>(path: string, body?: Json, timeoutMs = DEFAULT_TIMEOUT_MS, opts: AiRequestOptions = {}): Promise<T> {
   const payload = body || {};
@@ -718,10 +890,13 @@ export async function aiRequest<T = Json>(path: string, body?: Json, timeoutMs =
       throw outcome.error;
     }
   }
-  return callDirect<T>(path, payload, opts);
+  return callDirectWithWait<T>(path, payload, opts);
 }
 
-/** Background variant: never throws budget errors as hard failures (callers treat null as "skip"). */
+/**
+ * Background variant: never waits for a rate-limited key and never throws budget errors as hard
+ * failures (callers treat null as "skip").
+ */
 export async function aiRequestBackground<T = Json>(path: string, body?: Json, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T | null> {
   try {
     return await aiRequest<T>(path, body, timeoutMs, { background: true });
@@ -731,7 +906,7 @@ export async function aiRequestBackground<T = Json>(path: string, body?: Json, t
   }
 }
 
-/** Lightweight connectivity test used by the Settings screen (routes through the normal rotation). */
+/** Lightweight connectivity test used by the Settings screen (routes through the normal rotation, without the automatic wait). */
 export async function testAiConnection(): Promise<{ ok: boolean; message: string; route: AiRoute }> {
   // A manual test re-probes the server instead of trusting a cached "no server" answer.
   recheckServerRoute();
@@ -740,7 +915,8 @@ export async function testAiConnection(): Promise<{ ok: boolean; message: string
     const res = await aiRequest<{ text?: string; provider?: string }>(
       '/api/voice/stoic',
       { occasion: 'connection test', timeText: '', name: 'Champ', battery: null, summary: 'testing' },
-      20000
+      20000,
+      { noWait: true }
     );
     return { ok: true, message: `${res.provider ? res.provider + ': ' : ''}${res.text?.trim() || 'Connected.'}`, route };
   } catch (err) {

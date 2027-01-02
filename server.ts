@@ -8,6 +8,7 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI, Modality, type FunctionDeclaration, type FunctionResponse, type LiveServerMessage } from '@google/genai';
 import { AGENT_TOOLS } from './src/services/agentTools';
 import { buildAgentSystemInstruction, buildToolResultsTurn, toLiveFunctionDeclarations } from './src/services/agentPrompt';
+import { AVATAR_BODY_SYSTEM, buildAvatarBodyPrompt } from './src/services/aiTransport';
 import { JSON_ENDPOINTS, extractJson, schemaFor, type JsonEndpointSpec } from './src/services/jsonEndpoints';
 import { geminiVoiceFor, speechifyVoiceFor, SPEECHIFY_API_BASE, SPEECHIFY_DEFAULT_FORMAT, SPEECHIFY_DEFAULT_MODEL } from './src/services/voices';
 import { countWords } from './src/utils/voiceText';
@@ -794,6 +795,74 @@ async function startServer() {
         return;
       }
       res.json({ text: String(parsed.text || '').slice(0, 6000), note: String(parsed.note || '').slice(0, 700), suggestion: String(parsed.suggestion || '').slice(0, 300) });
+    } catch (err) {
+      const { status, message } = formatApiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // v10: Avatar "Match my body" — the AI estimates the body profile from ONE full-body photo. The
+  // answer is the model's JSON as is (or { error: 'not_full_body' }); the app parses and clamps it
+  // with parseBodyProfile, so nothing is normalised here.
+  app.post('/api/avatar/body', async (req: Request, res: Response) => {
+    if (!hasGeminiKey()) {
+      res.status(503).json({ error: NO_GEMINI_KEY_MESSAGE });
+      return;
+    }
+
+    try {
+      const imageBase64 = String(req.body?.imageBase64 || '').trim();
+      const mimeType = String(req.body?.mimeType || 'image/jpeg').split(';')[0];
+      const name = req.body?.name;
+      if (!imageBase64) {
+        res.status(400).json({ error: 'Full-body photo is required.' });
+        return;
+      }
+
+      const prompt = buildAvatarBodyPrompt(name);
+      // Deliberately simple (the subset Gemini enforces: type / description / enum) and without
+      // `required`, so the model may answer either { error: 'not_full_body' } or the full assessment.
+      const level = (part: string) => ({ type: 'string', enum: ['low', 'average', 'high', 'very_high'], description: `${part} muscle level.` });
+      const schema = {
+        type: 'object',
+        properties: {
+          error: { type: 'string', enum: ['not_full_body'], description: 'Only when the photo is not a full-body photo of one person; otherwise leave it out.' },
+          bodyFatPct: { type: 'number', description: 'Estimated body-fat percentage, 6 to 45.' },
+          muscle: { type: 'string', enum: ['low', 'average', 'high', 'very_high'], description: 'Overall muscle level.' },
+          muscleByPart: {
+            type: 'object',
+            description: 'Muscle level per body part.',
+            properties: { chest: level('Chest'), shoulders: level('Shoulder'), arms: level('Arm'), back: level('Back'), core: level('Core'), legs: level('Leg') },
+          },
+          build: { type: 'string', enum: ['slim', 'average', 'broad'], description: 'Frame width of the shoulders and torso.' },
+          belly: { type: 'number', description: 'Belly fat, 0 (flat) to 1 (very prominent).' },
+          posture: { type: 'string', enum: ['slouched', 'neutral', 'upright'] },
+          confidence: { type: 'number', description: 'How sure the estimate is, 0 to 1.' },
+          notes: { type: 'string', description: 'Friendly plain-language note, at most 200 characters: says the estimate comes from a photo and makes no medical claims.' },
+        },
+      };
+      const input: Array<{ type: 'image'; data: string; mime_type: string } | { type: 'text'; text: string }> = [
+        { type: 'image', data: imageBase64, mime_type: mimeType },
+        { type: 'text', text: prompt },
+      ];
+      const parsed = await gemini(async () => {
+        const base = { model: AI_MODELS.text, input, system_instruction: AVATAR_BODY_SYSTEM, generation_config: { thinking_level: 'low' }, store: false };
+        try {
+          const interaction = await ai.interactions.create({ ...base, response_format: { type: 'text', mime_type: 'application/json', schema } });
+          return extractJson<Record<string, unknown>>(interaction.output_text || '');
+        } catch (err) {
+          // A schema Gemini refuses to enforce must not take the endpoint down: the prompt already
+          // demands strict JSON, so one more attempt goes without response_format.
+          if (!isRequestShapeError(err)) throw err;
+          const interaction = await ai.interactions.create(base);
+          return extractJson<Record<string, unknown>>(interaction.output_text || '');
+        }
+      });
+      if (!parsed) {
+        res.status(502).json({ error: 'Could not read the body from the photo.' });
+        return;
+      }
+      res.json(parsed);
     } catch (err) {
       const { status, message } = formatApiError(err);
       res.status(status).json({ error: message });

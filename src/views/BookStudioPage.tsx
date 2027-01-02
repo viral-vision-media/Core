@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, BookOpen, Camera, ChevronLeft, ChevronRight, Clock, FileUp, Lightbulb, MessageCircleQuestion, Play, Plus, ScanText, Sparkles, Square, Trash2, X } from 'lucide-react';
 import type { BookChapter, BookEntry, BookPagePhoto, ChapterGuide, CoreData } from '../types/core';
-import { toDateKey } from '../utils/date';
+import { addDays, toDateKey } from '../utils/date';
+import { now as clockNow, realNowMs } from '../utils/clock';
 import { parseEbookFile, type ParsedChapter } from '../utils/ebook';
 import { deleteBookMedia, getBookMedia, saveBookMedia, shrinkImage, thumbOf } from '../utils/mediaDb';
 import { aiRequest, AiError } from '../services/ai';
@@ -85,10 +86,10 @@ export const BookStudioPage: React.FC<BookStudioPageProps> = ({ data, now, onAdd
     for (const b of books) for (const l of b.logs) if (l.pages > 0) days.add(l.date);
     let n = 0;
     let key = today;
-    if (!days.has(today)) key = toDateKey(new Date(now.getTime() - 86_400_000));
+    if (!days.has(today)) key = addDays(today, -1);
     while (days.has(key)) {
       n += 1;
-      key = toDateKey(new Date(new Date(`${key}T12:00:00`).getTime() - 86_400_000));
+      key = addDays(key, -1);
     }
     return n;
   }, [books, today, now]);
@@ -139,7 +140,7 @@ export const BookStudioPage: React.FC<BookStudioPageProps> = ({ data, now, onAdd
       if (!saved) throw new Error('Storage is full — delete an old e-book or some page photos.');
       if (!book.title || book.title === 'Untitled') onUpdateBook(book.id, { title: parsed.title, author: parsed.author || book.author });
       onUpdateBook(book.id, {
-        ebook: { id: `eb-${book.id}`, name: file.name, mediaId: EBOOK_KEY(book.id), mimeType: file.type || 'text/plain', sizeBytes: file.size, addedAt: new Date().toISOString(), chapterIdx: 0, charIdx: 0 },
+        ebook: { id: `eb-${book.id}`, name: file.name, mediaId: EBOOK_KEY(book.id), mimeType: file.type || 'text/plain', sizeBytes: file.size, addedAt: clockNow().toISOString(), chapterIdx: 0, charIdx: 0 },
         chapters: parsed.chapters.map((c, i) => ({ id: `ch-${i}`, title: c.title, startPage: 0, endPage: 0 })),
       });
       setChapters(parsed.chapters);
@@ -184,7 +185,7 @@ export const BookStudioPage: React.FC<BookStudioPageProps> = ({ data, now, onAdd
     if (!book) return;
     try {
       const src = await shrinkImage(file);
-      const mediaId = `page:${book.id}:${Date.now()}`;
+      const mediaId = `page:${book.id}:${realNowMs()}`;
       const saved = await saveBookMedia(mediaId, src);
       if (!saved) throw new Error('Storage is full');
       const thumb = await thumbOf(src);
@@ -534,7 +535,7 @@ export const BookStudioPage: React.FC<BookStudioPageProps> = ({ data, now, onAdd
             <p className="text-sm text-slate-500 dark:text-slate-400">{isEbook ? 'Each imported chapter gets a guide written from its own text.' : 'Map the page range of each chapter; the guide is written from the photographed pages in that range.'}</p>
             {!isEbook && (
               <ChapterForm
-                onAdd={(ch) => onUpdateBook(book.id, { chapters: [...(book.chapters || []), { ...ch, id: `ch-${Date.now()}` }] })}
+                onAdd={(ch) => onUpdateBook(book.id, { chapters: [...(book.chapters || []), { ...ch, id: `ch-${realNowMs()}` }] })}
                 nextStart={(book.chapters?.length ? Math.max(...book.chapters.map((c) => c.endPage)) : 0) + 1}
                 maxPage={book.totalPages}
               />

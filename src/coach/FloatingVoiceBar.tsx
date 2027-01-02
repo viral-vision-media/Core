@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo } from 'react';
-import { ArrowRight, Mic, MicOff, Radio, Square, Undo2, Volume2 } from 'lucide-react';
+import { AlertCircle, ArrowRight, Mic, MicOff, Radio, Square, Undo2, Volume2 } from 'lucide-react';
 import { useCoach } from './CoachProvider';
 import { describeVoiceState, type VoiceTone } from './voiceState';
 import { useMusicPlayer } from '../utils/music';
@@ -57,6 +57,15 @@ export const FloatingVoiceBar: React.FC<{ onOpenCoach: () => void }> = ({ onOpen
   const lastUndoable = [...c.actionLog].reverse().find((e) => e.ok && e.undoId);
   const pending = c.pendingConfirmation;
   const musicUp = music.source !== 'none';
+  // v10: "Listening…" only while something really listens — the bar also shows for a spoken reply,
+  // a pending confirmation or a barge-in listener, where that word was a lie.
+  const talkSubtitle = c.voiceTalk
+    ? subtitle || (c.voiceTalkError ? 'Voice Talk needs attention' : 'Listening…')
+    : c.textThinking
+      ? 'Thinking…'
+      : c.speakingId
+        ? 'Speaking… tap the square to stop'
+        : '';
 
   if (!c.voiceActive && !pending) return null;
 
@@ -84,7 +93,7 @@ export const FloatingVoiceBar: React.FC<{ onOpenCoach: () => void }> = ({ onOpen
                 {c.mode === 'live' ? 'Live Call' : c.mode === 'talk' ? 'Voice Talk' : 'Coach'} · {state.label.replace(/^Voice Talk — /, '')}
               </span>
             </div>
-            <p className="text-[11px] text-white/70 truncate mt-0.5">{subtitle || (c.isLive ? (c.liveMicMuted ? 'Mic paused — unmute to talk' : 'Speak naturally…') : 'Listening…')}</p>
+            <p className="text-[11px] text-white/70 truncate mt-0.5">{c.isLive ? (c.liveMicMuted ? 'Mic paused — unmute to talk' : 'Speak naturally…') : talkSubtitle}</p>
           </button>
 
           <Meter level={level} muted={c.isLive && c.liveMicMuted} />
@@ -143,6 +152,14 @@ export const FloatingVoiceBar: React.FC<{ onOpenCoach: () => void }> = ({ onOpen
         {c.liveError && (
           <p className="mt-1.5 text-[11px] text-rose-300 flex items-center gap-1.5">
             <Volume2 className="w-3 h-3 shrink-0" /> <span className="truncate">{c.liveError}</span>
+          </p>
+        )}
+
+        {/* v10: Voice Talk's own errors used to be shown on the Coach page only — everywhere else the
+            session just went quiet. The bar repeats it while a session is still on screen. */}
+        {c.voiceTalkError && (
+          <p className="mt-1.5 text-[11px] text-rose-300 flex items-start gap-1.5" role="alert">
+            <AlertCircle className="w-3 h-3 shrink-0 mt-0.5" /> <span className="min-w-0">{c.voiceTalkError}</span>
           </p>
         )}
 

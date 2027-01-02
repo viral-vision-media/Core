@@ -28,6 +28,7 @@ import {
   Shield,
   Sparkles,
   Timer,
+  UserRound,
   Utensils,
   Wind,
   Zap,
@@ -74,6 +75,7 @@ export const NAV_GROUPS: NavGroupDef[] = [
     title: 'Today',
     items: [
       { id: 'today', label: 'Home', short: 'Home', icon: Home, tint: T.teal, description: 'Your day on one screen' },
+      { id: 'avatar', label: 'My Avatar', short: 'Avatar', icon: UserRound, tint: T.teal, description: 'The body your discipline builds', badge: 'avatar' },
       { id: 'ai', label: 'AI Voice Coach', short: 'Coach', icon: Mic, tint: T.teal, description: 'Talk, plan, control every page' },
       { id: 'schedule', label: 'Smart Schedule', short: 'Schedule', icon: CalendarDays, tint: T.teal, description: 'Your day on one line', badge: 'schedule' },
       { id: 'reminders', label: 'Reminders', short: 'Alerts', icon: Bell, tint: T.indigo, description: 'Nothing gets missed', badge: 'reminders' },
@@ -139,7 +141,7 @@ export const NAV_GROUPS: NavGroupDef[] = [
 
 export const NAV_ITEMS: Partial<Record<NavTab, NavItemDef>> = Object.fromEntries(NAV_GROUPS.flatMap((g) => g.items.map((i) => [i.id, i])));
 
-export const DOCK_ORDER: NavTab[] = ['discipline', 'quit', 'gym', 'water', 'breathing', 'meals', 'habits', 'tasks', 'routines', 'sleep', 'medicines', 'music', 'scripts', 'timers', 'reminders', 'schedule', 'skincare', 'goals', 'counters', 'focus', 'charts', 'journal', 'journey', 'settings', 'books'];
+export const DOCK_ORDER: NavTab[] = ['avatar', 'discipline', 'quit', 'gym', 'water', 'breathing', 'meals', 'habits', 'tasks', 'routines', 'sleep', 'medicines', 'music', 'scripts', 'timers', 'reminders', 'schedule', 'skincare', 'goals', 'counters', 'focus', 'charts', 'journal', 'journey', 'settings', 'books'];
 
 /** Live numbers behind every navigation badge (one place, used by the sidebar, the dock and the hub). */
 export function navBadges(data: CoreData, today: string) {
@@ -182,5 +184,6 @@ export function navBadges(data: CoreData, today: string) {
     journey: String((data.proofs || []).filter((p) => p.date === today).length || ''),
     discipline: '',
     quit: String((data.quitHabits || []).length || ''),
+    avatar: (data.avatar?.profile ? 'synced' : ''),
   };
 }

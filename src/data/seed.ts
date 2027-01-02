@@ -1,6 +1,7 @@
 import { CoreData, DailyMetrics, Habit } from '../types/core';
 import { DEFAULT_VOICE_ID } from '../services/voices';
 import { addDays, toDateKey } from '../utils/date';
+import { now as clockNow, realNowMs } from '../utils/clock';
 
 // Deterministic pseudo-random helper so initial data is realistic and repeatable
 function seeded(n: number): number {
@@ -240,7 +241,7 @@ export function createSeedData(): CoreData {
         goal: 300,
         kind: 'count',
         startedAt: addDays(today, -20),
-        updatedAt: new Date().toISOString(),
+        updatedAt: clockNow().toISOString(),
       },
       {
         id: 'cnt_pushups',
@@ -251,7 +252,7 @@ export function createSeedData(): CoreData {
         goal: 60,
         kind: 'count',
         startedAt: today,
-        updatedAt: new Date().toISOString(),
+        updatedAt: clockNow().toISOString(),
       },
       {
         id: 'cnt_clean',
@@ -261,8 +262,8 @@ export function createSeedData(): CoreData {
         value: 0,
         goal: 30,
         kind: 'streak',
-        startedAt: new Date(Date.now() - 12 * 86400000).toISOString(),
-        updatedAt: new Date().toISOString(),
+        startedAt: new Date(realNowMs() - 12 * 86400000).toISOString(),
+        updatedAt: clockNow().toISOString(),
       },
       {
         id: 'cnt_caffeine',
@@ -273,7 +274,7 @@ export function createSeedData(): CoreData {
         goal: 3,
         kind: 'count',
         startedAt: today,
-        updatedAt: new Date().toISOString(),
+        updatedAt: clockNow().toISOString(),
       },
     ],
     tasks: [
@@ -284,7 +285,7 @@ export function createSeedData(): CoreData {
         category: 'Planning',
         dueDate: today,
         completed: true,
-        completedAt: new Date().toISOString(),
+        completedAt: clockNow().toISOString(),
       },
       {
         id: 'tsk_2',
@@ -656,7 +657,7 @@ export function createSeedData(): CoreData {
         minutes: 50,
         mode: 'Deep',
         taskTitle: 'Weekly review & priority plan',
-        completedAt: new Date(Date.now() - 3 * 3600000).toISOString(),
+        completedAt: new Date(realNowMs() - 3 * 3600000).toISOString(),
       },
       {
         id: 'fc_2',
@@ -664,7 +665,7 @@ export function createSeedData(): CoreData {
         minutes: 25,
         mode: 'Focus',
         taskTitle: 'Learning practice session',
-        completedAt: new Date(Date.now() - 3600000).toISOString(),
+        completedAt: new Date(realNowMs() - 3600000).toISOString(),
       },
     ],
     journal: [
@@ -676,7 +677,7 @@ export function createSeedData(): CoreData {
         lesson: 'Putting my phone in another room makes focus feel effortless.',
         gratitude: 'Calm morning light, good coffee, and steady health.',
         note: 'Keeping momentum simple this week: sleep on time, move daily, protect one morning block.',
-        createdAt: new Date().toISOString(),
+        createdAt: clockNow().toISOString(),
       },
       {
         id: 'jr_2',
@@ -686,7 +687,7 @@ export function createSeedData(): CoreData {
         lesson: 'Starting for just five minutes usually breaks resistance.',
         gratitude: 'A solid conversation with a close friend.',
         note: 'Need to drink more water in the afternoon.',
-        createdAt: new Date(Date.now() - 86400000).toISOString(),
+        createdAt: new Date(realNowMs() - 86400000).toISOString(),
       },
       {
         id: 'jr_3',
@@ -696,7 +697,7 @@ export function createSeedData(): CoreData {
         lesson: 'Short breaks keep my afternoon mood much steadier.',
         gratitude: 'Good sleep after a busy week.',
         note: 'Slightly distracted in the evening; going to start wind-down earlier.',
-        createdAt: new Date(Date.now() - 3 * 86400000).toISOString(),
+        createdAt: new Date(realNowMs() - 3 * 86400000).toISOString(),
       },
     ],
     meals: [
@@ -738,7 +739,7 @@ export function createSeedData(): CoreData {
         id: 'quit_smoking',
         title: 'No Smoking / Vaping',
         category: 'Smoking',
-        startedAt: new Date(Date.now() - 3 * 86400000).toISOString(),
+        startedAt: new Date(realNowMs() - 3 * 86400000).toISOString(),
         dailyCost: 8,
         dailyMinutesWasted: 40,
         cravingsDefeated: 4,
@@ -750,7 +751,7 @@ export function createSeedData(): CoreData {
         id: 'quit_nails',
         title: 'No Nail Biting',
         category: 'Nail Biting',
-        startedAt: new Date(Date.now() - 5 * 86400000).toISOString(),
+        startedAt: new Date(realNowMs() - 5 * 86400000).toISOString(),
         dailyCost: 0,
         dailyMinutesWasted: 20,
         cravingsDefeated: 6,
@@ -762,7 +763,7 @@ export function createSeedData(): CoreData {
         id: 'quit_tv',
         title: 'No Mindless TV',
         category: 'TV',
-        startedAt: new Date(Date.now() - 2 * 86400000).toISOString(),
+        startedAt: new Date(realNowMs() - 2 * 86400000).toISOString(),
         dailyCost: 0,
         dailyMinutesWasted: 90,
         cravingsDefeated: 2,
@@ -774,7 +775,7 @@ export function createSeedData(): CoreData {
         id: 'quit_scroll',
         title: 'No Bad Scroll / Reels',
         category: 'Bad Scroll',
-        startedAt: new Date(Date.now() - 1 * 86400000).toISOString(),
+        startedAt: new Date(realNowMs() - 1 * 86400000).toISOString(),
         dailyCost: 0,
         dailyMinutesWasted: 110,
         cravingsDefeated: 5,
@@ -798,7 +799,7 @@ export function createSeedData(): CoreData {
     },
     bedEscape: {
       inBedNow: false,
-      lastStatusAt: new Date().toISOString(),
+      lastStatusAt: clockNow().toISOString(),
       escapesToday: { [today]: 2 },
       minutesOutToday: { [today]: 185 },
       phoneOutOfBedRule: true,
@@ -856,9 +857,9 @@ export function createSeedData(): CoreData {
       },
     ],
     workoutLogs: [
-      { id: 'wl_1', date: today, exerciseId: 'pushups', exerciseName: 'Push-Ups', category: 'Calisthenics', amount: 20, unit: 'reps', sets: 1, calories: 14, timestamp: new Date(Date.now() - 2 * 3600000).toISOString() },
-      { id: 'wl_2', date: today, exerciseId: 'pushups', exerciseName: 'Push-Ups', category: 'Calisthenics', amount: 20, unit: 'reps', sets: 2, calories: 14, timestamp: new Date(Date.now() - 1.5 * 3600000).toISOString() },
-      { id: 'wl_3', date: today, exerciseId: 'squats', exerciseName: 'Bodyweight Squats', category: 'Calisthenics', amount: 25, unit: 'reps', sets: 1, calories: 16, timestamp: new Date(Date.now() - 3600000).toISOString() },
+      { id: 'wl_1', date: today, exerciseId: 'pushups', exerciseName: 'Push-Ups', category: 'Calisthenics', amount: 20, unit: 'reps', sets: 1, calories: 14, timestamp: new Date(realNowMs() - 2 * 3600000).toISOString() },
+      { id: 'wl_2', date: today, exerciseId: 'pushups', exerciseName: 'Push-Ups', category: 'Calisthenics', amount: 20, unit: 'reps', sets: 2, calories: 14, timestamp: new Date(realNowMs() - 1.5 * 3600000).toISOString() },
+      { id: 'wl_3', date: today, exerciseId: 'squats', exerciseName: 'Bodyweight Squats', category: 'Calisthenics', amount: 25, unit: 'reps', sets: 1, calories: 16, timestamp: new Date(realNowMs() - 3600000).toISOString() },
       { id: 'wl_4', date: addDays(today, -1), exerciseId: 'pushups', exerciseName: 'Push-Ups', category: 'Calisthenics', amount: 35, unit: 'reps', sets: 2, calories: 24, timestamp: `${addDays(today, -1)}T07:20:00.000Z` },
       { id: 'wl_5', date: addDays(today, -2), exerciseId: 'incline_pushups', exerciseName: 'Incline Push-Ups', category: 'Home & Wall', amount: 30, unit: 'reps', sets: 2, calories: 18, timestamp: `${addDays(today, -2)}T18:10:00.000Z` },
       { id: 'wl_6', date: addDays(today, -3), exerciseId: 'pushups', exerciseName: 'Push-Ups', category: 'Calisthenics', amount: 30, unit: 'reps', sets: 2, calories: 20, timestamp: `${addDays(today, -3)}T07:15:00.000Z` },
@@ -921,7 +922,7 @@ export function createEmptyData(existingName = 'Friend'): CoreData {
       },
       // ---- v3 / v5 ----
       schemaVersion: 5,
-      installedAt: new Date().toISOString(),
+      installedAt: clockNow().toISOString(),
       onboarded: false,
       strictness: 'normal',
       coachInitiative: true,
@@ -961,7 +962,7 @@ export function createEmptyData(existingName = 'Friend'): CoreData {
     boosterLogs: {},
     bedEscape: {
       inBedNow: false,
-      lastStatusAt: new Date().toISOString(),
+      lastStatusAt: clockNow().toISOString(),
       escapesToday: {},
       minutesOutToday: {},
       phoneOutOfBedRule: true,

@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { AlertTriangle, Flame, LoaderCircle, ShieldCheck, Sparkles, Target } from 'lucide-react';
 import type { CoreData, QuitHabit, Reminder } from '../types/core';
-import { aiRequest } from '../services/ai';
+import { aiRequestOrLocal } from '../services/aiResilient';
 import { QUIT_MILESTONES, cleanDays, riskHours, riskWindowLabel } from '../utils/quitEngine';
+import { now } from '../utils/clock';
 import { RISK_LEAD_MINUTES, formatMinutesAway, shieldReminderTime, topRiskWindow } from '../utils/urgeRisk';
 
 interface QuitPlanCardProps {
@@ -14,7 +15,7 @@ interface QuitPlanCardProps {
   onAddShield?: (reminder: Omit<Reminder, 'id'>) => void;
 }
 
-interface QuitReview {
+export interface QuitReview {
   summary: string;
   riskTimes: string[];
   advice: string[];
@@ -22,12 +23,42 @@ interface QuitReview {
   commitment: string;
 }
 
+const padHour = (h: number) => String(((h % 24) + 24) % 24).padStart(2, '0');
+
+/**
+ * v10: the recovery review the app writes by itself when no AI key can read the habit (busy,
+ * offline, no key) — the same five fields the AI returns, built from the quit clock, the logged
+ * triggers and the plan already on the habit, so "Use this plan" works exactly as before.
+ */
+export function localQuitReview(habit: QuitHabit, data: CoreData, at: Date = now()): QuitReview {
+  const days = cleanDays(habit.startedAt, at);
+  const hours = riskHours(data.triggers, 3);
+  const hourText = hours.map((h) => `${padHour(h)}:00`).join(', ');
+  return {
+    summary: `${days} day${days === 1 ? '' : 's'} clean${habit.bestStreak && habit.bestStreak > days ? ` (best ${habit.bestStreak})` : ''}, ${habit.cravingsDefeated} urges beaten, ${habit.resets} restart${habit.resets === 1 ? '' : 's'}. ${hours.length ? `Your logged urges cluster around ${hourText} — that is where the plan below earns its keep.` : 'No urge pattern yet — log each urge with its hour and the risky window will show itself.'}`,
+    riskTimes: hours.map((h) => `${padHour(h)}:00–${padHour(h + 1)}:00`),
+    advice: [
+      hours.length
+        ? `Plan the ${padHour(hours[0])}:00 hour in advance: be somewhere else, with your hands busy.`
+        : 'For the first week, leave the room the moment an urge starts — distance first, willpower second.',
+      habit.replacement ? `Reach for ${habit.replacement} before you argue with the urge.` : 'Pick a two-minute replacement now and use it at the first sign of an urge.',
+      habit.resets > 0 ? 'A slip is data, not a verdict: log the hour and the trigger, then restart the clock today.' : 'Keep the clock clean one day at a time — log the urges you beat so the risky hours appear.',
+    ],
+    protocol: habit.protocol?.length
+      ? habit.protocol
+      : ['Stand up and step away from the trigger', 'Drink a full glass of water', 'Take 10 slow breaths', habit.why ? 'Read your why aloud' : 'Name the reason you quit', habit.replacement ? `Start the replacement: ${habit.replacement}` : 'Start the replacement you chose'],
+    commitment: habit.commitment || `I stay free of ${habit.title} today because ${habit.why ? habit.why.replace(/[.?!\s]+$/, '') : 'I want the life I am building'}.`,
+  };
+}
+
 /** v2: per-habit recovery plan — milestones, urge protocol, daily commitment, AI review. */
 export const QuitPlanCard: React.FC<QuitPlanCardProps> = ({ habit, data, onSetPlan, onOpenPanic, onAddShield }) => {
-  const days = cleanDays(habit.startedAt);
+  const days = cleanDays(habit.startedAt, now());
   const [review, setReview] = useState<QuitReview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  /** v10: one calm line when the review on screen was written from the habit's own facts, not the AI. */
+  const [note, setNote] = useState('');
   const [editing, setEditing] = useState(false);
   const [protocolText, setProtocolText] = useState((habit.protocol || []).join('\n'));
   const [commitment, setCommitment] = useState(habit.commitment || '');
@@ -36,11 +67,17 @@ export const QuitPlanCard: React.FC<QuitPlanCardProps> = ({ habit, data, onSetPl
   const runReview = async () => {
     setBusy(true);
     setError('');
+    setNote('');
     try {
-      const res = await aiRequest<QuitReview>('/api/coach/quit-review', {
-        summary: `${habit.title} [${habit.category}]: ${days}d clean (best ${habit.bestStreak ?? days}d), ${habit.cravingsDefeated} urges beaten, ${habit.resets} resets. Why: "${habit.why}". Replacement: ${habit.replacement}. Current protocol: ${(habit.protocol || []).join(' → ') || 'none'}. Commitment: ${habit.commitment || 'none'}. Recovery plan: ${habit.recoveryPlan || 'none'}. Triggers logged: ${(data.triggers || []).slice(0, 12).map((t) => `${t.kind} ${t.reason} @${String(t.hour).padStart(2, '0')} ${t.note}`).join('; ') || 'none'}`,
-      });
-      setReview(res);
+      const res = await aiRequestOrLocal<QuitReview>(
+        '/api/coach/quit-review',
+        {
+          summary: `${habit.title} [${habit.category}]: ${days}d clean (best ${habit.bestStreak ?? days}d), ${habit.cravingsDefeated} urges beaten, ${habit.resets} resets. Why: "${habit.why}". Replacement: ${habit.replacement}. Current protocol: ${(habit.protocol || []).join(' → ') || 'none'}. Commitment: ${habit.commitment || 'none'}. Recovery plan: ${habit.recoveryPlan || 'none'}. Triggers logged: ${(data.triggers || []).slice(0, 12).map((t) => `${t.kind} ${t.reason} @${String(t.hour).padStart(2, '0')} ${t.note}`).join('; ') || 'none'}`,
+        },
+        () => localQuitReview(habit, data)
+      );
+      if (res.local) setNote(res.note || '');
+      setReview(res.value);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Coach unavailable.');
     } finally {
@@ -171,6 +208,7 @@ export const QuitPlanCard: React.FC<QuitPlanCardProps> = ({ habit, data, onSetPl
       {error && <p className="text-xs text-rose-600 dark:text-rose-400">{error}</p>}
       {review && (
         <div className="rounded-2xl bg-slate-50 dark:bg-[#0D131B] border border-slate-200 dark:border-slate-800 p-3 space-y-2">
+          {note && <p className="text-[11px] text-slate-400 dark:text-slate-500">{note}</p>}
           <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-200">{review.summary}</p>
           {review.riskTimes.length > 0 && <p className="text-[11px] text-amber-700 dark:text-amber-300">Risky windows: {review.riskTimes.join(', ')}</p>}
           <div className="space-y-1">

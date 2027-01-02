@@ -4,6 +4,8 @@
  * Loaded lazily so the web bundle never includes native code.
  */
 import { isNativeApp } from './ai';
+import { networkOffsetMs, toDeviceClockMs } from '../utils/clock';
+import { currentZone } from '../utils/clock';
 
 interface CoreDeviceModule {
   CoreDevice: {
@@ -17,7 +19,7 @@ interface CoreDeviceModule {
     openNotificationSettings(): Promise<void>;
     openAppSettings(): Promise<void>;
     getLaunchAction(): Promise<{ action: string | null }>;
-    scheduleWakeAlarm(o: { id: number; at: number; title: string; body: string; time?: string | null; repeatDays?: string | null }): Promise<{ scheduled: boolean; exact?: boolean }>;
+    scheduleWakeAlarm(o: { id: number; at: number; clockOffset?: number; zoneId?: string | null; title: string; body: string; time?: string | null; repeatDays?: string | null }): Promise<{ scheduled: boolean; exact?: boolean }>;
     cancelWakeAlarm(o: { id: number }): Promise<void>;
     isAlarmRinging(): Promise<{ ringing: boolean }>;
     stopAlarmRing(o?: { id?: number }): Promise<void>;
@@ -144,9 +146,14 @@ export interface NativeAlarmSpec {
  */
 export async function scheduleWakeAlarm(alarm: NativeAlarmSpec): Promise<boolean> {
   return call(async (m) => {
+    // v10: the alarm manager counts on the DEVICE clock, which may be wrong. Hand it the device
+    // reading of the real instant (`toDeviceClockMs`) plus the offset/zone, so the receiver can
+    // compute the next day's occurrence in real time again after the alarm rings.
     const r = await m.CoreDevice.scheduleWakeAlarm({
       id: alarm.id,
-      at: alarm.at,
+      at: toDeviceClockMs(alarm.at),
+      clockOffset: networkOffsetMs(),
+      zoneId: currentZone(),
       title: alarm.title,
       body: alarm.body,
       time: alarm.time ?? null,

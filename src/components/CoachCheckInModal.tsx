@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Mic, Send, Sparkles, X } from 'lucide-react';
 import type { ActivityVerdict, UserSettings } from '../types/core';
-import { aiRequest } from '../services/ai';
+import { aiRequestOrLocal } from '../services/aiResilient';
 import { CHECKIN_QUESTIONS } from '../services/agentPrompt';
 import { speakCoachSpeech } from '../utils/audio';
 import { listenWithFallback } from '../utils/speech';
@@ -14,6 +14,22 @@ interface CheckInReply {
   category: string;
   reply: string;
   nudge: string | null;
+}
+
+/**
+ * v10: the coach's own reading of an answer when no AI key can classify it (busy, offline, no
+ * key) — the same four fields the AI returns, so the ledger entry and the spoken line are unchanged.
+ */
+export function localCheckIn(activity: string): CheckInReply {
+  const lower = activity.toLowerCase();
+  const bad = /scroll|reel|tiktok|youtube|watch|instagram|facebook|procrastinat|nothing|wast|idle|lying|bed/.test(lower);
+  const verdict: ActivityVerdict = bad ? 'bad' : 'neutral';
+  return {
+    verdict,
+    category: 'other',
+    reply: bad ? 'Noted. Close it now and give the next 10 minutes to something real.' : 'Logged. Keep it useful.',
+    nudge: bad ? 'Pick one task and start it now.' : null,
+  };
 }
 
 const VERDICT_STYLE: Record<ActivityVerdict, { label: string; cls: string }> = {
@@ -41,6 +57,8 @@ export const CoachCheckInModal: React.FC<CoachCheckInModalProps> = ({ open, prom
   const [reply, setReply] = useState<CheckInReply | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  /** v10: one calm line when the verdict on screen came from the app's own rules, not the AI. */
+  const [note, setNote] = useState('');
   const [listening, setListening] = useState(false);
   const recoRef = useRef<{ stop: () => void } | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -56,6 +74,7 @@ export const CoachCheckInModal: React.FC<CoachCheckInModalProps> = ({ open, prom
     setText('');
     setReply(null);
     setError('');
+    setNote('');
     setBusy(false);
     const t = window.setTimeout(() => inputRef.current?.focus(), 250);
     if (settings.activityCheckinVoice) {
@@ -72,30 +91,22 @@ export const CoachCheckInModal: React.FC<CoachCheckInModalProps> = ({ open, prom
     if (!clean || busy) return;
     setBusy(true);
     setError('');
+    setNote('');
     try {
-      const res = await aiRequest<CheckInReply>('/api/coach/checkin', {
+      const res = await aiRequestOrLocal<CheckInReply>('/api/coach/checkin', {
         activity: clean,
         name: settings.name,
         timeText: wall().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }),
         place: settings.placeMode,
-      });
-      setReply(res);
-      onSubmit(clean, res.verdict);
+      }, () => localCheckIn(clean));
+      // v10: no key free → the sample is still logged and the coach reacts from its own rules.
+      if (res.local) setNote(res.note || '');
+      setReply(res.value);
+      onSubmit(clean, res.value.verdict);
       if (settings.activityCheckinVoice) {
-        void speakCoachSpeech(res.reply, settings, 'Deep, calm, authoritative, grounded male Stoic mentor voice', { isCue: false });
+        void speakCoachSpeech(res.value.reply, settings, 'Deep, calm, authoritative, grounded male Stoic mentor voice', { isCue: false });
       }
     } catch (err) {
-      // No AI → still log the sample; the coach reacts locally.
-      const lower = clean.toLowerCase();
-      const bad = /scroll|reel|tiktok|youtube|watch|instagram|facebook|procrastinat|nothing|wast|idle|lying|bed/.test(lower);
-      const verdict: ActivityVerdict = bad ? 'bad' : 'neutral';
-      setReply({
-        verdict,
-        category: 'other',
-        reply: bad ? 'Noted. Close it now and give the next 10 minutes to something real.' : 'Logged. Keep it useful.',
-        nudge: bad ? 'Pick one task and start it now.' : null,
-      });
-      onSubmit(clean, verdict);
       setError(err instanceof Error ? err.message : 'Coach offline — logged locally.');
     } finally {
       setBusy(false);
@@ -195,6 +206,7 @@ export const CoachCheckInModal: React.FC<CoachCheckInModalProps> = ({ open, prom
             {reply.nudge && (
               <p className="text-xs text-teal-700 dark:text-teal-300">→ {reply.nudge}</p>
             )}
+            {note && <p className="text-[11px] text-slate-400 dark:text-slate-500">{note}</p>}
             {error && <p className="text-[11px] text-amber-600 dark:text-amber-400">{error}</p>}
             <button type="button" onClick={onClose} className="w-full h-11 rounded-xl bg-slate-900 text-white dark:bg-teal-500 dark:text-slate-950 text-xs font-semibold active:scale-[0.99] transition">
               Back to it

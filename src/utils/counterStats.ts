@@ -2,7 +2,8 @@
  * v8: counter statistics — the numbers the big counter card shows. Pure and framework-free.
  */
 import type { Counter } from '../types/core';
-import { toDateKey } from './date';
+import { wall, wallOf } from './clock';
+import { addDays, toDateKey } from './date';
 
 export const COUNTER_HISTORY_MAX = 120;
 
@@ -17,7 +18,7 @@ export function todayDelta(counter: Counter, today = toDateKey()): number {
   let delta = 0;
   let prev: number | null = null;
   for (const h of counter.history || []) {
-    if (prev !== null && toDateKey(new Date(h.at)) === today) delta += Math.max(0, h.value - prev);
+    if (prev !== null && toDateKey(wallOf(new Date(h.at))) === today) delta += Math.max(0, h.value - prev);
     prev = h.value;
   }
   return delta;
@@ -36,15 +37,13 @@ export function dailyTotals(counter: Counter, days = 14): Array<{ dateKey: strin
   const perDay: Record<string, number> = {};
   let prev: number | null = null;
   for (const h of counter.history || []) {
-    const key = toDateKey(new Date(h.at));
+    const key = toDateKey(wallOf(new Date(h.at)));
     if (prev !== null) perDay[key] = (perDay[key] || 0) + Math.max(0, h.value - prev);
     prev = h.value;
   }
+  const today = toDateKey(wall());
   for (let i = days - 1; i >= 0; i--) {
-    const d = new Date();
-    d.setHours(12, 0, 0, 0);
-    d.setDate(d.getDate() - i);
-    const key = toDateKey(d);
+    const key = addDays(today, -i);
     out.push({ dateKey: key, total: perDay[key] || 0 });
   }
   return out;

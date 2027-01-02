@@ -2,6 +2,8 @@
  * v4 journal prompt suggestions — zero-token: a fixed pool, rotated by the day of the year
  * so the same question never repeats all week. Tone: grounded, male-coach voice.
  */
+import { wall } from './clock';
+
 export type JournalField = 'win' | 'lesson' | 'gratitude' | 'note';
 
 const POOL: Record<JournalField, string[]> = {
@@ -47,13 +49,14 @@ const POOL: Record<JournalField, string[]> = {
   ],
 };
 
-function dayOfYear(now = new Date()): number {
-  const start = new Date(now.getFullYear(), 0, 0);
-  return Math.floor((now.getTime() - start.getTime()) / 86_400_000);
+/** Day of the year (1 = 1 January) of a wall-clock Date (see `wall()`), from its calendar fields only. */
+function dayOfYear(now: Date = wall()): number {
+  const startOfYear = Date.UTC(now.getFullYear() - 1, 11, 31);
+  return Math.floor((Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - startOfYear) / 86_400_000);
 }
 
 /** One prompt per journal field for today. */
-export function promptsFor(now = new Date()): Record<JournalField, string> {
+export function promptsFor(now: Date = wall()): Record<JournalField, string> {
   const n = dayOfYear(now);
   const pick = (field: JournalField, offset: number) => POOL[field][(n + offset) % POOL[field].length];
   return { win: pick('win', 0), lesson: pick('lesson', 3), gratitude: pick('gratitude', 5), note: pick('note', 7) };

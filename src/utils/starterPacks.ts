@@ -14,6 +14,7 @@ import type {
   TrainingSlot,
   UserSettings,
 } from '../types/core';
+import { now as clockNow, wallOf } from './clock';
 import { createId, toDateKey } from './date';
 
 export interface PackHabit {
@@ -226,9 +227,9 @@ function sameTitle(a: string, b: string): boolean {
   return a.trim().toLowerCase() === b.trim().toLowerCase();
 }
 
-/** Merges a pack into the current data. Nothing the user already has is removed. */
-export function mergeStarterPack(data: CoreData, pack: StarterPack, now: Date = new Date()): CoreData {
-  const todayKey = toDateKey(now);
+/** Merges a pack into the current data. Nothing the user already has is removed. `now` is a REAL instant. */
+export function mergeStarterPack(data: CoreData, pack: StarterPack, now: Date = clockNow()): CoreData {
+  const todayKey = toDateKey(wallOf(now));
   const createdAt = now.toISOString();
 
   const habits = [...(data.habits || [])];

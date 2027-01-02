@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Flame, Minus, Plus, RotateCcw, Target, Trash2, TrendingUp } from 'lucide-react';
 import type { Counter } from '../../types/core';
 import { daysBetween } from '../../utils/date';
+import { wallOf } from '../../utils/clock';
 import { bestValue, counterIconEmoji, counterIconFor, dailyTotals, sparkline, todayDelta } from '../../utils/counterStats';
 
 export interface CounterCardProps {
@@ -80,7 +81,7 @@ export const CounterCard: React.FC<CounterCardProps> = ({ counter, onStep, onRes
         <div className="min-w-0 flex-1 space-y-1">
           <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
             <span className="font-semibold text-slate-700 dark:text-slate-200">{counter.unit || (isStreak ? 'days' : 'count')}</span>
-            {isStreak ? ` · since ${new Date(counter.startedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}` : delta > 0 ? <span className="text-emerald-600 dark:text-emerald-400 font-semibold"> · +{delta} today</span> : ' · nothing yet today'}
+            {isStreak ? ` · since ${wallOf(new Date(counter.startedAt)).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}` : delta > 0 ? <span className="text-emerald-600 dark:text-emerald-400 font-semibold"> · +{delta} today</span> : ' · nothing yet today'}
           </p>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 flex-wrap">
             {goal > 0 && toGo > 0 ? (

@@ -5,6 +5,7 @@
  * Unit-tested in tests/v3.test.ts.
  */
 import type { ActivitySample, FocusSession } from '../types/core';
+import { instantAtWall, wall, wallHoursOf } from './clock';
 import { getLastNDays, parseHHMMToMinutes, toDateKey } from './date';
 
 export type TimelineKind = 'focus' | 'phone' | 'workout' | 'meal' | 'sleep' | 'study' | 'other';
@@ -79,9 +80,15 @@ function add(buckets: TimelineBucket[], fromMin: number, toMin: number, kind: Ti
 /** How long one check-in sample is assumed to last when the next one is far away. */
 const SAMPLE_MAX_SPAN = 45;
 
+/**
+ * `input.now` is the location wall clock (`wall()`): the day and its buckets are the user's.
+ * Sample / session times are real instants, placed by their distance from the real instant of the
+ * day's midnight in the location zone (`instantAtWall`).
+ */
 export function buildDayTimeline(input: TimelineInput): TimelineBucket[] {
-  const now = input.now || new Date();
+  const now = input.now || wall();
   const todayKey = toDateKey(now);
+  const midnight = instantAtWall(todayKey, 0).getTime();
   const buckets = emptyBuckets();
 
   const samples = (input.samples || [])
@@ -90,11 +97,8 @@ export function buildDayTimeline(input: TimelineInput): TimelineBucket[] {
     .filter((s) => Number.isFinite(s.at))
     .sort((a, b) => a.at - b.at);
   for (let i = 0; i < samples.length; i++) {
-    const startMin = Math.floor((samples[i].at - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 60000);
-    const nextMin =
-      i + 1 < samples.length
-        ? Math.floor((samples[i + 1].at - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 60000)
-        : startMin + SAMPLE_MAX_SPAN;
+    const startMin = Math.floor((samples[i].at - midnight) / 60000);
+    const nextMin = i + 1 < samples.length ? Math.floor((samples[i + 1].at - midnight) / 60000) : startMin + SAMPLE_MAX_SPAN;
     const span = Math.min(SAMPLE_MAX_SPAN, Math.max(1, nextMin - startMin));
     add(buckets, startMin, startMin + span, kindForActivity(samples[i].label));
   }
@@ -103,7 +107,7 @@ export function buildDayTimeline(input: TimelineInput): TimelineBucket[] {
     if (f.date !== todayKey || f.mode === 'Short Break' || f.mode === 'Long Break') continue;
     const endMs = new Date(f.completedAt).getTime();
     if (!Number.isFinite(endMs)) continue;
-    const endMin = Math.floor((endMs - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 60000);
+    const endMin = Math.floor((endMs - midnight) / 60000);
     add(buckets, endMin - f.minutes, endMin, 'focus');
   }
 
@@ -152,7 +156,7 @@ export function focusHourStats(sessions: FocusSession[] | undefined, todayKey: s
   const totals = new Array<number>(24).fill(0);
   for (const s of sessions || []) {
     if (s.date < since || (s.mode !== 'Focus' && s.mode !== 'Deep')) continue;
-    const hour = new Date(s.completedAt).getHours();
+    const hour = wallHoursOf(new Date(s.completedAt));
     totals[Number.isFinite(hour) ? hour : 0] += Math.max(0, s.minutes);
   }
   return totals

@@ -77,6 +77,16 @@ Underneath it all is a **Discipline Score (0–100)** computed daily from habits
 
 ---
 
+## 🆕 What v10.0 adds — the 3D avatar, the mic on every page, AI that always answers, real time
+
+**The 3D avatar** — *My Avatar* is a mirror of your discipline. Do the work and the body grows where you train it (push-ups build the chest and arms, squats build the legs); skip it and the belly, the slouch and the tired face come back. Sleep, water, screen time and mood show on the face the same day; the avatar blinks, breathes, lip-syncs the coach and nods when an achievement unlocks. *Match my body* reads a full-body photo into a starting shape (or set it by hand), hair, brows, skin and eyes are yours to choose, and every effect is explained under *Why you look like this*. Drop the model at `public/avatar/SelfDev_Avatar_Male_v1.glb` (see `docs/AVATAR.md`); until then a clay figure follows the same state.
+
+**The mic on every page** — the voice bubble talks back from any page: the Android app uses Gemini's speech recognizer directly, browsers use the best engine that works there, and a missing permission, offline moment or missing key is written in the bubble instead of silent listening.
+
+**AI that always answers** — a request waits for a free key (up to 70 s) instead of failing; when no key can answer right now the chat, scripts, plans, reviews and the goal breakdown answer from Core's own rules on your phone, with a calm note, and the AI takes over again on the next request. Background features get their own share of the daily quota so they never starve your chats.
+
+**Real time, not the phone's time** — the clock is read from the internet (two sources must agree, any size of error is corrected), the time zone comes from GPS or the network, and the header says exactly how far off the phone clock is. Native alarms and notifications are converted to the phone's clock so they ring at the right real time even when the device is wrong.
+
 ## 🆕 What v9.0 adds — a coach that acts on its own, a Reading Studio, weather-aware advice
 
 - **AI that keeps working.** Several built-in Gemini keys are used in turn (repository secrets `CORE_PRESET_GEMINI_KEY`, `CORE_PRESET_GEMINI_KEY_2`, `CORE_PRESET_GEMINI_KEY_3`). A per-minute rate limit pauses a key for about a minute instead of ten; the coach retries on its own; the real key state is shown on Home, the coach page, Reminders and Settings (*AI ready · rate limit, retry in 40s · key resting 12 min*) with **Try all keys again now**. Background features share a daily budget so they never eat the key your chats need.

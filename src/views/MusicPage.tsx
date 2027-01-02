@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { Activity, AudioLines, Flame, Flower2, Music2, Music4, Play, Plus, LoaderCircle, Sparkles, Square, Trash2, Trophy, Zap } from 'lucide-react';
 import type { CoreData, MusicScope, MusicTrack } from '../types/core';
 import { MAX_MUSIC_TRACK_BYTES, deleteMusicAudio, readAudioDuration, saveMusicAudio } from '../utils/mediaDb';
+import { realNowMs } from '../utils/clock';
 import { MUSIC_SCOPES, PROCEDURAL_META, playProcedural, playTrack, stopMusic, tracksForScope, useMusicPlayer, type ProceduralKind } from '../utils/music';
 
 const PROC_ICON: Record<ProceduralKind, typeof Music4> = {
@@ -48,7 +49,7 @@ export const MusicPage: React.FC<MusicPageProps> = ({ data, onAddTrack, onDelete
     setUploading(true);
     setNotice('');
     try {
-      const mediaId = `music_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const mediaId = `music_${realNowMs().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
       const stored = await saveMusicAudio(mediaId, file);
       if (!stored) {
         setNotice('Could not save the track on this device (storage full?).');

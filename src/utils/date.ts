@@ -1,5 +1,5 @@
 import { DailyMetrics, Habit } from '../types/core';
-import { wall } from './clock';
+import { now, realNowMs, wall } from './clock';
 
 /**
  * Date key (YYYY-MM-DD) of a wall-clock Date. With no argument it uses the user's LOCATION clock
@@ -130,7 +130,8 @@ export function formatFullDate(key: string): string {
   return `${BANGLA_WEEKDAYS[d.getDay()]}, ${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
 }
 
-export function daysBetween(startIso: string, endDate: Date = new Date()): number {
+/** Whole days between an ISO timestamp and `endDate` (v10: the network-corrected "now" by default). */
+export function daysBetween(startIso: string, endDate: Date = now()): number {
   const start = new Date(startIso);
   const diff = endDate.getTime() - start.getTime();
   return Math.max(0, Math.floor(diff / (1000 * 60 * 60 * 24)));
@@ -202,7 +203,7 @@ export function getHabitStreak(
 }
 
 export function createId(prefix: string): string {
-  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  return `${prefix}_${realNowMs().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
 export function getGreeting(date: Date = wall()): string {

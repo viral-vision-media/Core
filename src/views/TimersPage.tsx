@@ -5,6 +5,7 @@ import { MiniRing } from '../components/Charts';
 import { CoreData } from '../types/core';
 import { playReminderChime, playTone } from '../utils/audio';
 import { toDateKey } from '../utils/date';
+import { realNowMs, wall } from '../utils/clock';
 import { NAP_PRESETS } from '../utils/sleepDebt';
 import { recommendedNap } from '../utils/sleepDebt';
 import { on as busOn, takePending } from '../utils/appBus';
@@ -70,10 +71,10 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
   // Drift-proof HIIT ticker
   useEffect(() => {
     if (!intervalRun) return;
-    intervalEndsAtRef.current = Date.now() + intervalLeft * 1000;
+    intervalEndsAtRef.current = realNowMs() + intervalLeft * 1000;
     lastPipRef.current = -1;
     const id = window.setInterval(() => {
-      const rem = Math.max(0, Math.ceil((intervalEndsAtRef.current - Date.now()) / 1000));
+      const rem = Math.max(0, Math.ceil((intervalEndsAtRef.current - realNowMs()) / 1000));
       setIntervalLeft(rem);
     }, 200);
     return () => window.clearInterval(id);
@@ -100,7 +101,7 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
         setLoggedNote(`Logged ${mins}m HIIT workout.`);
         return;
       }
-      intervalEndsAtRef.current = Date.now() + restSec * 1000;
+      intervalEndsAtRef.current = realNowMs() + restSec * 1000;
       setPhase('Rest');
       setIntervalLeft(restSec);
       if (data.settings.soundAlerts) playTone(392, 0.25, 0.06);
@@ -108,7 +109,7 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
     }
 
     if (phase === 'Rest') {
-      intervalEndsAtRef.current = Date.now() + workSec * 1000;
+      intervalEndsAtRef.current = realNowMs() + workSec * 1000;
       setCurSet((s) => s + 1);
       setPhase('Work');
       setIntervalLeft(workSec);
@@ -130,9 +131,9 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
   // Drift-proof Classic countdown ticker
   useEffect(() => {
     if (!cdRun) return;
-    cdEndsAtRef.current = Date.now() + cdLeft * 1000;
+    cdEndsAtRef.current = realNowMs() + cdLeft * 1000;
     const id = window.setInterval(() => {
-      const rem = Math.max(0, Math.ceil((cdEndsAtRef.current - Date.now()) / 1000));
+      const rem = Math.max(0, Math.ceil((cdEndsAtRef.current - realNowMs()) / 1000));
       setCdLeft(rem);
     }, 200);
     return () => window.clearInterval(id);
@@ -148,8 +149,8 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
 
   useEffect(() => {
     if (!swRun) return;
-    swStartRef.current = Date.now() - swMs;
-    const id = window.setInterval(() => setSwMs(Date.now() - swStartRef.current), 50);
+    swStartRef.current = realNowMs() - swMs;
+    const id = window.setInterval(() => setSwMs(realNowMs() - swStartRef.current), 50);
     return () => window.clearInterval(id);
   }, [swRun]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -208,7 +209,7 @@ export const TimersPage: React.FC<TimersPageProps> = ({ data, onAddWorkoutMinute
                   key={n.id}
                   type="button"
                   onClick={() => startNap(n.minutes)}
-                  title={`${n.note}${recommendedNap(new Date(), data.settings.bedTime).id === n.id ? ' — recommended now' : ''}`}
+                  title={`${n.note}${recommendedNap(wall(), data.settings.bedTime).id === n.id ? ' — recommended now' : ''}`}
                   className="px-3.5 py-2 rounded-xl text-xs font-semibold border border-indigo-300 dark:border-indigo-500/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 active:scale-95 transition"
                 >
                   {n.label} · {n.minutes}m

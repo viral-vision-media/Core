@@ -14,6 +14,7 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
+import java.util.TimeZone;
 
 /**
  * v8: one place that knows every native alarm Core has set.
@@ -42,6 +43,14 @@ final class AlarmScheduler {
         String time;
         /** Comma-separated weekdays (0 = Sunday), or null / empty = every day. */
         String repeatDays;
+        /**
+         * v10: how far the phone's clock is behind real (internet) time, in ms, and the user's
+         * location zone. Repeating alarms are advanced in REAL time and in the user's zone, then
+         * converted back to the phone's clock — so a phone set to the wrong time still rings at
+         * the right moment.
+         */
+        long clockOffset;
+        String zoneId;
     }
 
     private AlarmScheduler() {
@@ -52,6 +61,10 @@ final class AlarmScheduler {
     }
 
     static synchronized void scheduleAt(Context ctx, int id, long at, String title, String body, String time, String repeatDays, boolean persist) {
+        scheduleAt(ctx, id, at, title, body, time, repeatDays, persist, 0L, null);
+    }
+
+    static synchronized void scheduleAt(Context ctx, int id, long at, String title, String body, String time, String repeatDays, boolean persist, long clockOffset, String zoneId) {
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
         Intent fire = new Intent(ctx, WakeAlarmReceiver.class)
@@ -60,7 +73,9 @@ final class AlarmScheduler {
                 .putExtra(WakeAlarmReceiver.EXTRA_TITLE, title)
                 .putExtra(WakeAlarmReceiver.EXTRA_BODY, body)
                 .putExtra(WakeAlarmReceiver.EXTRA_TIME, time)
-                .putExtra(WakeAlarmReceiver.EXTRA_REPEAT_DAYS, repeatDays);
+                .putExtra(WakeAlarmReceiver.EXTRA_REPEAT_DAYS, repeatDays)
+                .putExtra(WakeAlarmReceiver.EXTRA_CLOCK_OFFSET, clockOffset)
+                .putExtra(WakeAlarmReceiver.EXTRA_ZONE_ID, zoneId);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
         PendingIntent primary = PendingIntent.getBroadcast(ctx, id, fire, flags);
         boolean exact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms();
@@ -78,7 +93,7 @@ final class AlarmScheduler {
         } catch (Exception e) {
             Log.w(TAG, "schedule failed: " + e.getMessage());
         }
-        if (persist) persist(ctx, id, at, title, body, time, repeatDays);
+        if (persist) persist(ctx, id, at, title, body, time, repeatDays, clockOffset, zoneId);
     }
 
     static synchronized void cancel(Context ctx, int id) {
@@ -134,6 +149,8 @@ final class AlarmScheduler {
                 e.body = o.optString("body", "");
                 e.time = o.isNull("time") ? null : o.optString("time", null);
                 e.repeatDays = o.isNull("repeatDays") ? null : o.optString("repeatDays", null);
+                e.clockOffset = o.optLong("clockOffset", 0L);
+                e.zoneId = o.isNull("zoneId") ? null : o.optString("zoneId", null);
                 out.add(e);
             }
         } catch (Exception ignored) {
@@ -152,6 +169,8 @@ final class AlarmScheduler {
                 o.put("body", e.body);
                 o.put("time", e.time == null ? JSONObject.NULL : e.time);
                 o.put("repeatDays", e.repeatDays == null ? JSONObject.NULL : e.repeatDays);
+                o.put("clockOffset", e.clockOffset);
+                o.put("zoneId", e.zoneId == null ? JSONObject.NULL : e.zoneId);
                 arr.put(o);
             }
             prefs(ctx).edit().putString(KEY_ALARMS, arr.toString()).apply();
@@ -159,7 +178,7 @@ final class AlarmScheduler {
         }
     }
 
-    private static synchronized void persist(Context ctx, int id, long at, String title, String body, String time, String repeatDays) {
+    private static synchronized void persist(Context ctx, int id, long at, String title, String body, String time, String repeatDays, long clockOffset, String zoneId) {
         List<Entry> all = read(ctx);
         for (Entry e : all) {
             if (e.id == id) {
@@ -168,6 +187,8 @@ final class AlarmScheduler {
                 e.body = body;
                 e.time = time;
                 e.repeatDays = repeatDays;
+                e.clockOffset = clockOffset;
+                e.zoneId = zoneId;
                 write(ctx, all);
                 return;
             }
@@ -179,6 +200,8 @@ final class AlarmScheduler {
         e.body = body;
         e.time = time;
         e.repeatDays = repeatDays;
+            e.clockOffset = clockOffset;
+            e.zoneId = zoneId;
         all.add(e);
         write(ctx, all);
     }
@@ -192,16 +215,31 @@ final class AlarmScheduler {
             boolean repeating = e.time != null && e.time.length() > 0;
             if (!repeating && e.at <= now) continue;
             long at = e.at;
-            if (repeating && e.at <= now) at = nextOccurrence(e.time, e.repeatDays, now);
+            if (repeating && e.at <= now) at = nextDeviceOccurrence(e.time, e.repeatDays, now, e.clockOffset, e.zoneId);
             if (at <= now) continue;
-            scheduleAt(ctx, e.id, at, e.title, e.body, e.time, e.repeatDays, false);
+            scheduleAt(ctx, e.id, at, e.title, e.body, e.time, e.repeatDays, false, e.clockOffset, e.zoneId);
             restored++;
         }
         Log.i(TAG, "restored " + restored + " alarm(s)");
     }
 
-    /** Next epoch (strictly after `now`) for an HH:MM time and an optional weekday rule. */
+    /**
+     * v10: next occurrence of a repeating alarm expressed on the PHONE's clock. The wall-clock
+     * time is resolved in real (internet) time and in the user's location zone, then shifted back.
+     */
+    static long nextDeviceOccurrence(String time, String repeatDays, long deviceNow, long clockOffset, String zoneId) {
+        long realNow = deviceNow + clockOffset;
+        long next = nextOccurrence(time, repeatDays, realNow, zoneId);
+        return next > 0 ? next - clockOffset : 0L;
+    }
+
+    /** Next epoch (strictly after `now`) for an HH:MM time and an optional weekday rule (device zone). */
     static long nextOccurrence(String time, String repeatDays, long now) {
+        return nextOccurrence(time, repeatDays, now, null);
+    }
+
+    /** Same, in a given IANA zone (null = the phone's zone). */
+    static long nextOccurrence(String time, String repeatDays, long now, String zoneId) {
         if (time == null || time.length() == 0) return 0L;
         String[] parts = time.split(":");
         int h = 0, m = 0;
@@ -220,7 +258,15 @@ final class AlarmScheduler {
                 }
             }
         }
-        Calendar cal = Calendar.getInstance();
+        TimeZone zone = null;
+        if (zoneId != null && zoneId.length() > 0) {
+            try {
+                zone = TimeZone.getTimeZone(zoneId);
+            } catch (Exception ignored) {
+                zone = null;
+            }
+        }
+        Calendar cal = zone == null ? Calendar.getInstance() : Calendar.getInstance(zone);
         cal.setTimeInMillis(now);
         for (int i = 0; i < 8; i++) {
             Calendar c = (Calendar) cal.clone();

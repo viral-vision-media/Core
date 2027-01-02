@@ -19,7 +19,7 @@ const ORDER: TimelineKind[] = ['sleep', 'study', 'focus', 'workout', 'meal', 'ph
 export const TimeUseTimeline: React.FC<TimeUseTimelineProps> = ({ data }) => {
   const today = toDateKey();
   const buckets = useMemo(
-    () => buildDayTimeline({ samples: data.activitySamples, focusSessions: data.focusSessions, sleepHours: data.dailyLogs[today]?.sleepHours, wakeTime: data.settings.wakeTime, now: new Date() }),
+    () => buildDayTimeline({ samples: data.activitySamples, focusSessions: data.focusSessions, sleepHours: data.dailyLogs[today]?.sleepHours, wakeTime: data.settings.wakeTime, now: wall() }),
     [data.activitySamples, data.focusSessions, data.dailyLogs, data.settings.wakeTime, today]
   );
   const stats = useMemo(() => focusHourStats(data.focusSessions, today, 30), [data.focusSessions, today]);

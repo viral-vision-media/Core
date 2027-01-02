@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { Award, Flame, TrendingDown, TrendingUp, Trophy } from 'lucide-react';
 import type { CoreData, Goal } from '../../types/core';
 import { addDays, getLastNDays, isHabitComplete, toDateKey } from '../../utils/date';
+import { wallOf } from '../../utils/clock';
 import { habitStreak } from '../../utils/recurrence';
 import { cleanDays } from '../../utils/quitEngine';
 import { rankState } from '../../utils/xp';
@@ -16,7 +17,7 @@ export function dayGrowthScore(data: CoreData, key: string): { score: number; pa
   const water = data.settings.waterGoalMl > 0 && (daily?.waterMl || 0) >= data.settings.waterGoalMl ? 1 : (daily?.waterMl || 0) > 0 ? 0.4 : 0;
   const reflect = (data.journal || []).some((j) => j.date === key) || data.dayReviews?.[key] ? 1 : 0;
   const quitList = data.quitHabits || [];
-  const relapsed = (data.triggers || []).some((t) => t.kind === 'relapse' && toDateKey(new Date(t.timestamp)) === key);
+  const relapsed = (data.triggers || []).some((t) => t.kind === 'relapse' && toDateKey(wallOf(new Date(t.timestamp))) === key);
   const clean = quitList.length ? (relapsed ? 0 : 1) : 0;
   const parts = [habits * 40, workout * 20, focus * 15, water * 10, reflect * 10, clean * 5];
   return { score: Math.round(parts.reduce((a, b) => a + b, 0)), parts: parts.filter((p) => p > 0).length };

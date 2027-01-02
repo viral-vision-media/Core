@@ -36,6 +36,8 @@ export type NavTab =
   // ---- v8 ----
   | 'schedule'
   | 'skincare'
+  /** v10: the 3D avatar. */
+  | 'avatar'
   /** v9: Reading Studio — physical page photos, e-books, reading timer, AI chapter guides. */
   | 'books';
 
@@ -1316,6 +1318,46 @@ export interface CoreData {
   coachLog?: CoachLogEntry[];
   /** v9: reading studio — page photos and e-book files live in IndexedDB (`mediaDb`), their text here. */
   bookNotes?: Record<string, string>;
+  // ---- v10 ----
+  /** v10: the 3D avatar — the user's look choices and the body profile from the photo. */
+  avatar?: AvatarData;
+}
+
+// ---- v10: the avatar ----
+
+export type AvatarSkin = 'Light' | 'Tan' | 'Dark' | 'Old' | 'Tired';
+
+export interface AvatarLook {
+  hair: 'short01' | 'short02' | 'short03' | 'short04' | 'bald';
+  brows: '01' | '02' | '03';
+  skin: AvatarSkin;
+  eyes: 'Brown' | 'Brownlight' | 'Blue' | 'Green' | 'Grey';
+}
+
+/** What the AI (or the user) says the body looks like — the anchor the daily balance slowly moves. */
+export type AvatarMuscleLevel = 'low' | 'average' | 'high' | 'very_high';
+export type AvatarMusclePart = 'chest' | 'shoulders' | 'arms' | 'back' | 'core' | 'legs';
+
+export interface BodyProfile {
+  /** Estimated body fat percentage. */
+  bodyFatPct?: number;
+  muscle: AvatarMuscleLevel;
+  /** v10: muscle per body part from the photo (a part that was not judged is left out). */
+  muscleByPart?: Partial<Record<AvatarMusclePart, AvatarMuscleLevel>>;
+  /** 0..1 — how sure the assessor was about the photo. */
+  confidence?: number;
+  build: 'slim' | 'average' | 'broad';
+  /** Where fat sits, 0..1. */
+  belly: number;
+  posture: 'slouched' | 'neutral' | 'upright';
+  notes?: string;
+  updatedAt: string;
+  source: 'photo' | 'manual';
+}
+
+export interface AvatarData {
+  look?: AvatarLook;
+  profile?: BodyProfile | null;
 }
 
 // ---- v9: the reading studio ----

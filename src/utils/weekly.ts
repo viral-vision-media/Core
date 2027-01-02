@@ -6,6 +6,7 @@
  */
 import type { CoreData, DailyMetrics } from '../types/core';
 import { getLastNDays, isHabitComplete, toDateKey } from './date';
+import { now as clockNow, wallOf } from './clock';
 import { calculateDisciplineScore } from './discipline';
 import { focusHourStats, type FocusHourStat } from './timeline';
 import { fastAdherence } from './fasting';
@@ -42,9 +43,10 @@ export interface WeeklyAssessment {
   fastingAdherence: number;
 }
 
-/** ISO week key like "2026-W01". */
-export function isoWeekKey(date: Date = new Date()): string {
-  const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+/** ISO week key like "2026-W01". `date` is a REAL instant; the week is the location's. */
+export function isoWeekKey(date: Date = clockNow()): string {
+  const w = wallOf(date);
+  const d = new Date(Date.UTC(w.getFullYear(), w.getMonth(), w.getDate()));
   const dayNum = d.getUTCDay() || 7;
   d.setUTCDate(d.getUTCDate() + 4 - dayNum);
   const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
