@@ -21,7 +21,7 @@ import { Reminder } from '../types/core';
 import { formatTime12h } from '../utils/date';
 
 export interface ActiveLockAlert {
-  kind: 'reminder' | 'alarm' | 'night' | 'battery' | 'screentime';
+  kind: 'reminder' | 'alarm' | 'night' | 'battery' | 'screentime' | 'routineStep';
   title: string;
   message: string;
   reminder?: Reminder;
@@ -29,6 +29,9 @@ export interface ActiveLockAlert {
   alarmEndsAt?: number; // timestamp (30 min hard ring window)
   /** v5: id of the custom alarm that rang (empty for the primary wake alarm) — used for solved stats. */
   alarmId?: string;
+  /** v8: the timed routine step whose clock time arrived (completing the check-in ticks the step). */
+  routineId?: string;
+  stepId?: string;
 }
 
 interface DisciplineLockModalProps {
@@ -99,7 +102,7 @@ export const DisciplineLockModal: React.FC<DisciplineLockModalProps> = ({
       setFeedback(null);
       setMode('math');
     }
-    const isStrict = Boolean(alert.reminder?.strict) || alert.kind === 'night' || alert.kind === 'screentime';
+    const isStrict = Boolean(alert.reminder?.strict) || alert.kind === 'night' || alert.kind === 'screentime' || alert.kind === 'routineStep';
     setSnoozeUnlockIn(!snoozeAllowed ? 0 : isStrict ? Math.max(0, Math.min(120, frictionDelaySeconds)) : 0);
   }, [alert?.kind, alert?.title, alert?.alarmEndsAt, alert?.reminder?.strict, frictionDelaySeconds, snoozeAllowed]);
 

@@ -42,6 +42,12 @@ export interface AppEvents {
   alarmTest: Record<string, never>;
   /** v7: a photo-proven habit was logged without its photo — the shell offers to take it now. */
   proofPrompt: { category: string; item: string };
+  /** v8: a page hands a request to the coach ("plan my day", "I'm going outside 2–6") — the Coach answers it. */
+  coachAsk: { text: string };
+  /** v8: start the voice coach from wherever the user is (native bubble launch, routine nudge). */
+  voiceStart: Record<string, never>;
+  /** v8: open the schedule page focused on a day (YYYY-MM-DD). */
+  openSchedule: { date?: string };
 }
 
 /** Events fired right before a lazy page mounts are buffered until a listener drains them. */

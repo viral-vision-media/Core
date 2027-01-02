@@ -2,6 +2,8 @@ import React, { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, u
 import {
   Ban,
   BarChart3,
+  CalendarDays,
+  Sparkles,
   BatteryCharging,
   BatteryLow,
   Bell,
@@ -64,14 +66,30 @@ import {
 import {
   cancelWakeAlarm,
   canScheduleExactAlarms,
+  canUseFullScreenIntent,
   hasUsageAccess,
+  hasOverlayPermission,
+  hideVoiceBubble,
+  isAlarmRinging,
   isIgnoringBatteryOptimizations,
+  isVoiceBubbleShowing,
   queryOtherAppUsageToday,
   scheduleWakeAlarm,
   requestExactAlarms,
+  requestFullScreenIntent,
   requestIgnoreBatteryOptimization,
+  setVoiceBubbleState,
+  showVoiceBubble,
+  snoozeAlarmRing,
+  stopAlarmRing,
   takeLaunchAction,
 } from './services/nativeDevice';
+import { activeRoutineStep, nextRoutineStep, routineDueOn, stepNudgeLine, stepTimes, formatRange, toHm } from './utils/routineTimeline';
+import { eventsForDay } from './utils/schedule';
+import { SchedulePage } from './views/SchedulePage';
+import { SkincarePage } from './views/SkincarePage';
+import { VoiceBubble } from './coach/VoiceBubble';
+import { RunRoutineModal } from './components/v4/RunRoutineModal';
 import { createSchedulerState, runSchedulerTick } from './utils/scheduler';
 import { formatFocusClock, useFocusTimer } from './utils/focusTimer';
 import { assetUrl } from './utils/assetUrl';
@@ -204,6 +222,7 @@ const SIDEBAR_GROUPS: Array<{ title: string; items: SidebarItem[]; /** Start fol
       { id: 'ai', label: 'AI Voice Coach', icon: Mic },
       { id: 'habits', label: 'Habits', icon: Flame },
       { id: 'reminders', label: 'Reminders', icon: Bell },
+      { id: 'schedule', label: 'Smart Schedule', icon: CalendarDays },
       { id: 'tasks', label: 'To-Do Tasks', icon: CheckSquare },
       { id: 'charts', label: 'Charts & Growth', icon: BarChart3 },
     ],
@@ -227,6 +246,7 @@ const SIDEBAR_GROUPS: Array<{ title: string; items: SidebarItem[]; /** Start fol
       { id: 'water', label: 'Water Intake', icon: Droplets },
       { id: 'gym', label: 'Workout & Yoga', icon: Dumbbell },
       { id: 'meals', label: 'Meals & Care', icon: Utensils },
+      { id: 'skincare', label: 'Skincare & Hygiene', icon: Sparkles },
       { id: 'sleep', label: 'Sleep & Alarm', icon: Moon },
       { id: 'medicines', label: 'Medicines', icon: Pill },
       { id: 'breathing', label: 'Breathing', icon: Wind },
@@ -341,8 +361,8 @@ const PERMS_ASKED_KEY = 'core_perms_asked_v2';
  * locked and the screen is off. Only the next occurrence of each is kept (max a handful).
  */
 let wakeAlarmIds: number[] = [];
-function buildWakeAlarmPlan(d: CoreData, now: Date = new Date()): Array<{ id: number; title: string; body: string; at: Date }> {
-  const out: Array<{ id: number; title: string; body: string; at: Date }> = [];
+function buildWakeAlarmPlan(d: CoreData, now: Date = new Date()): Array<{ id: number; title: string; body: string; at: Date; time?: string; repeatDays?: number[] }> {
+  const out: Array<{ id: number; title: string; body: string; at: Date; time?: string; repeatDays?: number[] }> = [];
   // Same day walk as buildNotificationPlan, so a native alarm reuses the id of the plain
   // notification for that occurrence: the full-screen alarm then REPLACES that notification
   // instead of ringing twice.
@@ -361,14 +381,22 @@ function buildWakeAlarmPlan(d: CoreData, now: Date = new Date()): Array<{ id: nu
   const name = d.settings.name || 'Champion';
   if (d.settings.alarmEnabled && d.settings.wakeTime) {
     const hit = next('wake', d.settings.wakeTime);
-    if (hit) out.push({ ...hit, title: `⏰ Core Alarm — ${d.settings.alarmLabel || 'Rise & Win'}`, body: `Wake up, ${name}. Core is opening — solve the challenge to silence it.`, at: hit.at });
+    // v8: the native side advances a repeating alarm itself after it rings (and restores it after a reboot).
+    if (hit) out.push({ ...hit, title: `⏰ Core Alarm — ${d.settings.alarmLabel || 'Rise & Win'}`, body: `Wake up, ${name}. Core is opening — solve the challenge to silence it.`, at: hit.at, time: d.settings.wakeTime });
   }
   for (const alm of d.customAlarms || []) {
     if (!alm.enabled || !alm.time || (d.settings.alarmEnabled && alm.time === d.settings.wakeTime)) continue;
     const hit = next(`alm_${alm.id}`, alm.time, alm.repeatDays);
-    if (hit) out.push({ id: hit.id, at: hit.at, title: `⏰ Core Alarm — ${alm.label}`, body: `Tap to start: ${alm.label}.` });
+    if (hit) out.push({ id: hit.id, at: hit.at, title: `⏰ Core Alarm — ${alm.label}`, body: `Tap to start: ${alm.label}.`, time: alm.time, repeatDays: alm.repeatDays });
   }
-  return out.slice(0, 6);
+  // v8: schedule events flagged "ring like an alarm" are real native alarms too.
+  const weekday = now.getDay();
+  for (const ev of eventsForDay(d.schedule, toDateKey(now), weekday)) {
+    if (!ev.alarm) continue;
+    const hit = next(`evt_${ev.id}`, ev.start);
+    if (hit) out.push({ id: hit.id, at: hit.at, title: `⏰ ${ev.title}`, body: ev.notes || 'Your scheduled event starts now.', time: ev.repeatDays?.length || ev.endDate ? ev.start : undefined, repeatDays: ev.repeatDays });
+  }
+  return out.slice(0, 8);
 }
 
 function syncNativeAlerts(d: CoreData): void {
@@ -425,6 +453,25 @@ function buildNotificationPlan(d: CoreData, now: Date = new Date()): ScheduledNo
   for (const slot of d.settings.trainingSchedule || []) {
     if (slot.enabled && slot.time) {
       addForDays(`slot_${slot.id}`, slot.time, `Core — ${slot.label} Training`, (dk) => lineFor(dk, `slot:${slot.id}`) || `${slot.discipline} session starts now.`, { reminderId: `slot_${slot.id}` });
+    }
+  }
+  // v8: timed routine steps get a notification at their clock time (the coach's forcing check-in
+  // happens in the app; this reaches the user when Core is in the background).
+  if (d.settings.routineNudge !== false) {
+    const weekday = now.getDay();
+    for (const r of d.routines) {
+      if (r.timed === false || r.coach === false || !routineDueOn(r, weekday)) continue;
+      for (const t of stepTimes(r, d.settings)) {
+        if (t.step.done) continue;
+        addForDays(`rt_${r.id}_${t.step.id}`, toHm(t.start), `Core — ${r.title}`, (dk) => lineFor(dk, `rt:${r.id}:${t.step.id}`) || `${t.step.title} · ${formatRange(t.start, t.end)} — start now.`, { coreRoutineStep: `${r.id}:${t.step.id}`, reminderId: `rt_${r.id}_${t.step.id}` });
+      }
+    }
+    // v8: schedule events remind a little before they start.
+    for (const ev of eventsForDay(d.schedule, toDateKey(now), weekday)) {
+      if (ev.doneDates?.[toDateKey(now)]) continue;
+      const lead = ev.remindBefore === undefined ? 10 : Math.max(0, ev.remindBefore);
+      const atMin = Math.max(0, parseHHMMToMinutes(ev.start, 0) - lead);
+      addForDays(`evt_${ev.id}`, toHm(atMin), `Core — ${ev.category}: ${ev.title}`, (dk) => lineFor(dk, `evt:${ev.id}`) || `${ev.title}${ev.place && ev.place !== 'anywhere' ? ` (${ev.place})` : ''} at ${formatHHMM12h(ev.start)}${ev.notes ? ` — ${ev.notes}` : ''}.`, { coreEvent: ev.id, reminderId: `evt_${ev.id}` });
     }
   }
   // Medicine doses that have no reminder of their own (safety net — the store normally creates one per dose).
@@ -591,6 +638,8 @@ export default function App() {
     },
   };
   const [lockAlert, setLockAlert] = useState<ActiveLockAlert | null>(null);
+  const [runningRoutineId, setRunningRoutineId] = useState<string | null>(null);
+  const scheduleFocusDateRef = useRef<string | null>(null);
   const [speakingStoic, setSpeakingStoic] = useState(false);
   // ---- v3 ----
   const [locked, setLocked] = useState(() => Boolean(hasPin() && data.settings.pinLockEnabled));
@@ -1015,7 +1064,9 @@ export default function App() {
   const triggerAlarm = useCallback(
     async (customAlarm?: CustomAlarm) => {
       const latest = dataRef.current;
-      if (latest.settings.soundAlerts) {
+      // v8: on Android the native ring (alarm stream, max volume) is already playing when the
+      // alarm opened the app — the web alarm would only add a second, quieter sound on top.
+      if (!(await isAlarmRinging()) && latest.settings.soundAlerts) {
         const songId = customAlarm?.soundId || latest.settings.alarmSoundId;
         const boost = alarmGainFor(latest.settings, customAlarm?.boostGain ?? latest.settings.alarmBoostGain ?? 2.4);
         const storedSong = songId ? await getAlarmAudio(songId).catch(() => null) : null;
@@ -1043,6 +1094,71 @@ export default function App() {
     },
     [requestStoicAI, speakText]
   );
+
+  // ---- v8: the routine clock — when a timed step's moment arrives the coach forces it ----
+  const routineNudgeRef = useRef<string>('');
+  useEffect(() => {
+    const check = () => {
+      const latest = dataRef.current;
+      if (latest.settings.routineNudge === false) return;
+      const now = wall();
+      const hit = activeRoutineStep(latest, now);
+      if (!hit || hit.routine.coach === false) return;
+      const key = `${toDateKey(now)}:${hit.routine.id}:${hit.step.id}`;
+      if (routineNudgeRef.current === key || latest.routineNudgeLog?.[key]) return;
+      // Only the first minutes of the step's window (or the first overdue minute) — never a popup hours later.
+      if (hit.minutesLate > 3) return;
+      routineNudgeRef.current = key;
+      store.logRoutineNudge(toDateKey(now), hit.routine.id, hit.step.id);
+      const q = getRandomStoicQuote();
+      const window = formatRange(hit.time.start, hit.time.end);
+      playSfx('reminder');
+      pushLockAlert({
+        kind: 'routineStep',
+        title: `${hit.routine.title}: ${hit.step.title}`,
+        message: `It's ${formatTime12h(now)} — ${hit.step.title} runs ${window}. ${Math.max(1, hit.step.minutes)} minutes. Do it now, nothing else.`,
+        quote: `${q.text} — ${q.author}`,
+        routineId: hit.routine.id,
+        stepId: hit.step.id,
+      });
+      if (latest.settings.stoicAutoVoice) void speakText(stepNudgeLine(hit.step, hit.time, hit.minutesLate, latest.settings.name));
+      void getCoachBridge()?.pushContext(`Routine step due now: ${hit.step.title} (${window}).`);
+    };
+    check();
+    const t = window.setInterval(check, 30_000);
+    return () => window.clearInterval(t);
+  }, [pushLockAlert, speakText, store]);
+
+  // v8: the native orb comes back on the next launch when the user left it on.
+  useEffect(() => {
+    if (!isNativeApp() || data.settings.voiceBubbleOverlay !== true) return;
+    void hasOverlayPermission().then((granted) => {
+      if (granted) void showVoiceBubble();
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ---- v8: charger events — connected, full, removed (the coach says it out loud once) ----
+  const chargerRef = useRef<{ charging: boolean; level: number | null; said: number }>({ charging: false, level: null, said: 0 });
+  useEffect(() => {
+    const prev = chargerRef.current;
+    if (data.settings.chargerAnnouncements === false || battery.level === null) return;
+    const say = (text: string) => {
+      if (Date.now() - prev.said < 90_000) return;
+      prev.said = Date.now();
+      void speakCoachSpeech(text, data.settings, undefined, { priority: 'announce', ignoreLive: false });
+    };
+    if (battery.charging && !prev.charging) {
+      const full = battery.level >= 100;
+      say(full ? 'Charger connected — battery already full. Unplug soon to protect it.' : `Charger connected at ${battery.level} percent. Your alarms and reminders are safe now.`);
+      showToast(`Charging · ${battery.level}%`, 'success');
+    } else if (!battery.charging && prev.charging && prev.level !== null) {
+      say(`Charger removed at ${battery.level} percent${battery.level >= 90 ? ' — charged and ready.' : battery.level <= 30 ? '. Keep an eye on it, the alarm needs power.' : '.'}`);
+    } else if (battery.charging && prev.charging && battery.level >= 100 && prev.level !== null && prev.level < 100) {
+      say('Fully charged. Unplug the charger now — 100% held for hours wears the battery down.');
+    }
+    chargerRef.current = { charging: battery.charging, level: battery.level, said: prev.said };
+  }, [battery.charging, battery.level, data.settings, showToast]);
 
   useEffect(() => {
     lockAlertRef.current = lockAlert;
@@ -1558,6 +1674,11 @@ export default function App() {
         setCheckInOpen({ prompt: 'I checked in on you — what are you doing right now?' });
       } else if (extra.coreDose) {
         setActiveTab('medicines');
+      } else if (extra.coreRoutineStep) {
+        setActiveTab('today');
+      } else if (extra.coreEvent) {
+        setActiveTab('schedule');
+        emitWhenReady('openSchedule', { date: latest.schedule?.find((e) => e.id === extra.coreEvent)?.date });
       } else if (extra.reminderId) {
         const rem = latest.reminders.find((r) => r.id === extra.reminderId);
         if (rem) fireReminderRef.current(rem);
@@ -1799,6 +1920,12 @@ export default function App() {
         window.setTimeout(() => openCapture(category as ProofCategory), 900);
       }),
       // v6: the coach's open_modal(alarm_test) — a 3-second sample of the wake alarm.
+      busOn('voiceStart', () => {
+        getCoachBridge()?.startTalk();
+      }),
+      busOn('openSchedule', ({ date }) => {
+        scheduleFocusDateRef.current = date || null;
+      }),
       busOn('alarmTest', () => {
         startAlarmSound();
         window.setTimeout(() => stopAlarmSound(), 3000);
@@ -1972,7 +2099,7 @@ export default function App() {
   }, [data, isInstallable, isInstalled, isIOS, navigate, showToast, store]);
 
   return (
-    <CoachProvider data={data} store={store} weather={weather} activeTab={activeTab} onNavigate={navigate} onToast={showToast}>
+    <CoachProvider data={data} store={store} weather={weather} battery={{ level: battery.level, charging: battery.charging }} activeTab={activeTab} onNavigate={navigate} onToast={showToast}>
     <div className="min-h-screen bg-[#F5F7FA] dark:bg-[#0B0F14] text-slate-900 dark:text-slate-100 flex flex-col md:flex-row">
       {/* v5 desktop sidebar — collapsible (icons only ↔ full), groups fold individually */}
       <aside className={`${sidebarCollapsed ? 'md:w-[76px]' : 'md:w-[262px]'} hidden md:flex md:flex-col md:shrink-0 md:sticky md:top-0 md:h-screen bg-white dark:bg-[#0F151D] border-r border-slate-200 dark:border-slate-800/90 px-3 py-5 justify-between transition-[width] duration-200`}>
@@ -2137,6 +2264,11 @@ export default function App() {
                 onUpdateDaily={store.updateDailyMetrics}
                 onToggleTask={store.toggleTask}
                 onToggleRoutineStep={store.toggleRoutineStep}
+                onUpdateRoutineStep={store.updateRoutineStep}
+                onDeleteRoutineStep={store.deleteRoutineStep}
+                onAddRoutineStep={store.addRoutineStep}
+                onUpdateRoutine={store.updateRoutine}
+                onRunRoutine={(id) => setRunningRoutineId(id)}
                 onQuickAddTask={(title) => store.addTask({ title, priority: 'Medium', category: 'Personal', dueDate: selectedDate })}
                 onAddJournalNote={(note) => store.addJournalEntry({ date: selectedDate, mood: data.dailyLogs[selectedDate]?.mood || 4, win: '', lesson: '', gratitude: '', note })}
                 onNavigate={navigate}
@@ -2172,7 +2304,7 @@ export default function App() {
               <TrackersView forcedSection="counters" data={data} selectedDate={selectedDate} onAddHabit={store.addHabit} onUpdateHabit={store.updateHabit} onDeleteHabit={store.deleteHabit} onToggleHabit={store.toggleHabit} onSetHabitValue={store.setHabitValue} onAddCounter={store.addCounter} onStepCounter={store.stepCounter} onResetCounter={store.resetCounter} onDeleteCounter={store.deleteCounter} onAddWater={store.addWater} onUpdateDaily={store.updateDailyMetrics} />
             )}
             {['tasks', 'routines', 'goals'].includes(activeTab) && (
-              <TasksView forcedSection={activeTab as 'tasks' | 'routines' | 'goals'} data={data} onAddTask={store.addTask} onToggleTask={store.toggleTask} onDeleteTask={store.deleteTask} onAddGoal={store.addGoal} onUpdateGoalProgress={store.updateGoalProgress} onToggleMilestone={store.toggleMilestone} onAddMilestone={store.addMilestone} onDeleteGoal={store.deleteGoal} onToggleRoutineStep={store.toggleRoutineStep} onResetRoutine={store.resetRoutine} onAddRoutineStep={store.addRoutineStep} onDeleteRoutineStep={store.deleteRoutineStep} onAddRoutine={store.addRoutine} />
+              <TasksView forcedSection={activeTab as 'tasks' | 'routines' | 'goals'} data={data} onAddTask={store.addTask} onToggleTask={store.toggleTask} onDeleteTask={store.deleteTask} onAddGoal={store.addGoal} onUpdateGoalProgress={store.updateGoalProgress} onToggleMilestone={store.toggleMilestone} onAddMilestone={store.addMilestone} onDeleteGoal={store.deleteGoal} onToggleRoutineStep={store.toggleRoutineStep} onUpdateRoutineStep={store.updateRoutineStep} onUpdateRoutine={store.updateRoutine} onResetRoutine={store.resetRoutine} onAddRoutineStep={store.addRoutineStep} onDeleteRoutineStep={store.deleteRoutineStep} onAddRoutine={store.addRoutine} />
             )}
             {activeTab === 'water' && (
               <WaterPage data={data} onAddWater={store.addWater} onResetWater={(dk) => store.updateDailyMetrics(dk, { waterMl: 0 })} onToggleReminder={store.toggleReminder} onAddWaterReminder={() => store.addReminder({ title: 'Drink 250ml water', category: 'Water', time: '09:00', intervalMinutes: 60, enabled: true, strict: true })} />
@@ -2211,7 +2343,7 @@ export default function App() {
               <RemindersPage data={data} onAddReminder={store.addReminder} onUpdateReminder={store.updateReminder} onLogOutcome={store.logReminderOutcome} onToggleReminder={store.toggleReminder} onDeleteReminder={store.deleteReminder} onUpdateSettings={store.updateSettings} onRestorePresets={store.restoreDefaultReminders} onTestReminder={(rem) => fireReminder(rem, { immediate: true })} />
             )}
             {activeTab === 'meals' && (
-              <MealsPage meals={data.meals || []} checklist={data.dailyLogs[selectedDate]?.dailyChecklist || {}} calorieGoal={data.settings.calorieGoal ?? 2200} proteinGoalGrams={proteinGoalFor(data, data.settings)} fasting={data.fasting} fastLogs={data.fastLogs} onFasting={store.setFasting} onLogFast={store.logFast} onClearFast={store.clearFast} shampoo={data.shampoo} onAddMeal={store.addMeal} onDeleteMeal={store.deleteMeal} onToggleCare={(field) => store.toggleCareCheck(selectedDate, field)} onLogShampoo={store.logShampooWash} onRemoveShampoo={store.removeShampooWash} onSetShampooCadence={store.setShampooCadence} onOpenProof={() => navigate('discipline')} />
+              <MealsPage meals={data.meals || []} calorieGoal={data.settings.calorieGoal ?? 2200} proteinGoalGrams={proteinGoalFor(data, data.settings)} fasting={data.fasting} fastLogs={data.fastLogs} onFasting={store.setFasting} onLogFast={store.logFast} onClearFast={store.clearFast} onAddMeal={store.addMeal} onDeleteMeal={store.deleteMeal} onOpenCapture={() => openCapture('Meal')} />
             )}
             {activeTab === 'medicines' && (
               <MedicinesPage data={data} onAdd={store.addMedicine} onUpdate={store.updateMedicine} onDelete={store.deleteMedicine} onLogDose={store.logDose} onNavigate={(tab) => navigate(tab as NavTab)} onAddShopping={store.addShoppingItem} onRemoveShopping={store.removeShoppingItem} onClearShopping={store.clearShopping} onToast={showToast} />
@@ -2222,6 +2354,45 @@ export default function App() {
               <AgentView data={data} weather={weather} onChangeVoice={(voiceName) => store.updateSettings({ voiceName, voicePicked: true })} onUpdateSettings={store.updateSettings} onToggleAutoSpeak={() => store.updateSettings({ autoSpeak: !data.settings.autoSpeak })} onToggleTalkative={() => store.updateSettings({ talkativeCoach: !(data.settings.talkativeCoach ?? true) })} onOpenCheckIn={(prompt) => setCheckInOpen({ prompt })} onRemember={store.rememberFact} onForget={store.forgetFact} onToast={showToast} />
             )}
             {activeTab === 'charts' && <ChartsView data={data} showTimeline />}
+            {activeTab === 'schedule' && (
+              <SchedulePage
+                data={data}
+                now={wall()}
+                onAddEvent={store.addScheduleEvent}
+                onUpdateEvent={store.updateScheduleEvent}
+                onDeleteEvent={store.deleteScheduleEvent}
+                onToggleDone={store.toggleScheduleDone}
+                onApplyMoves={store.applyScheduleMoves}
+                onToggleTask={store.toggleTask}
+                onToggleRoutineStep={store.toggleRoutineStep}
+                onToast={showToast}
+                onAskCoach={(text) => emit('coachAsk', { text })}
+                onNavigate={(tab) => navigate(tab as NavTab)}
+              />
+            )}
+            {activeTab === 'skincare' && (
+              <SkincarePage
+                data={data}
+                now={wall()}
+                onToggleStep={store.toggleSkincareStep}
+                onAddStep={store.addSkincareStep}
+                onUpdateStep={store.updateSkincareStep}
+                onDeleteStep={store.deleteSkincareStep}
+                onResetSteps={store.resetSkincareSteps}
+                onOpenCapture={(category) => openCapture(category as ProofCategory)}
+                onLogShampoo={() => store.logShampooWash()}
+                onSetShampooCadence={store.setShampooCadence}
+              />
+            )}
+            {runningRoutineId && data.routines.some((r) => r.id === runningRoutineId) && (
+              <RunRoutineModal
+                routine={data.routines.find((r) => r.id === runningRoutineId)!}
+                settings={data.settings}
+                voice={data.settings.autoSpeak !== false}
+                onToggleStep={store.toggleRoutineStep}
+                onClose={() => setRunningRoutineId(null)}
+              />
+            )}
             {activeTab === 'focus' && <MoreView {...memoMore.focus} />}
             {activeTab === 'journal' && <MoreView {...memoMore.journal} />}
             {activeTab === 'journey' && <JourneyView data={data} onOpenCapture={() => openCapture()} />}
@@ -2305,6 +2476,8 @@ export default function App() {
         onComplete={() => {
           haptic('success', data.settings);
           stopAlarmSound();
+          if (lockAlert?.kind === 'alarm') void stopAlarmRing();
+          if (lockAlert?.kind === 'routineStep' && lockAlert.routineId && lockAlert.stepId) store.toggleRoutineStep(lockAlert.routineId, lockAlert.stepId);
           if (lockAlert?.kind === 'battery') batterySilencedRef.current = true;
           // v5: a solved check-in is logged as "done" (and a solved alarm counted).
           if (lockAlert?.kind === 'reminder' && lockAlert.reminder && !lockAlert.reminder.id.startsWith('dose_') && !lockAlert.reminder.id.startsWith('slot_')) {
@@ -2318,6 +2491,7 @@ export default function App() {
         }}
         onSnooze={(mins) => {
           stopAlarmSound();
+          if (lockAlert?.kind === 'alarm') void snoozeAlarmRing(mins);
           if (lockAlert?.reminder && !lockAlert.reminder.id.startsWith('dose_')) store.snoozeReminder(lockAlert.reminder.id, mins);
           setLockAlert(null);
         }}
@@ -2392,6 +2566,13 @@ export default function App() {
       />
       {/* v6: the voice coach keeps running on every other page — this bar follows it */}
       {activeTab !== 'ai' && <FloatingVoiceBar onOpenCoach={() => navigate('ai')} />}
+      {activeTab !== 'ai' && (
+        <VoiceBubble
+          hidden={data.settings.voiceBubble === false}
+          onOpenCoach={() => navigate('ai')}
+          onOpenSettings={() => navigate('settings')}
+        />
+      )}
     </div>
     </CoachProvider>
 

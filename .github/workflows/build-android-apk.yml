@@ -134,6 +134,14 @@ jobs:
             echo "### Changes in this build"
             git log -n 20 --pretty='- %s (`%h`)'
             echo
+            echo "### v8.0 — the routine clock, a smart schedule, the voice bubble, an alarm that cannot be missed"
+            echo "**The routine clock** — every routine step has a real clock time anchored to your wake-up (6:00 wake-up → Make Bed 6:05–6:07, Brush Teeth 6:07–6:10). When a step's time arrives Core opens a check-in and the coach tells you to start it. A timeline with pictures, a live now marker and in-place editing."
+            echo "**Smart schedule** — one timeline for the whole day (wake alarm, routines, events, reminders, medicines, training). Say "I'm going outside 2 to 6" and the coach moves what needs home to a free time, keeps what can be done anywhere and flags a fixed meeting. Plan my day fits open tasks into the gaps."
+            echo "**Voice bubble** — a draggable orb on every page: tap to talk, tap to stop. On Android, allow "Display over other apps" and the orb stays on screen over YouTube and every other app."
+            echo "**Alarm that cannot be missed** — rings on the alarm stream at full volume whatever the phone volume is, wakes the screen, re-rings every 5 minutes if ignored, survives a reboot and advances itself day by day. Settings → Never miss the alarm → Ring test."
+            echo "**Skincare & hygiene** — a real AM/PM regimen with pictures, how-tos, clock times, a streak and photo proofs; brush, face wash and shampoo moved here from Meals."
+            echo "**Counters, growth, meals** — counters show today's change, the goal, the best and a 14-day strip; a growth dashboard (30-day trend, 12-week heatmap, records, streaks, goals); Meals is meals only and meals can have a photo. The coach knows the battery and announces charger events."
+            echo
             echo "### v7.0.1 — fixes from the second pass"
             echo "Photo proofs are asked for on every path (checkboxes included) with the missing Brush teeth / Face wash / Clean room / Shampoo tiles in the capture sheet; the reminder Test button always announces; one-off reminders switch themselves off after their date; one wake-up notification instead of two; Voice Talk checks the server before refusing; the welcome line uses your name; medicine adherence shows — instead of 100 % with no doses."
             echo

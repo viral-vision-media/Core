@@ -23,36 +23,17 @@ import { addDays, formatHHMM12h, toDateKey } from '../utils/date';
 import { aiRequest } from '../services/ai';
 import { wall } from '../utils/clock';
 
-export type CareField =
-  | 'bath'
-  | 'skincareAm'
-  | 'skincarePm'
-  | 'makeBed'
-  | 'openWindows'
-  | 'cleanRoom'
-  | 'brushAm'
-  | 'brushEve'
-  | 'brushNight'
-  | 'faceWashAm'
-  | 'faceWashEve'
-  | 'faceWashNight';
-
 interface MealsPageProps {
   meals: MealEntry[];
-  checklist: DailyChecklist;
   calorieGoal?: number;
   proteinGoalGrams?: number;
-  shampoo?: ShampooTracker;
   /** v3 */
   fasting?: FastingState;
   fastLogs?: FastLogs;
   onAddMeal: (meal: Omit<MealEntry, 'id'>) => void;
   onDeleteMeal: (id: string) => void;
-  onToggleCare: (field: CareField) => void;
-  onLogShampoo?: (dateKey?: string) => void;
-  onRemoveShampoo?: (dateKey: string) => void;
-  onSetShampooCadence?: (days: number) => void;
-  onOpenProof?: () => void;
+  /** v8: open the universal Capture sheet for a meal photo (saved as a "Meal" proof). */
+  onOpenCapture?: () => void;
   /** v3: fasting window tracker */
   onFasting?: (patch: Partial<FastingState>) => void;
   onLogFast?: (hours: number) => void;
@@ -227,17 +208,11 @@ async function resizeImageToJpegBase64(
 
 export const MealsPage: React.FC<MealsPageProps> = ({
   meals,
-  checklist,
   calorieGoal = 2200,
   proteinGoalGrams = 140,
-  shampoo,
   onAddMeal,
   onDeleteMeal,
-  onToggleCare,
-  onLogShampoo,
-  onRemoveShampoo,
-  onSetShampooCadence,
-  onOpenProof,
+  onOpenCapture,
   fasting,
   fastLogs,
   onFasting,
@@ -253,6 +228,18 @@ export const MealsPage: React.FC<MealsPageProps> = ({
     return 'Snack';
   });
   const [description, setDescription] = useState('');
+  // v8: optional photo for a manually logged meal (downscaled thumbnail, kept on the entry).
+  const [manualPhoto, setManualPhoto] = useState('');
+  const manualPhotoInputRef = useRef<HTMLInputElement>(null);
+  const pickManualPhoto = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const resized = await resizeImageToJpegBase64(file, 640);
+      setManualPhoto(resized.previewUrl);
+    } catch {
+      setManualPhoto('');
+    }
+  };
   const [calories, setCalories] = useState('');
   const [proteinGrams, setProteinGrams] = useState('');
   const [carbsGrams, setCarbsGrams] = useState('');
@@ -364,6 +351,7 @@ export const MealsPage: React.FC<MealsPageProps> = ({
       fatGrams: Math.max(0, Math.round(scanResult.fatGrams)),
       aiSummary: scanResult.summary || undefined,
       time: `${hh}:${mm}`,
+      photoDataUrl: scanPreview || undefined,
     });
     setScanPreview('');
     setScanResult(null);
@@ -391,66 +379,16 @@ export const MealsPage: React.FC<MealsPageProps> = ({
       carbsGrams: parseOpt(carbsGrams),
       fatGrams: parseOpt(fatGrams),
       time: `${hh}:${mm}`,
+      photoDataUrl: manualPhoto || undefined,
     });
     setDescription('');
+    setManualPhoto('');
     setCalories('');
     setProteinGrams('');
     setCarbsGrams('');
     setFatGrams('');
   };
 
-  const careItems: Array<{
-    key: CareField;
-    title: string;
-    subtitle: string;
-    timeHint: string;
-    icon: React.ReactNode;
-  }> = [
-    {
-      key: 'makeBed',
-      title: 'Make Bed Tight',
-      subtitle: 'First morning win — tuck sheets & set pillows',
-      timeHint: '6:05 AM',
-      icon: <BedDouble className="w-4 h-4 text-emerald-500" />,
-    },
-    {
-      key: 'openWindows',
-      title: 'Open Windows',
-      subtitle: 'Let morning sunlight & fresh air clear the room',
-      timeHint: '6:20 AM',
-      icon: <Wind className="w-4 h-4 text-cyan-500" />,
-    },
-    {
-      key: 'cleanRoom',
-      title: 'Clean Room & Desk',
-      subtitle: 'Clear desk clutter, clothes off floor before sleep',
-      timeHint: '7:30 PM',
-      icon: <Sparkles className="w-4 h-4 text-teal-500" />,
-    },
-    {
-      key: 'bath',
-      title: 'Shower / Bath',
-      subtitle: 'Fresh cold or clean shower to wake the body',
-      timeHint: '6:30 AM',
-      icon: <Droplets className="w-4 h-4 text-sky-500" />,
-    },
-    {
-      key: 'skincareAm',
-      title: 'Morning Skincare',
-      subtitle: 'Cleanser, moisturizer & sunscreen before leaving',
-      timeHint: '6:45 AM',
-      icon: <Sun className="w-4 h-4 text-amber-500" />,
-    },
-    {
-      key: 'skincarePm',
-      title: 'Night Skincare',
-      subtitle: 'Cleanse off sweat & hydrate before bed prep',
-      timeHint: '10:00 PM',
-      icon: <Moon className="w-4 h-4 text-indigo-400" />,
-    },
-  ];
-
-  const careDoneCount = careItems.filter((item) => Boolean(checklist[item.key])).length;
   const eatenSet = new Set(todayMeals.map((m) => m.type));
 
   return (
@@ -459,13 +397,13 @@ export const MealsPage: React.FC<MealsPageProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-mono text-teal-600 dark:text-teal-400">
-            Nutrition, Protein & Room Care
+            Nutrition & Macros
           </p>
           <h1 className="mt-1 text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white">
-            Meals, Macros & Care
+            Meals & Macros
           </h1>
           <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
-            Snap any meal photo for instant AI calorie & protein breakdown, plus room & hygiene habits.
+            Snap any meal photo for an instant AI calorie & protein breakdown. Only meals live here — skincare, brushing and shampoo moved to their own page.
           </p>
         </div>
         <div className="inline-flex items-center gap-3 px-4 py-2.5 rounded-2xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 shadow-xs self-start">
@@ -780,231 +718,6 @@ export const MealsPage: React.FC<MealsPageProps> = ({
         })}
       </div>
 
-      {/* Room Environment & Personal Care */}
-      <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 shadow-xs space-y-4">
-        <div className="space-y-2.5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                Room, Bed & Hygiene Routine
-              </h2>
-            </div>
-            <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-              {careDoneCount}/{careItems.length} done
-            </span>
-          </div>
-          <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-            <div
-              className="h-full rounded-full bg-teal-500 transition-all duration-300"
-              style={{
-                width: `${Math.round((careDoneCount / careItems.length) * 100)}%`,
-              }}
-            />
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {careItems.map((item) => {
-            const checked = Boolean(checklist[item.key]);
-            return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => onToggleCare(item.key)}
-                className={`p-4 rounded-2xl border text-left transition-all flex items-start gap-3 ${
-                  checked
-                    ? 'border-teal-500/50 bg-teal-50/70 dark:bg-teal-950/25'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 hover:border-teal-400/50'
-                }`}
-              >
-                <div className="mt-0.5 shrink-0">
-                  {checked ? (
-                    <CheckCircle2 className="w-5 h-5 text-teal-600 dark:text-teal-400" />
-                  ) : (
-                    <Circle className="w-5 h-5 text-slate-300 dark:text-slate-600" />
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    {item.icon}
-                    <span className="text-sm font-semibold text-slate-900 dark:text-white">
-                      {item.title}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{item.subtitle}</p>
-                  <p className="text-[11px] font-mono text-teal-700 dark:text-teal-400 mt-1.5">
-                    Target · {item.timeHint}
-                  </p>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Morning · Evening · Night Brush Teeth & Face Wash + Shampoo Cadence */}
-      {(() => {
-        const washDates = shampoo?.washDates || [];
-        const everyDays = Math.max(1, shampoo?.targetEveryDays || 3);
-        const lastWash = washDates[0] || '';
-        const nextWashDate = lastWash ? addDays(lastWash, everyDays) : today;
-        const washesLast7 = washDates.filter((d) => d >= addDays(today, -6)).length;
-        const washedToday = washDates.includes(today);
-        const isShampooDue = !lastWash || nextWashDate <= today;
-        const hygieneSlots: Array<{
-          slot: string;
-          time: string;
-          brushKey: CareField;
-          faceKey: CareField;
-        }> = [
-          { slot: 'Morning', time: '6:08 AM', brushKey: 'brushAm', faceKey: 'faceWashAm' },
-          { slot: 'Evening', time: '5:45 PM', brushKey: 'brushEve', faceKey: 'faceWashEve' },
-          { slot: 'Night', time: '10:05 PM', brushKey: 'brushNight', faceKey: 'faceWashNight' },
-        ];
-        const oralFaceDone = hygieneSlots.reduce(
-          (acc, s) => acc + (checklist[s.brushKey] ? 1 : 0) + (checklist[s.faceKey] ? 1 : 0),
-          0
-        );
-
-        return (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {/* Brush Teeth + Face Wash 3x Daily */}
-            <section className="lg:col-span-7 bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                    Brush Teeth & Face Wash (Morning · Evening · Night)
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Never miss morning, evening, or pre-sleep cleanups · {oralFaceDone}/6 done
-                  </p>
-                </div>
-                {onOpenProof && (
-                  <button
-                    type="button"
-                    onClick={onOpenProof}
-                    className="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-teal-600 dark:text-teal-400 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                  >
-                    <Camera className="w-3.5 h-3.5" /> Snap Proof
-                  </button>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {hygieneSlots.map((item) => {
-                  const brushOk = Boolean(checklist[item.brushKey]);
-                  const faceOk = Boolean(checklist[item.faceKey]);
-                  return (
-                    <div
-                      key={item.slot}
-                      className="rounded-2xl bg-slate-50 dark:bg-[#0D131B] border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-sm font-bold text-slate-900 dark:text-white">
-                          {item.slot}
-                        </span>
-                        <span className="text-[11px] font-mono text-slate-400">{item.time}</span>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => onToggleCare(item.brushKey)}
-                        className={`w-full h-11 px-3 rounded-xl border text-xs font-semibold flex items-center justify-between transition ${
-                          brushOk
-                            ? 'bg-emerald-600 border-emerald-600 text-white'
-                            : 'bg-white dark:bg-[#121820] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-                        }`}
-                      >
-                        <span>Brush Teeth</span>
-                        {brushOk ? <CheckCircle2 className="w-4 h-4" /> : <Circle className="w-4 h-4 opacity-40" />}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => onToggleCare(item.faceKey)}
-                        className={`w-full h-11 px-3 rounded-xl border text-xs font-semibold flex items-center justify-between transition ${
-                          faceOk
-                            ? 'bg-sky-600 border-sky-600 text-white'
-                            : 'bg-white dark:bg-[#121820] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-                        }`}
-                      >
-                        <span>Face Wash</span>
-                        {faceOk ? <CheckCircle2 className="w-4 h-4" /> : <Circle className="w-4 h-4 opacity-40" />}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-
-            {/* Shampoo Weekly Tracker + Next Wash Day */}
-            <section className="lg:col-span-5 bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-5 sm:p-6 flex flex-col justify-between gap-4">
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                    <Droplets className="w-4 h-4 text-sky-500" />
-                    Weekly Shampoo Planner
-                  </h2>
-                  <span className="text-xs font-mono tabular-nums text-sky-600 dark:text-sky-400 font-semibold">
-                    {washesLast7}× this week
-                  </span>
-                </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Last wash: <strong className="text-slate-800 dark:text-slate-200 font-mono">{lastWash || 'Not logged'}</strong>
-                  {' · '}
-                  Next due:{' '}
-                  <strong className={isShampooDue ? 'text-amber-600 dark:text-amber-400 font-mono' : 'text-emerald-600 dark:text-emerald-400 font-mono'}>
-                    {isShampooDue ? 'TODAY' : nextWashDate}
-                  </strong>
-                </p>
-
-                <div className="flex items-center gap-1.5 pt-1">
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 mr-1">Cadence:</span>
-                  {[2, 3, 4, 7].map((days) => (
-                    <button
-                      key={days}
-                      type="button"
-                      onClick={() => onSetShampooCadence?.(days)}
-                      className={`h-8 px-2.5 rounded-lg text-[11px] font-mono font-semibold border transition ${
-                        everyDays === days
-                          ? 'bg-slate-900 dark:bg-teal-500 text-white dark:text-slate-950 border-slate-900 dark:border-teal-500'
-                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      Every {days}d
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-2.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    washedToday ? onRemoveShampoo?.(today) : onLogShampoo?.(today)
-                  }
-                  className={`w-full h-11 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition ${
-                    washedToday
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-sky-600 hover:bg-sky-700 text-white'
-                  }`}
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  {washedToday ? 'Shampoo Logged Today ✓ (Tap to Undo)' : 'Log Shampoo Wash Today'}
-                </button>
-
-                {washDates.length > 0 && (
-                  <p className="text-[11px] font-mono text-slate-400 truncate">
-                    History: {washDates.slice(0, 5).join(' · ')}
-                  </p>
-                )}
-              </div>
-            </section>
-          </div>
-        );
-      })()}
-
       {/* Log a Meal Form */}
       <form
         onSubmit={handleSubmit}
@@ -1055,6 +768,23 @@ export const MealsPage: React.FC<MealsPageProps> = ({
           ))}
         </div>
 
+        <input ref={manualPhotoInputRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => void pickManualPhoto(e.target.files?.[0] || null)} />
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={() => manualPhotoInputRef.current?.click()} className={`h-10 px-3 rounded-2xl border text-xs font-semibold inline-flex items-center gap-1.5 ${manualPhoto ? 'border-teal-500 bg-teal-50 dark:bg-teal-500/10 text-teal-700 dark:text-teal-300' : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}>
+            <Camera className="w-4 h-4" /> {manualPhoto ? 'Photo added' : 'Add photo'}
+          </button>
+          {manualPhoto && (
+            <>
+              <img src={manualPhoto} alt="Meal" className="h-10 w-10 rounded-xl object-cover border border-slate-200 dark:border-slate-700" />
+              <button type="button" onClick={() => setManualPhoto('')} className="text-[11px] text-slate-400 hover:text-rose-500" aria-label="Remove photo">remove</button>
+            </>
+          )}
+          {onOpenCapture && (
+            <button type="button" onClick={onOpenCapture} className="h-10 px-3 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 text-xs text-slate-500 inline-flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4 text-teal-600" /> Save as proof photo
+            </button>
+          )}
+        </div>
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
           <input
             type="text"
@@ -1113,6 +843,9 @@ export const MealsPage: React.FC<MealsPageProps> = ({
                 key={meal.id}
                 className="flex items-center justify-between gap-3 p-4 rounded-2xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800"
               >
+                {meal.photoDataUrl && (
+                  <img src={meal.photoDataUrl} alt={meal.description} className="h-12 w-12 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0" />
+                )}
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-bold uppercase tracking-wider text-teal-600 dark:text-teal-400">

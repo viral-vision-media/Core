@@ -14,6 +14,7 @@ const InsightCards = React.lazy(() => import('../components/v4/InsightCards').th
 const StreakStrip12w = React.lazy(() => import('../components/v4/InsightCards').then((m) => ({ default: m.StreakStrip12w })));
 const TimeUseTimeline = React.lazy(() => import('../components/v3/TimeUseTimeline').then((m) => ({ default: m.TimeUseTimeline })));
 import { addDays, formatShortDate, getLastNDays, isHabitComplete, toDateKey } from '../utils/date';
+import { GrowthDashboard } from '../components/v8/GrowthDashboard';
 
 interface ChartsViewProps {
   data: CoreData;
@@ -287,6 +288,9 @@ export const ChartsView: React.FC<ChartsViewProps> = ({ data, showTimeline }) =>
           </div>
         </div>
       </div>
+
+      {/* v8: growth dashboard — trend, 12-week heatmap, records, streaks, goals */}
+      <GrowthDashboard data={data} />
 
       {/* v5: Core Index — trading-style candlestick chart of your day / week / month */}
       <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-4 sm:p-5" aria-label="Core Index candlestick chart">

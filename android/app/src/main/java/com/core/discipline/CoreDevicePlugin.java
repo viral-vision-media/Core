@@ -12,6 +12,7 @@ import android.os.Build;
 import android.os.Process;
 import android.app.AlarmManager;
 import android.app.AppOpsManager;
+import android.app.NotificationManager;
 import android.provider.Settings;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -238,9 +239,10 @@ public class CoreDevicePlugin extends Plugin {
     }
 
     /**
-     * v7: schedule a wake-up alarm that opens Core over the lock screen. Uses AlarmManager's
-     * alarm-clock API (exact, survives Doze) when the exact-alarm permission is granted, and an
-     * inexact wake-up otherwise. The alarm itself is delivered to {@link WakeAlarmReceiver}.
+     * v8: schedule an alarm that rings natively (AlarmRingService) and opens Core over the lock
+     * screen. `time` (HH:MM) + `repeatDays` ("1,3,5") make it a repeating alarm that advances
+     * itself after it rings; without them it is one-off. A one-minute backup trigger and the
+     * persisted copy (restored after a reboot by BootReceiver) make it very hard to miss.
      */
     @PluginMethod
     public void scheduleWakeAlarm(PluginCall call) {
@@ -251,33 +253,24 @@ public class CoreDevicePlugin extends Plugin {
             long at = atObj == null ? 0L : atObj;
             String title = call.getString("title", "Core");
             String body = call.getString("body", "");
-            if (at <= System.currentTimeMillis()) {
+            String time = call.getString("time", null);
+            String repeatDays = call.getString("repeatDays", null);
+            long now = System.currentTimeMillis();
+            // A repeating alarm whose moment passed today goes to its next occurrence instead of
+            // being dropped (the web side may be catching up after the phone was asleep).
+            if (time != null && time.length() > 0 && at <= now) {
+                long next = AlarmScheduler.nextOccurrence(time, repeatDays, now);
+                if (next > now) at = next;
+            }
+            if (at <= now) {
                 JSObject skip = new JSObject();
                 skip.put("scheduled", false);
                 call.resolve(skip);
                 return;
             }
             Context ctx = getContext();
-            AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
-            if (am == null) {
-                call.reject("Alarm service unavailable");
-                return;
-            }
-            Intent intent = new Intent(ctx, WakeAlarmReceiver.class)
-                    .setAction(WakeAlarmReceiver.ACTION)
-                    .putExtra(WakeAlarmReceiver.EXTRA_ID, id)
-                    .putExtra(WakeAlarmReceiver.EXTRA_TITLE, title)
-                    .putExtra(WakeAlarmReceiver.EXTRA_BODY, body);
-            PendingIntent fire = PendingIntent.getBroadcast(ctx, id, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            boolean exact = true;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) exact = am.canScheduleExactAlarms();
-            if (exact) {
-                PendingIntent show = PendingIntent.getActivity(
-                        ctx, id, new Intent(ctx, MainActivity.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-                am.setAlarmClock(new AlarmManager.AlarmClockInfo(at, show), fire);
-            } else {
-                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, fire);
-            }
+            boolean exact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || canExact(ctx);
+            AlarmScheduler.scheduleAt(ctx, id, at, title, body, time, repeatDays, true);
             JSObject ret = new JSObject();
             ret.put("scheduled", true);
             ret.put("exact", exact);
@@ -287,21 +280,146 @@ public class CoreDevicePlugin extends Plugin {
         }
     }
 
-    /** v7: remove a scheduled wake-up alarm (no-op when it does not exist). */
+    private static boolean canExact(Context ctx) {
+        try {
+            AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+            return am != null && am.canScheduleExactAlarms();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** v8: remove a scheduled alarm and its backup / persisted copy. */
     @PluginMethod
     public void cancelWakeAlarm(PluginCall call) {
         try {
             Integer idObj = call.getInt("id");
             int id = idObj == null ? 7001 : idObj;
-            Context ctx = getContext();
-            AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
-            Intent intent = new Intent(ctx, WakeAlarmReceiver.class).setAction(WakeAlarmReceiver.ACTION);
-            PendingIntent fire = PendingIntent.getBroadcast(ctx, id, intent, PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE);
-            if (fire != null && am != null) am.cancel(fire);
+            AlarmScheduler.cancel(getContext(), id);
             call.resolve();
         } catch (Exception e) {
             call.reject(e.getMessage());
         }
+    }
+
+    /** v8: true while the native alarm is ringing. */
+    @PluginMethod
+    public void isAlarmRinging(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("ringing", AlarmRingService.isRinging());
+        call.resolve();
+    }
+
+    /** v8: stop the ring (the user solved the challenge in the app). */
+    @PluginMethod
+    public void stopAlarmRing(PluginCall call) {
+        try {
+            Integer idObj = call.getInt("id");
+            AlarmRingService.stop(getContext(), idObj == null ? 0 : idObj);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(e.getMessage());
+        }
+    }
+
+    /** v8: stop now and ring again in `minutes`. */
+    @PluginMethod
+    public void snoozeAlarmRing(PluginCall call) {
+        try {
+            Integer idObj = call.getInt("id");
+            Integer minutes = call.getInt("minutes");
+            AlarmRingService.snooze(getContext(), idObj == null ? 0 : idObj, minutes == null ? 5 : minutes);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(e.getMessage());
+        }
+    }
+
+    /** v8: Android 14+ only lets alarm / calling apps use full-screen intents by default. */
+    @PluginMethod
+    public void canUseFullScreenIntent(PluginCall call) {
+        try {
+            boolean can = true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                NotificationManager nm = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) can = nm.canUseFullScreenIntent();
+            }
+            JSObject ret = new JSObject();
+            ret.put("can", can);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject(e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void requestFullScreenIntent(PluginCall call) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT);
+                intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+                getActivity().startActivity(intent);
+            }
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(e.getMessage());
+        }
+    }
+
+    // ---- v8: the voice bubble over other apps ----
+
+    @PluginMethod
+    public void hasOverlayPermission(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("granted", VoiceBubbleService.hasOverlayPermission(getContext()));
+        call.resolve();
+    }
+
+    /** Opens Settings → "Display over other apps" for Core. */
+    @PluginMethod
+    public void requestOverlayPermission(PluginCall call) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !VoiceBubbleService.hasOverlayPermission(getContext())) {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
+                intent.setData(Uri.parse("package:" + getContext().getPackageName()));
+                getActivity().startActivity(intent);
+            }
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void showVoiceBubble(PluginCall call) {
+        if (!VoiceBubbleService.hasOverlayPermission(getContext())) {
+            call.reject("Display over other apps is not allowed yet");
+            return;
+        }
+        VoiceBubbleService.start(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void hideVoiceBubble(PluginCall call) {
+        VoiceBubbleService.stop(getContext());
+        call.resolve();
+    }
+
+    /** The orb shows a live badge while the mic is open or the coach is speaking. */
+    @PluginMethod
+    public void setVoiceBubbleState(PluginCall call) {
+        Boolean listening = call.getBoolean("listening", false);
+        Boolean speaking = call.getBoolean("speaking", false);
+        VoiceBubbleService.state(getContext(), Boolean.TRUE.equals(listening), Boolean.TRUE.equals(speaking));
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void isVoiceBubbleShowing(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("showing", VoiceBubbleService.isShowing());
+        call.resolve();
     }
 
     @PluginMethod

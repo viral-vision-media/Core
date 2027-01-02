@@ -104,7 +104,7 @@ const PARAM_HINTS: Record<string, string> = {
   waistCm: 'number',
   chestCm: 'number',
   armsCm: 'number',
-  place: 'Home|Gym|Office|School|Outside|Other',
+  place: 'set_place_mode: Home|Gym|Office|School|Outside|Other · schedule / im_away: anywhere|home|gym|office|school (things that need home cannot be done while out)',
   appName: 'string app name',
   minutesPerDay: 'number',
   protocol: 'string[] urge-protocol steps',
@@ -152,6 +152,20 @@ const PARAM_HINTS: Record<string, string> = {
   labelMatch: 'string (keywords of an alarm label)',
   milestoneMatch: 'string (keywords of a milestone title)',
   stepMatch: 'string (keywords of a routine step title)',
+  // ---- v8 ----
+  eventMatch: 'string (keywords of the schedule event title)',
+  endTime: 'HH:MM 24h (omit = the default length of the type)',
+  fixed: 'boolean — true = never move it (a meeting); omit = the coach may move it',
+  alarm: 'boolean — ring like an alarm at the start time',
+  from: 'HH:MM 24h — start of the time away',
+  to: 'HH:MM 24h — end of the time away',
+  reason: 'string (one or two words: "outside", "meeting", "at the gym")',
+  anchor: 'wake|bed|custom — what the routine clock follows',
+  startTime: 'HH:MM 24h — fixed start for anchor=custom',
+  wakeTime: 'HH:MM 24h',
+  offsetMinutes: 'number — minutes after the routine anchor when the step starts (omit = follow the previous step)',
+  stepIds: 'string[] — skincare step ids or titles to log',
+  skinPeriod: 'AM|PM',
   exerciseMatch: 'string (keywords of an exercise name)',
   feltRating: '1-5 how it felt',
   rating: '1-10 day rating',
@@ -360,6 +374,19 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   tool('stop_focus', 'Stop the running focus timer early (the commitment lock is respected — say so if it refuses).', {}),
   tool('share_progress_card', 'Open the shareable progress card so the user can draw and share their progress.', {}),
   enumTool('open_capture', 'Open the camera capture sheet for a proof photo. category: Wake Up, Make Bed, Workout, Meal, Brush Teeth, Face Wash, Book Reading, Clean Room, Shampoo, Memory, Challenge, Habit, Focus, Journal, Skill, Cold Shower, Body Progress.', { category: S }, { category: ['Body Progress', 'Wake Up', 'Make Bed', 'Workout', 'Meal', 'Brush Teeth', 'Face Wash', 'Book Reading', 'Clean Room', 'Shampoo', 'Memory', 'Challenge', 'Habit', 'Focus', 'Journal', 'Skill', 'Cold Shower'] }),
+  // ---- v8: the smart schedule ----
+  enumTool('add_schedule_event', 'Put an event on the smart schedule (a meeting, an errand, a workout, anything with a time). The coach later moves it when the day changes unless fixed=true. Give the place so "I\'m going out" can move things that need home.', { title: S, date: S, start: S, endTime: S, category: S, place: S, notes: S, alarm: B, fixed: B }, { category: ['Work', 'Meeting', 'Study', 'Training', 'Meal', 'Care', 'Medicine', 'Errand', 'Personal', 'Other'] }, ['title', 'start']),
+  enumTool('update_schedule_event', 'Change an existing schedule event (time, title, type, place, notes). Use it to move something when the user says "move X to 5".', { eventMatch: S, start: S, endTime: S, date: S, title: S, category: S, place: S, notes: S }, { category: ['Work', 'Meeting', 'Study', 'Training', 'Meal', 'Care', 'Medicine', 'Errand', 'Personal', 'Other'] }, ['eventMatch']),
+  tool('remove_schedule_event', 'Remove an event from the schedule by matching its title (the app asks the user to confirm first).', { eventMatch: S }, ['eventMatch']),
+  tool('list_schedule', 'List the schedule of one day (default today) with every item — routines, events, reminders, medicines — plus free gaps and overlaps. Use before moving things.', { date: S }, []),
+  tool('plan_my_day', 'Plan the day: place the user\'s open tasks into the free gaps between their fixed events and routines, as schedule events. Say what went where.', { date: S, blockMinutes: N }, []),
+  enumTool('im_away', 'The user is going out / away for a while (from-to). Moves the events that need home (or another place) to the nearest free time after the absence, keeps what can be done anywhere, and reports fixed events that clash. Say what moved.', { from: S, to: S, place: S, reason: S, date: S }, { place: ['anywhere', 'home', 'gym', 'office', 'school'] }, ['from', 'to']),
+  // ---- v8: the routine clock ----
+  enumTool('set_routine_clock', 'Set what a routine\'s clock follows: the wake-up time (default for morning), bedtime (default for evening) or a fixed start time. Every step then gets real clock times. Without routineMatch: the morning/evening routine given by period.', { routineMatch: S, period: S, anchor: S, startTime: S }, { anchor: ['wake', 'bed', 'custom'] }, ['anchor']),
+  tool('update_routine_step', 'Edit a routine step: its title, how many minutes it takes, or an explicit start offset (minutes after the routine anchor) to leave a gap. The timeline recalculates every clock time.', { period: S, stepMatch: S, title: S, minutes: N, offsetMinutes: N }, ['stepMatch']),
+  // ---- v8: skincare ----
+  tool('log_skincare', 'Log skincare steps as done (or undone) for today: a period (AM/PM) means every step of it, or name the steps. say a short encouraging line.', { skinPeriod: S, stepIds: A, done: B }, []),
+  tool('list_skincare', 'Show the skincare routine for AM or PM with each step\'s clock time and whether it is done today, plus the streak.', { skinPeriod: S }, []),
 ];
 
 export type AgentToolName =
@@ -396,7 +423,10 @@ export type AgentToolName =
   | 'add_routine' | 'remove_routine_step' | 'save_day_review' | 'set_day_plan' | 'set_habit_detail'
   | 'set_shampoo_cadence' | 'log_workout_set' | 'remove_workout_log' | 'remove_challenge' | 'clear_shopping'
   | 'add_booster' | 'remove_booster' | 'toggle_theme' | 'set_user_name' | 'set_music_volume'
-  | 'stop_focus' | 'share_progress_card' | 'open_capture';
+  | 'stop_focus' | 'share_progress_card' | 'open_capture'
+  // v8
+  | 'add_schedule_event' | 'update_schedule_event' | 'remove_schedule_event' | 'list_schedule' | 'plan_my_day' | 'im_away'
+  | 'set_routine_clock' | 'update_routine_step' | 'log_skincare' | 'list_skincare';
 
 /** Every tool name the model is allowed to call — used to validate model output. */
 export const AGENT_TOOL_NAMES = new Set<string>(AGENT_TOOLS.map((t) => t.name));

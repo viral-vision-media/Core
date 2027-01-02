@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Check, Droplets, Minus, Moon, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { ANCHOR_SUGGESTIONS, OBSTACLE_SUGGESTIONS, intentionSentence, planSentence } from '../utils/habitIntent';
 import { MiniRing } from '../components/Charts';
+import { CounterCard } from '../components/v8/CounterCard';
 import { CoreData, Counter, DailyMetrics, Habit, HabitCategory, HabitFrequency } from '../types/core';
 import { habitMissedPeriods, habitProgress, habitStreak, habitFrequency } from '../utils/recurrence';
 import { formatAge } from '../utils/date';
@@ -657,128 +658,17 @@ export const TrackersView: React.FC<TrackersViewProps> = ({
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {data.counters.map((cnt) => {
-                const displayVal = cnt.kind === 'streak' ? daysBetween(cnt.startedAt) : cnt.value;
-                const progress = cnt.goal ? Math.min(100, (displayVal / cnt.goal) * 100) : 0;
-
-                return (
-                  <div
-                    key={cnt.id}
-                    className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col justify-between gap-4"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">
-                          {cnt.kind === 'streak' ? 'Clean streak' : 'Counter'}
-                        </p>
-                        <h3 className="mt-0.5 text-base font-semibold text-slate-900 dark:text-white">
-                          {cnt.title}
-                        </h3>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteCounter(cnt.id)}
-                        aria-label={`Delete ${cnt.title}`}
-                        className="p-2 rounded-lg text-slate-400 hover:text-rose-600 transition-colors"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-
-                    <div>
-                      <div className="flex items-baseline gap-1.5 font-mono tabular-nums">
-                        <span className="text-4xl font-bold text-slate-900 dark:text-white">
-                          {displayVal}
-                        </span>
-                        <span className="text-sm text-slate-500 dark:text-slate-400">
-                          {cnt.unit}
-                          {cnt.goal ? ` / ${cnt.goal}` : ''}
-                        </span>
-                      </div>
-                      {cnt.goal && (
-                        <div className="mt-2.5 h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-teal-600 dark:bg-teal-400 transition-all"
-                            style={{ width: `${progress}%` }}
-                          />
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      {cnt.kind === 'count' ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => onStepCounter(cnt.id, -cnt.step)}
-                            className="h-11 w-11 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 active:scale-95 transition"
-                            aria-label="Decrease"
-                          >
-                            <Minus className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onStepCounter(cnt.id, cnt.step)}
-                            className="flex-1 h-11 rounded-xl bg-slate-900 dark:bg-teal-500 text-white dark:text-slate-950 font-mono text-sm font-semibold hover:opacity-90 active:scale-95 transition"
-                          >
-                            +{cnt.step}
-                          </button>
-                        </>
-                      ) : (
-                        <p className="flex-1 text-xs text-slate-500 dark:text-slate-400">
-                          Auto-counted since {new Date(cnt.startedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
-                        </p>
-                      )}
-                      {cnt.kind === 'streak' && pendingResetId === cnt.id ? (
-                        <div className="flex items-center gap-1.5">
-                          {resetCountdown > 0 ? (
-                            <span className="text-[11px] font-mono font-bold text-amber-600 dark:text-amber-400 whitespace-nowrap">
-                              Wait {resetCountdown}s
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onResetCounter(cnt.id);
-                                setPendingResetId(null);
-                              }}
-                              className="h-9 px-2.5 rounded-lg bg-rose-600 text-white text-[11px] font-bold whitespace-nowrap"
-                            >
-                              Reset Now
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPendingResetId(null);
-                              setResetCountdown(0);
-                            }}
-                            className="h-9 px-2 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px]"
-                          >
-                            Keep
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (cnt.kind === 'streak') {
-                              setPendingResetId(cnt.id);
-                              setResetCountdown(delaySec);
-                            } else {
-                              onResetCounter(cnt.id);
-                            }
-                          }}
-                          aria-label="Reset counter"
-                          className="h-11 w-11 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 hover:text-slate-900 dark:hover:text-white active:scale-95 transition shrink-0"
-                        >
-                          <RotateCcw className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
+              {data.counters.map((cnt) => (
+                <CounterCard
+                  key={cnt.id}
+                  counter={cnt}
+                  onStep={onStepCounter}
+                  onReset={onResetCounter}
+                  // Quit streaks keep the friction: the card counts down, a second tap breaks the streak.
+                  resetDelaySeconds={cnt.kind === 'streak' ? delaySec : 0}
+                  onDelete={onDeleteCounter}
+                />
+              ))}
             </div>
           )}
         </div>

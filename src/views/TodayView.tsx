@@ -1,4 +1,5 @@
 import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { RoutineTimeline } from '../components/v8/RoutineTimeline';
 import {
   AlarmClock,
   AlertCircle,
@@ -43,7 +44,7 @@ import { LifeWidgets } from '../components/LifeWidgets';
 import { getDailyStoicQuote, getRandomStoicQuote } from '../data/stoic';
 import { BatteryState } from '../hooks/useBattery';
 import { WeatherState } from '../hooks/useWeather';
-import { CaptureLink, CoreData, DailyChecklist, DailyMetrics, Habit, HabitCompletionDetail, NavTab, ProofCategory } from '../types/core';
+import { CaptureLink, CoreData, DailyChecklist, DailyMetrics, Habit, HabitCompletionDetail, NavTab, ProofCategory, Routine, RoutineStep } from '../types/core';
 import { HomeInsightsGrid } from '../components/v5/HomeInsightsGrid';
 import { HabitDetailSheet } from '../components/HabitDetailSheet';
 import { identityVotes, intentionSentence } from '../utils/habitIntent';
@@ -101,6 +102,12 @@ interface TodayViewProps {
   onUpdateDaily: (dateKey: string, patch: Partial<DailyMetrics>) => void;
   onToggleTask: (id: string) => void;
   onToggleRoutineStep: (routineId: string, stepId: string) => void;
+  /** v8: the routine clock — edit steps / the anchor in place and run a routine with timers. */
+  onUpdateRoutineStep?: (routineId: string, stepId: string, patch: Partial<RoutineStep>) => void;
+  onDeleteRoutineStep?: (routineId: string, stepId: string) => void;
+  onAddRoutineStep?: (routineId: string, title: string, minutes: number) => void;
+  onUpdateRoutine?: (routineId: string, patch: Partial<Routine>) => void;
+  onRunRoutine?: (routineId: string) => void;
   onQuickAddTask: (title: string) => void;
   onAddJournalNote: (note: string) => void;
   onNavigate: (tab: NavTab) => void;
@@ -146,6 +153,11 @@ export const TodayView: React.FC<TodayViewProps> = ({
   onUpdateDaily,
   onToggleTask,
   onToggleRoutineStep,
+  onUpdateRoutineStep,
+  onDeleteRoutineStep,
+  onAddRoutineStep,
+  onUpdateRoutine,
+  onRunRoutine,
   onQuickAddTask,
   onAddJournalNote,
   onNavigate,
@@ -1106,57 +1118,24 @@ export const TodayView: React.FC<TodayViewProps> = ({
                     No routines created yet.
                   </p>
                 ) : (
-                  <div className="space-y-4">
-                    {data.routines.map((rtn) => {
-                      const doneCount = rtn.steps.filter((s) => s.done).length;
-                      return (
-                        <div key={rtn.id} className="space-y-1.5">
-                          <div className="flex items-center justify-between text-xs font-mono text-slate-500 dark:text-slate-400">
-                            <span className="font-semibold text-slate-800 dark:text-slate-200">
-                              {rtn.title} ({rtn.period})
-                            </span>
-                            <span className="tabular-nums">
-                              {doneCount}/{rtn.steps.length}
-                            </span>
-                          </div>
-                          <ul className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                            {rtn.steps.map((step) => (
-                              <li key={step.id}>
-                                <button
-                                  type="button"
-                                  onClick={() => onToggleRoutineStep(rtn.id, step.id)}
-                                  className="w-full py-2 flex items-center justify-between gap-3 text-left min-h-[40px]"
-                                >
-                                  <div className="flex items-center gap-3 min-w-0">
-                                    <span
-                                      className={`h-5 w-5 rounded border flex items-center justify-center shrink-0 ${
-                                        step.done
-                                          ? 'bg-emerald-600 border-emerald-600 text-white dark:bg-emerald-500 dark:border-emerald-500 dark:text-slate-950'
-                                          : 'border-slate-300 dark:border-slate-600'
-                                      }`}
-                                    >
-                                      {step.done && <Check className="w-3 h-3 stroke-[2.5]" />}
-                                    </span>
-                                    <span
-                                      className={`text-sm truncate ${
-                                        step.done ? 'line-through text-slate-400' : 'text-slate-800 dark:text-slate-200'
-                                      }`}
-                                    >
-                                      {step.title}
-                                    </span>
-                                  </div>
-                                  <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
-                                    {step.minutes}m
-                                  </span>
-                                </button>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      );
-                    })}
-                  </div>
+                  data.routines.map((rtn) => (
+                    <RoutineTimeline
+                      key={rtn.id}
+                      routine={rtn}
+                      settings={data.settings}
+                      now={now}
+                      onToggleStep={(stepId) => onToggleRoutineStep(rtn.id, stepId)}
+                      onUpdateStep={onUpdateRoutineStep ? (stepId, patch) => onUpdateRoutineStep(rtn.id, stepId, patch) : undefined}
+                      onDeleteStep={onDeleteRoutineStep ? (stepId) => onDeleteRoutineStep(rtn.id, stepId) : undefined}
+                      onAddStep={onAddRoutineStep ? (title, minutes) => onAddRoutineStep(rtn.id, title, minutes) : undefined}
+                      onUpdateRoutine={onUpdateRoutine ? (patch) => onUpdateRoutine(rtn.id, patch) : undefined}
+                      onRun={onRunRoutine ? () => onRunRoutine(rtn.id) : undefined}
+                    />
+                  ))
                 )}
+                <p className="text-[11px] text-slate-400 text-center px-4">
+                  Times follow your {formatHHMM12h(data.settings.wakeTime)} wake-up and {formatHHMM12h(data.settings.bedTime)} bedtime. At each step's time the coach opens a check-in and tells you to start.
+                </p>
               </div>
             )}
 

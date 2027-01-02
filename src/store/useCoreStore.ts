@@ -49,6 +49,9 @@ import { createEmptyData, createSeedData } from '../data/seed';import {
   ReminderOutcome,
   RankLogEntry,
   Routine,
+  RoutineStep,
+  ScheduleEvent,
+  SkincareStep,
   Script,
   ShampooTracker,
   Strictness,
@@ -60,7 +63,9 @@ import { createEmptyData, createSeedData } from '../data/seed';import {
   ScoreSample,
   TrainingSlot,
 } from '../types/core';
-import { addDays, createId, emptyDailyMetrics, toDateKey } from '../utils/date';
+import { addDays, createId, emptyDailyMetrics, parseHHMMToMinutes, toDateKey } from '../utils/date';
+import { pushHistory } from '../utils/counterStats';
+import { seedSkincare } from '../utils/skincare';
 import { buildChallenge, evaluateChallenge, NewChallengeInput } from '../utils/challengeEngine';
 import { captureClock } from '../utils/captures';
 import { now as clockNow, todayKey as clockTodayKey, wall } from '../utils/clock';
@@ -317,6 +322,12 @@ export function normalizeCoreData(input: unknown, fallbackName = 'Friend'): Core
       scoreSamples: parsed.scoreSamples && typeof parsed.scoreSamples === 'object' ? parsed.scoreSamples : {},
       quitPledges: parsed.quitPledges && typeof parsed.quitPledges === 'object' ? parsed.quitPledges : {},
       quitMilestonesSeen: parsed.quitMilestonesSeen && typeof parsed.quitMilestonesSeen === 'object' ? parsed.quitMilestonesSeen : {},
+      // ---- v8 ----
+      schedule: Array.isArray(parsed.schedule) ? parsed.schedule.filter((e) => e && typeof e.title === 'string' && typeof e.start === 'string' && typeof e.date === 'string') : [],
+      // The skincare routine is seeded for everyone (existing installs too) — it is a default the
+      // user can hide or edit, never an empty page.
+      skincare: parsed.skincare && typeof parsed.skincare === 'object' && Array.isArray(parsed.skincare.steps) && parsed.skincare.steps.length ? parsed.skincare : seedSkincare(),
+      routineNudgeLog: parsed.routineNudgeLog && typeof parsed.routineNudgeLog === 'object' ? parsed.routineNudgeLog : {},
     };
   }
 }
@@ -641,6 +652,9 @@ export function useCoreStore() {
       id: createId('cnt'),
       startedAt: now,
       updatedAt: now,
+      // v8: the baseline entry records the value BEFORE the first change, so "+N today" is exact.
+      history: [{ at: now, value: 0 }],
+      best: 0,
     };
     setData((prev) => ({ ...prev, counters: [next, ...prev.counters] }));
   }, []);
@@ -649,9 +663,12 @@ export function useCoreStore() {
     const now = new Date().toISOString();
     setData((prev) => ({
       ...prev,
-      counters: prev.counters.map((c) =>
-        c.id === id ? { ...c, value: Math.max(0, c.value + delta), updatedAt: now } : c
-      ),
+      counters: prev.counters.map((c) => {
+        if (c.id !== id) return c;
+        const value = Math.max(0, c.value + delta);
+        const history = pushHistory(c.history && c.history.length ? c.history : [{ at: c.updatedAt || now, value: c.value }], value, now);
+        return { ...c, value, updatedAt: now, history, best: Math.max(c.best || 0, value) };
+      }),
     }));
   }, []);
 
@@ -660,7 +677,9 @@ export function useCoreStore() {
     setData((prev) => ({
       ...prev,
       counters: prev.counters.map((c) =>
-        c.id === id ? { ...c, value: 0, startedAt: now, updatedAt: now } : c
+        c.id === id
+          ? { ...c, value: 0, startedAt: now, updatedAt: now, history: pushHistory(c.history, 0, now) }
+          : c
       ),
     }));
   }, []);
@@ -806,6 +825,139 @@ export function useCoreStore() {
   const addRoutine = useCallback((routine: Omit<Routine, 'id' | 'lastResetDate'>) => {
     const next: Routine = { ...routine, id: createId('rtn'), lastResetDate: clockTodayKey(), createdAt: clockNow().toISOString(), completions: 0 };
     setData((prev) => ({ ...prev, routines: [...prev.routines, next] }));
+  }, []);
+
+  // ---- v8: the routine clock ----
+  /** v8: edit a routine (title, anchor, start time, weekdays, timed / coach flags). */
+  const updateRoutine = useCallback((routineId: string, patch: Partial<Routine>) => {
+    setData((prev) => ({ ...prev, routines: prev.routines.map((r) => (r.id === routineId ? { ...r, ...patch, id: routineId } : r)) }));
+  }, []);
+
+  /** v8: edit one step (title, minutes, explicit offset, picture). */
+  const updateRoutineStep = useCallback((routineId: string, stepId: string, patch: Partial<RoutineStep>) => {
+    setData((prev) => ({
+      ...prev,
+      routines: prev.routines.map((r) => (r.id === routineId ? { ...r, steps: r.steps.map((s) => (s.id === stepId ? { ...s, ...patch, id: stepId } : s)) } : r)),
+    }));
+  }, []);
+
+  /** v8: move a step to another position (drag-and-drop on the timeline). */
+  const reorderRoutineStep = useCallback((routineId: string, fromIndex: number, toIndex: number) => {
+    setData((prev) => ({
+      ...prev,
+      routines: prev.routines.map((r) => {
+        if (r.id !== routineId) return r;
+        const steps = [...r.steps];
+        const [moved] = steps.splice(fromIndex, 1);
+        if (!moved) return r;
+        steps.splice(Math.max(0, Math.min(steps.length, toIndex)), 0, moved);
+        // A reordered list is sequential again: explicit offsets would scramble the new order.
+        return { ...r, steps: steps.map(({ offsetMinutes: _omit, ...s }) => s as RoutineStep) };
+      }),
+    }));
+  }, []);
+
+  /** v8: the routine was completed start to finish (the "completions" counter on the timeline). */
+  const resetAllRoutines = useCallback(() => {
+    setData((prev) => ({ ...prev, routines: prev.routines.map((r) => ({ ...r, lastResetDate: clockTodayKey(), steps: r.steps.map((s) => ({ ...s, done: false })) })) }));
+  }, []);
+
+  /** v8: remember that the coach opened the forcing check-in for a step today (once per step per day). */
+  const logRoutineNudge = useCallback((dateKey: string, routineId: string, stepId: string) => {
+    setData((prev) => ({ ...prev, routineNudgeLog: { ...(prev.routineNudgeLog || {}), [`${dateKey}:${routineId}:${stepId}`]: clockNow().toISOString() } }));
+  }, []);
+
+  // ---- v8: the smart schedule ----
+  const addScheduleEvent = useCallback((event: Omit<ScheduleEvent, 'id' | 'createdAt'> & { id?: string }) => {
+    const next: ScheduleEvent = { ...event, id: event.id || createId('evt'), createdAt: clockNow().toISOString() };
+    setData((prev) => ({ ...prev, schedule: [next, ...(prev.schedule || [])] }));
+    return next.id;
+  }, []);
+
+  const updateScheduleEvent = useCallback((id: string, patch: Partial<ScheduleEvent>) => {
+    setData((prev) => ({ ...prev, schedule: (prev.schedule || []).map((e) => (e.id === id ? { ...e, ...patch, id } : e)) }));
+  }, []);
+
+  const deleteScheduleEvent = useCallback((id: string) => {
+    setData((prev) => {
+      const gone = (prev.schedule || []).find((e) => e.id === id);
+      const reminders = gone?.reminderId ? prev.reminders.filter((r) => r.id !== gone.reminderId) : prev.reminders;
+      return { ...prev, schedule: (prev.schedule || []).filter((e) => e.id !== id), reminders };
+    });
+  }, []);
+
+  /** v8: mark an event done / undone for one day. */
+  const toggleScheduleDone = useCallback((id: string, dateKey: string = clockTodayKey()) => {
+    playSfx('complete');
+    setData((prev) => ({
+      ...prev,
+      schedule: (prev.schedule || []).map((e) => {
+        if (e.id !== id) return e;
+        const dates = { ...(e.doneDates || {}) };
+        if (dates[dateKey]) delete dates[dateKey];
+        else dates[dateKey] = clockNow().toISOString();
+        return { ...e, doneDates: dates };
+      }),
+    }));
+  }, []);
+
+  /** v8: apply the moves the planner / the coach calculated (each move keeps its original time). */
+  const applyScheduleMoves = useCallback((moves: Array<{ id: string; start: string; end?: string; reason?: string }>) => {
+    setData((prev) => ({
+      ...prev,
+      schedule: (prev.schedule || []).map((e) => {
+        const move = moves.find((m) => m.id === e.id);
+        if (!move) return e;
+        const duration = e.end ? Math.max(5, parseHHMMToMinutes(e.end, 0) - parseHHMMToMinutes(e.start, 0)) : 0;
+        const startMin = parseHHMMToMinutes(move.start, 0);
+        const end = move.end || (duration ? `${String(Math.floor((startMin + duration) / 60)).padStart(2, '0')}:${String((startMin + duration) % 60).padStart(2, '0')}` : e.end);
+        return { ...e, start: move.start, end, movedFrom: { start: e.start, date: e.date } };
+      }),
+    }));
+  }, []);
+
+  // ---- v8: skincare ----
+  const toggleSkincareStep = useCallback((stepId: string, dateKey: string = clockTodayKey()) => {
+    playSfx('pop');
+    setData((prev) => {
+      const state = prev.skincare || seedSkincare();
+      const day = { ...(state.logs?.[dateKey] || {}) };
+      if (day[stepId]) delete day[stepId];
+      else day[stepId] = clockNow().toISOString();
+      return { ...prev, skincare: { ...state, logs: { ...(state.logs || {}), [dateKey]: day } } };
+    });
+  }, []);
+
+  const addSkincareStep = useCallback((step: Omit<SkincareStep, 'id'>) => {
+    setData((prev) => {
+      const state = prev.skincare || seedSkincare();
+      return { ...prev, skincare: { ...state, steps: [...state.steps, { ...step, id: createId('sk') }] } };
+    });
+  }, []);
+
+  const updateSkincareStep = useCallback((stepId: string, patch: Partial<SkincareStep>) => {
+    setData((prev) => {
+      const state = prev.skincare || seedSkincare();
+      return { ...prev, skincare: { ...state, steps: state.steps.map((s) => (s.id === stepId ? { ...s, ...patch, id: stepId } : s)) } };
+    });
+  }, []);
+
+  const deleteSkincareStep = useCallback((stepId: string) => {
+    setData((prev) => {
+      const state = prev.skincare || seedSkincare();
+      // Built-in steps are hidden instead of deleted so "reset" can bring them back.
+      const step = state.steps.find((s) => s.id === stepId);
+      const steps = step?.builtin ? state.steps.map((s) => (s.id === stepId ? { ...s, hidden: true } : s)) : state.steps.filter((s) => s.id !== stepId);
+      return { ...prev, skincare: { ...state, steps } };
+    });
+  }, []);
+
+  /** Bring back every hidden built-in step. */
+  const resetSkincareSteps = useCallback(() => {
+    setData((prev) => {
+      const state = prev.skincare || seedSkincare();
+      return { ...prev, skincare: { ...state, steps: state.steps.map((s) => (s.hidden ? { ...s, hidden: false } : s)) } };
+    });
   }, []);
 
   // Focus Sessions
@@ -2372,6 +2524,22 @@ export function useCoreStore() {
     addRoutineStep,
     deleteRoutineStep,
     addRoutine,
+    // ---- v8 ----
+    updateRoutine,
+    updateRoutineStep,
+    reorderRoutineStep,
+    resetAllRoutines,
+    logRoutineNudge,
+    addScheduleEvent,
+    updateScheduleEvent,
+    deleteScheduleEvent,
+    toggleScheduleDone,
+    applyScheduleMoves,
+    toggleSkincareStep,
+    addSkincareStep,
+    updateSkincareStep,
+    deleteSkincareStep,
+    resetSkincareSteps,
     addReminder,
     toggleReminder,
     deleteReminder,

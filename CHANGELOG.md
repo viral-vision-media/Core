@@ -1,5 +1,54 @@
 # Changelog
 
+## v8.0.0 — the routine clock, a smart schedule, the voice bubble, an alarm that cannot be missed
+
+### The routine clock
+- **Every routine step has a real clock time.** A morning routine is anchored to your wake-up time: with a 6:00 AM wake-up, "Make Bed 2m · Brush Teeth 3m · Hydrate 2m" reads **Make Bed 6:05 – 6:07 AM · Brush Teeth 6:07 – 6:10 AM · Hydrate 6:10 – 6:12 AM**. Change the wake-up time and every step moves with it. Evening routines are placed so the last step ends at bedtime; a routine can also have a fixed start time or no clock at all.
+- **The coach forces the step when its time arrives.** At a step's clock time Core opens a check-in ("Make Bed · 6:05 – 6:07 AM · 2 minutes — do it now, nothing else"), says it out loud, and ticking it off completes the step. Once per step per day, never hours later. A notification reaches you when Core is in the background. Toggle: Settings → *Coach forces each routine step*.
+- **A timeline instead of a list.** Each routine is a clock rail with a live "now" marker, a progress bar for the routine's window, a picture for every step (guessed from its title), the minutes left on the live step, and an in-place editor for the title, the length and a start offset (a gap before a step). Steps can be run with the step-by-step runner and its timers.
+- New coach tools: `set_routine_clock` (anchor a routine to wake-up, bedtime or a fixed time), `update_routine_step`. The coach's snapshot carries the whole **ROUTINE CLOCK** with live status, so it can say "Make Bed is due at 6:05" and never nags about a step that is already done.
+
+### The smart schedule
+- **One picture of the day.** The new *Smart Schedule* page merges the wake alarm, timed routine steps, schedule events, reminders, medicine doses, training slots and custom alarms into one ordered timeline with a 24-hour day bar, a live now-line, free gaps and overlaps.
+- **Events with a place.** Anything with a time — "dentist tomorrow at 10", "meeting at 4" — is an event with a type and a *place* (home, gym, office, school, anywhere). Events can be fixed (never moved) or flexible, can ring like an alarm, and repeat on weekdays.
+- **"I'm going outside."** Tell the coach you are away from 2 to 6 and it moves the things that need home to the nearest free time after you are back, keeps what can be done anywhere, and flags a fixed meeting that clashes — then says what it moved. The same planner is on the page as **I'm away**, with a preview before anything moves.
+- **Plan my day.** Open tasks without a time are placed into the free gaps between your fixed events and routines, as schedule events.
+- New coach tools: `add_schedule_event`, `update_schedule_event`, `remove_schedule_event` (asks first), `list_schedule`, `plan_my_day`, `im_away`. The snapshot carries TODAY SCHEDULE EVENTS, NOW / NEXT and FREE GAPS. 10 events ring a reminder before they start.
+
+### The voice bubble
+- **The coach on every page.** A small draggable orb sits on every page; tap it to start Voice Talk (or a Live Call, by mode), tap again to stop. It shows what the coach is doing — idle, listening (with your live mic level), speaking — and expands into a mini panel with the transcript, the mode switch and stop. It snaps to the nearest edge and remembers where you put it.
+- **Over other apps (Android).** With *Display over other apps* allowed, a native twin of the orb stays on screen while you are in YouTube or any other app. Tap it to open Core straight into a conversation; long-press to hide it. It comes back on the next launch when you left it on. Settings → *Bubble over other apps*.
+
+### An alarm that cannot be missed (Android)
+- **It really rings.** A native ringing service plays Core's own alarm tone on the alarm audio stream with that stream forced to maximum — the ringer and media volume do not matter, and it bypasses Do Not Disturb. The previous alarm volume is restored afterwards. A strong vibration pattern runs with it.
+- **It wakes the screen** and opens Core over the lock screen (full-screen notification with Dismiss and Snooze 5 min).
+- **It does not give up.** Unanswered, it rings for 15 minutes, then re-rings every 5 minutes (three times). A second trigger one minute later catches a dropped exact alarm.
+- **It survives a restart.** Every alarm is stored and put back after a reboot (alarms used to vanish on restart — one way an alarm was silently missed), and again when the exact-alarm permission is granted.
+- **It advances itself.** Repeating alarms move to their next day natively after they ring, so tomorrow's wake-up exists even if Core is never opened again today.
+- Settings → *Never miss the alarm* shows the two permissions it depends on (exact alarms, show over the lock screen) and has a **Ring test** that rings the real alarm in 20 seconds.
+- In the app, the web alarm no longer plays a second sound on top of the native ring; Dismiss and Snooze in the app control the native ring.
+
+### Phone awareness
+- The coach's snapshot now includes the **phone battery** and whether it is charging, so it can warn before the battery gets too low for the alarm.
+- **Charger announcements**: the coach says when the charger is connected, when the battery is full (time to unplug) and when the charger is removed. Toggle in Settings.
+
+### Skincare & hygiene
+- **A real AM / PM regimen** with a picture, a how-to and a clock time for every step (cleanser, toner, vitamin C, moisturizer, SPF in the morning; cleanse, exfoliate, night serum, eye cream, moisturizer at night), a streak, a week strip and photo proofs for the steps that want one. Steps can be added, edited, hidden and reset.
+- Morning steps start after the morning routine ends; evening steps lead up to bedtime.
+- Brush, face wash and the shampoo planner moved here from the Meals page.
+- New coach tools: `log_skincare`, `list_skincare`.
+
+### Counters, growth, meals
+- **Counters explain themselves**: a big number with a goal ring, "+N today", "N to your goal", the best value, a 14-day activity strip and a value history. Every change is recorded.
+- **Growth dashboard** on the Charts page: a 30-day growth score with its direction against the month before, a 12-week heatmap with month labels, personal records (best day, perfect days, active days, level), live streaks and goal rings.
+- **Meals is meals only.** The room / bed / hygiene checklist, brush & face wash and the shampoo planner left the page. Meals can have a **photo** — kept from the AI photo scan or added to a manual entry — and can be saved as a proof photo.
+
+### Smaller
+- The floating voice bar and the bubble hand over to each other; the bubble shows a live badge on the native orb.
+- The desktop sidebar lists the two new pages; the Pages hub shows the schedule count and the skincare streak.
+- The browser smoke test walks the folded sidebar groups (it had stopped matching the sidebar) and the v7 Music page.
+- 27 new tests (422 total).
+
 ## v7.0.1 — fixes from the second pass
 
 - **Photo proofs ask on every path.** Ticking "Brush AM", "Face wash", "Bed made" or "Clean room" on a page now offers the camera too (it only worked when the coach logged it), and the capture sheet has the missing Brush teeth, Face wash, Clean room and Shampoo tiles — the prompted one is pre-selected.

@@ -33,7 +33,7 @@ import { canRecord, hasSttProvider, listen, looksLikeEcho, recordUntil, transcri
 import { currentZone, wall } from '../utils/clock';
 import { coachTimeRule } from '../utils/timeAwareness';
 import { on } from '../utils/appBus';
-import { buildCoachSnapshot } from './snapshot';
+import { buildCoachSnapshot, type SnapshotBattery } from './snapshot';
 import { buildLiveSystemInstruction, buildOpeningCue, buildScreenCue, pageItems, type LiveFocus } from './livePrompt';
 import { PAGE_LABELS, setCoachBridge } from './bridge';
 
@@ -238,6 +238,8 @@ export interface CoachProviderProps {
   data: CoreData;
   store: StoreApi;
   weather: WeatherState;
+  /** v8: phone battery for the snapshot ("72%, charging") so the coach can warn before it dies. */
+  battery?: SnapshotBattery | null;
   activeTab: NavTab;
   onNavigate: (tab: NavTab) => void;
   onToast: (text: string, kind?: ToastKind) => void;
@@ -249,12 +251,14 @@ export interface CoachProviderProps {
  * spoken replies at the app root, so voice keeps running while the user browses any page. The
  * Coach page and the floating mini-bar are pure views over this context.
  */
-export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weather, activeTab, onNavigate, onToast, children }) => {
+export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weather, battery, activeTab, onNavigate, onToast, children }) => {
   // Latest props for callbacks that must never go stale.
   const dataRef = useRef(data);
   dataRef.current = data;
   const weatherRef = useRef(weather);
   weatherRef.current = weather;
+  const batteryRef = useRef<SnapshotBattery | null | undefined>(battery);
+  batteryRef.current = battery;
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
   const activeTabRef = useRef(activeTab);
@@ -358,7 +362,7 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
     return onLocalVoicesChanged(refresh);
   }, []);
 
-  const buildSnapshot = useCallback(() => buildCoachSnapshot(dataRef.current, weatherRef.current), []);
+  const buildSnapshot = useCallback(() => buildCoachSnapshot(dataRef.current, weatherRef.current, batteryRef.current), []);
 
   /** Loads the plain-TS executor once (the same lazy module the text chat has always used). */
   const ensureExecutor = useCallback((): Promise<typeof import('../services/agentExecutor')> => {
@@ -775,6 +779,19 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
   sendMessageRef.current = sendMessage;
 
   const clearError = useCallback(() => setErrorMsg(''), []);
+
+  // v8: other pages hand a request to the coach ("plan my day", "I'm going outside 2–6 pm") and
+  // the user is taken to the Coach page, where the answer (and its tool calls) appear.
+  const onNavigateRef = useRef(onNavigate);
+  onNavigateRef.current = onNavigate;
+  useEffect(
+    () =>
+      on('coachAsk', ({ text }) => {
+        onNavigateRef.current('ai');
+        void sendMessageRef.current(text, null, false);
+      }),
+    []
+  );
   const setPhoto = useCallback((p: { dataUrl: string; base64: string; mimeType: string } | null) => setPhotoState(p), []);
   const pickPhoto = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1115,6 +1132,17 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
         providerStopRef.current = true;
       },
       openCoach: () => onNavigate('ai'),
+      // v8: the voice bubble / native launch action can start and stop a session from any page.
+      startTalk: () => {
+        if (liveOpenRef.current) return;
+        if (!voiceTalkOnRef.current) startVoiceTalk();
+      },
+      stopVoice: () => {
+        if (liveOpenRef.current) stopLive();
+        if (voiceTalkOnRef.current) stopVoiceTalk();
+        stopAISpeech();
+      },
+      isTalking: () => voiceTalkOnRef.current,
     });
     // v7: while a Live session is open the model owns the voice — every text-to-speech line in the
     // app (cues, pop-up scripts, gym lines, reminders…) is routed here instead of playing over it.
@@ -1126,7 +1154,7 @@ export const CoachProvider: React.FC<CoachProviderProps> = ({ data, store, weath
       setCoachBridge(null);
       setLiveVoiceGate(null);
     };
-  }, [liveSendTextCue, onNavigate]);
+  }, [liveSendTextCue, onNavigate, startVoiceTalk, stopLive, stopVoiceTalk, stopAISpeech]);
 
   useEffect(
     () => () => {

@@ -17,8 +17,19 @@ interface CoreDeviceModule {
     openNotificationSettings(): Promise<void>;
     openAppSettings(): Promise<void>;
     getLaunchAction(): Promise<{ action: string | null }>;
-    scheduleWakeAlarm(o: { id: number; at: number; title: string; body: string }): Promise<{ scheduled: boolean; exact?: boolean }>;
+    scheduleWakeAlarm(o: { id: number; at: number; title: string; body: string; time?: string | null; repeatDays?: string | null }): Promise<{ scheduled: boolean; exact?: boolean }>;
     cancelWakeAlarm(o: { id: number }): Promise<void>;
+    isAlarmRinging(): Promise<{ ringing: boolean }>;
+    stopAlarmRing(o?: { id?: number }): Promise<void>;
+    snoozeAlarmRing(o: { id?: number; minutes?: number }): Promise<void>;
+    canUseFullScreenIntent(): Promise<{ can: boolean }>;
+    requestFullScreenIntent(): Promise<void>;
+    hasOverlayPermission(): Promise<{ granted: boolean }>;
+    requestOverlayPermission(): Promise<void>;
+    showVoiceBubble(): Promise<void>;
+    hideVoiceBubble(): Promise<void>;
+    setVoiceBubbleState(o: { listening?: boolean; speaking?: boolean }): Promise<void>;
+    isVoiceBubbleShowing(): Promise<{ showing: boolean }>;
   };
 }
 
@@ -105,19 +116,42 @@ export function openAppSettings(): Promise<void> {
   }, undefined);
 }
 
-/** v3: 'checkin' | 'panic' when a Quick Settings tile launched the app (null on web / after the first read). */
+/** v3: 'checkin' | 'panic' | 'voice' when a Quick Settings tile / the bubble launched the app (null on web / after the first read). */
 export function takeLaunchAction(): Promise<string | null> {
   return call(async (m) => {
     const r = await m.CoreDevice.getLaunchAction();
     const action = r && typeof r.action === 'string' ? r.action : null;
-    return action === 'checkin' || action === 'panic' || action === 'coach' || action === 'today' || action === 'alarm' ? action : null;
+    return action === 'checkin' || action === 'panic' || action === 'coach' || action === 'today' || action === 'alarm' || action === 'voice' ? action : null;
   }, null);
 }
 
-/** v7: one wake-up alarm that opens Core over the lock screen (no-op on the web or without the native plugin). */
-export async function scheduleWakeAlarm(alarm: { id: number; at: number; title: string; body: string }): Promise<boolean> {
+export interface NativeAlarmSpec {
+  id: number;
+  /** Epoch milliseconds of the next occurrence. */
+  at: number;
+  title: string;
+  body: string;
+  /** HH:MM — turns the alarm into a repeating one that advances itself after ringing. */
+  time?: string;
+  /** Weekdays 0 (Sun) … 6 (Sat). Empty = every day. */
+  repeatDays?: number[];
+}
+
+/**
+ * v7/v8: schedule a native alarm that rings on the alarm stream at full volume and opens Core
+ * over the lock screen. Repeating alarms carry their time + weekdays so the native side can move
+ * them to the next day after they ring and restore them after a reboot. No-op on the web.
+ */
+export async function scheduleWakeAlarm(alarm: NativeAlarmSpec): Promise<boolean> {
   return call(async (m) => {
-    const r = await m.CoreDevice.scheduleWakeAlarm(alarm);
+    const r = await m.CoreDevice.scheduleWakeAlarm({
+      id: alarm.id,
+      at: alarm.at,
+      title: alarm.title,
+      body: alarm.body,
+      time: alarm.time ?? null,
+      repeatDays: alarm.repeatDays && alarm.repeatDays.length ? alarm.repeatDays.join(',') : null,
+    });
     return Boolean(r && r.scheduled);
   }, false);
 }
@@ -126,5 +160,73 @@ export async function scheduleWakeAlarm(alarm: { id: number; at: number; title: 
 export function cancelWakeAlarm(id: number): Promise<void> {
   return call(async (m) => {
     await m.CoreDevice.cancelWakeAlarm({ id });
+  }, undefined);
+}
+
+/** v8: true while the native alarm is ringing. */
+export function isAlarmRinging(): Promise<boolean> {
+  return call((m) => m.CoreDevice.isAlarmRinging().then((r) => Boolean(r?.ringing)), false);
+}
+
+/** v8: silence the native ring — called when the user solves the challenge in the app. */
+export function stopAlarmRing(id?: number): Promise<void> {
+  return call(async (m) => {
+    await m.CoreDevice.stopAlarmRing(id === undefined ? {} : { id });
+  }, undefined);
+}
+
+/** v8: silence now, ring again in `minutes`. */
+export function snoozeAlarmRing(minutes: number, id?: number): Promise<void> {
+  return call(async (m) => {
+    await m.CoreDevice.snoozeAlarmRing({ id, minutes });
+  }, undefined);
+}
+
+/** v8: Android 14+ only lets alarm / calling apps show over the lock screen by default. */
+export function canUseFullScreenIntent(): Promise<boolean> {
+  return call((m) => m.CoreDevice.canUseFullScreenIntent().then((r) => Boolean(r?.can)), true);
+}
+
+export function requestFullScreenIntent(): Promise<void> {
+  return call(async (m) => {
+    await m.CoreDevice.requestFullScreenIntent();
+  }, undefined);
+}
+
+// ---- v8: the voice bubble over other apps ----
+
+export function hasOverlayPermission(): Promise<boolean> {
+  return call((m) => m.CoreDevice.hasOverlayPermission().then((r) => Boolean(r?.granted)), false);
+}
+
+/** Opens Settings → "Display over other apps" for Core. */
+export function requestOverlayPermission(): Promise<boolean> {
+  return call(async (m) => {
+    await m.CoreDevice.requestOverlayPermission();
+    return true;
+  }, false);
+}
+
+export function showVoiceBubble(): Promise<boolean> {
+  return call(async (m) => {
+    await m.CoreDevice.showVoiceBubble();
+    return true;
+  }, false);
+}
+
+export function hideVoiceBubble(): Promise<void> {
+  return call(async (m) => {
+    await m.CoreDevice.hideVoiceBubble();
+  }, undefined);
+}
+
+export function isVoiceBubbleShowing(): Promise<boolean> {
+  return call((m) => m.CoreDevice.isVoiceBubbleShowing().then((r) => Boolean(r?.showing)), false);
+}
+
+/** The orb shows a live badge while the mic is open or the coach is speaking. */
+export function setVoiceBubbleState(state: { listening?: boolean; speaking?: boolean }): Promise<void> {
+  return call(async (m) => {
+    await m.CoreDevice.setVoiceBubbleState({ listening: Boolean(state.listening), speaking: Boolean(state.speaking) });
   }, undefined);
 }

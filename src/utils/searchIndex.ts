@@ -38,6 +38,8 @@ export const PAGE_LABELS: Array<{ tab: NavTab; label: string; keywords: string }
   { tab: 'scripts', label: 'Script library', keywords: 'read aloud tts story' },
   { tab: 'timers', label: 'Timers', keywords: 'countdown nap stopwatch' },
   { tab: 'reminders', label: 'Alerts', keywords: 'reminders notifications' },
+  { tab: 'schedule', label: 'Smart schedule', keywords: 'day timeline agenda planner calendar meetings events outside away' },
+  { tab: 'skincare', label: 'Skincare & hygiene', keywords: 'skin care face wash cleanser serum sunscreen spf brush teeth shampoo grooming routine' },
   { tab: 'goals', label: 'Goals', keywords: 'targets milestones' },
   { tab: 'counters', label: 'Counters', keywords: 'tally pages' },
   { tab: 'focus', label: 'Focus', keywords: 'pomodoro deep work timer' },

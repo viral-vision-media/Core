@@ -77,6 +77,15 @@ Underneath it all is a **Discipline Score (0–100)** computed daily from habits
 
 ---
 
+## 🆕 What v8.0 adds — the routine clock, a smart schedule, the voice bubble, an alarm that cannot be missed
+
+- **The routine clock.** Every routine step gets a real clock time from your wake-up: a 6:00 AM wake-up turns "Make Bed 2m · Brush Teeth 3m" into **Make Bed 6:05–6:07 AM · Brush Teeth 6:07–6:10 AM**. At each step's time Core opens a check-in and the coach tells you to start it. A picture for every step, a live now marker, in-place editing. The coach can set it by voice ("anchor my morning routine to bedtime").
+- **The smart schedule.** One timeline for the whole day — wake alarm, routine steps, events, reminders, medicines, training. Anything with a time is an event with a place. Say **"I'm going outside from 2 to 6"** and the coach moves what needs home to a free time, keeps what can be done anywhere and flags a fixed meeting. **Plan my day** fits open tasks into the gaps.
+- **The voice bubble.** A small draggable orb on every page: tap to talk to the coach, tap to stop. On Android, allow *Display over other apps* and the orb stays on screen over YouTube and any other app — tap it and Core opens straight into a conversation.
+- **An alarm that cannot be missed.** Rings on the alarm stream at full volume whatever the phone's volume is, bypasses Do Not Disturb, wakes the screen and opens Core over the lock screen, re-rings every 5 minutes if ignored, is restored after a reboot and advances itself to the next day. Settings → *Never miss the alarm* → **Ring test**.
+- **Skincare & hygiene.** A real AM / PM regimen with pictures, how-tos, clock times, a streak and photo proofs. Brush, face wash and the shampoo planner now live here (Meals is meals only).
+- **Counters that explain themselves** (+N today, goal ring, best, 14-day strip), a **growth dashboard** (30-day trend, 12-week heatmap, records, streaks, goals), **meal photos**, and a coach that knows the battery and announces charger events.
+
 ## 🆕 What v7.0 adds — one voice at a time, a coach that knows the clock
 
 - **One voice at a time.** Every spoken line goes through one controller: a reply takes over, reminders wait their turn and are spoken one after another, short cues play only when the voice is free. During a Live Call nothing is played over the model. Interrupting Live Call now really stops the old turn.

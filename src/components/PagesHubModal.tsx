@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { skincareStreak } from '../utils/skincare';
 import {
   Ban,
   BarChart3,
@@ -6,6 +7,8 @@ import {
   Pill,
   ScrollText,
   Bell,
+  CalendarDays,
+  Sparkles,
   BookOpen,
   Images,
   CheckSquare,
@@ -78,7 +81,9 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
     { id: 'meals', label: 'Macros', icon: Utensils, badge: `${todayProtein}g P` },
     { id: 'gym', label: 'Bed / Home', icon: Dumbbell, badge: '6 modes' },
     { id: 'sleep', label: 'Alarm', icon: Moon, badge: '30m lock' },
-    { id: 'reminders', label: 'Schedule', icon: Bell, badge: `${data.reminders.filter((r) => r.enabled).length}` },
+    { id: 'reminders', label: 'Alerts', icon: Bell, badge: `${data.reminders.filter((r) => r.enabled).length}` },
+    { id: 'schedule', label: 'Smart schedule', icon: CalendarDays, badge: `${(data.schedule || []).length} events` },
+    { id: 'skincare', label: 'Skincare', icon: Sparkles, badge: data.skincare ? `${skincareStreak(data.skincare)}d streak` : 'new' },
     { id: 'habits', label: 'Habits', icon: Flame, badge: `${habitsDone}/${data.habits.length}` },
     { id: 'charts', label: 'Charts', icon: BarChart3, badge: 'Trends' },
     { id: 'settings', label: 'Settings', icon: Settings, badge: 'Limits' },
@@ -216,6 +221,20 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
           subtitle: `${data.reminders.filter((r) => r.enabled).length} active`,
           icon: Bell,
           tint: 'text-indigo-500',
+        },
+        {
+          id: 'schedule',
+          label: 'Smart schedule',
+          subtitle: 'Your day on one line — the coach moves it when plans change',
+          icon: CalendarDays,
+          tint: 'text-teal-500',
+        },
+        {
+          id: 'skincare',
+          label: 'Skincare & hygiene',
+          subtitle: 'AM / PM routine with pictures, times and a streak',
+          icon: Sparkles,
+          tint: 'text-rose-500',
         },
       ],
     },

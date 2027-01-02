@@ -20,6 +20,12 @@ export interface CoachBridge {
   announceSpokenLine(text: string): void;
   /** Open the Coach page (used by the floating bar). */
   openCoach(): void;
+  /** v8: start a hands-free Voice Talk session from anywhere (the bubble, a native launch action). */
+  startTalk(): void;
+  /** v8: end every voice session (Live, Voice Talk, spoken reply). */
+  stopVoice(): void;
+  /** v8: true while Voice Talk is listening. */
+  isTalking(): boolean;
 }
 
 let bridge: CoachBridge | null = null;
@@ -58,4 +64,7 @@ export const PAGE_LABELS: Record<string, string> = {
   medicines: 'Medicines',
   music: 'Music',
   scripts: 'Scripts',
+  // v8
+  schedule: 'Smart schedule',
+  skincare: 'Skincare & hygiene',
 };

@@ -54,6 +54,11 @@ import { getMusicState, next as musicNext, playByRequest, playProcedural, previo
 import { emit, emitWhenReady } from '../utils/appBus';
 import { CARE_PROOF_CATEGORY, hasProofFor } from '../utils/proofPrompts';
 import { habitStreak } from '../utils/recurrence';
+import { buildDayTimeline, defaultPlaceFor, describeAbsence, findConflicts, flexibleTasksForDay, freeSlots, planTasksIntoDay, replanAroundAbsence } from '../utils/schedule';
+import { CATEGORY_DEFAULT_MINUTES } from '../utils/routineIcons';
+import { parseHm as parseHmLocal, toHm as toHmLocal, formatMinutes12h } from '../utils/routineTimeline';
+import { morningRoutineEnd, skincareDoneCount, skincareTimelineLine, skincareTimes } from '../utils/skincare';
+import type { Routine, RoutineStep, ScheduleEvent, ScheduleCategory, SchedulePlace, SkincareStep } from '../types/core';
 import { setMusicVolume } from '../utils/music';
 import { adherence, adherenceLabel, dosesForDate, normalizeHhmmList, stockDaysLeft } from '../utils/medicines';
 import { addDays, createId, emptyDailyMetrics, fromDateKey, keyDiffDays, toDateKey, weekStartKey } from '../utils/date';
@@ -65,6 +70,8 @@ export type StoreApi = ReturnType<typeof useCoreStore>;
 const VALID_TABS = new Set<NavTab>([
   'today', 'discipline', 'quit', 'habits', 'counters', 'tasks', 'routines', 'goals', 'water', 'breathing', 'gym',
   'sleep', 'meals', 'timers', 'reminders', 'ai', 'charts', 'focus', 'journal', 'journey', 'settings', 'medicines', 'music', 'scripts',
+  // v8
+  'schedule', 'skincare',
 ]);
 export { VALID_TABS };
 
@@ -360,6 +367,8 @@ const REMOVAL_THINGS: Record<string, string> = {
   remove_custom_alarm: 'alarm',
   remove_script: 'script',
   remove_routine_step: 'routine step',
+  // v8
+  remove_schedule_event: 'schedule event',
   remove_workout_log: 'workout log',
   remove_challenge: 'challenge',
   remove_booster: 'booster',
@@ -373,7 +382,7 @@ function isRemoval(name: unknown): boolean {
 /** The title/query a removal action was given. */
 function removalQuery(action: AgentAction): string {
   const a = action.args || {};
-  return String(a.titleMatch ?? a.match ?? a.nameMatch ?? a.goalMatch ?? a.bookMatch ?? a.habitMatch ?? a.labelMatch ?? a.stepMatch ?? a.exerciseMatch ?? a.challengeMatch ?? '').trim();
+  return String(a.titleMatch ?? a.match ?? a.nameMatch ?? a.goalMatch ?? a.bookMatch ?? a.habitMatch ?? a.labelMatch ?? a.stepMatch ?? a.exerciseMatch ?? a.challengeMatch ?? a.eventMatch ?? '').trim();
 }
 
 /** Reads like "all" / "everything" / "clear" — a removal that could wipe a whole list. */
@@ -475,6 +484,9 @@ function todayJournal(ctx: Ctx): JournalEntry | undefined {
 // ---- page resolver for navigate_to ----
 
 const PAGE_ROUTES: Array<[RegExp, NavTab]> = [
+  // v8: the smart schedule and skincare come first so "my schedule" never lands on plain reminders.
+  [/\b(schedule|planner|calendar|agenda|day plan|timetable|my day)\b/, 'schedule'],
+  [/\b(skincare|skin care|skin|face wash|grooming|hygiene|beard|hair care|shampoo)\b/, 'skincare'],
   [/\b(quit|addiction|addictive|craving|cravings|sober|smoking|vaping|quit tracker)\b/, 'quit'],
   [/\b(medicines?|meds?|pills?|supplements?|medication|dose|doses)\b/, 'medicines'],
   [/\b(to[\s-]*dos?|tasks?)\b/, 'tasks'],
@@ -516,7 +528,35 @@ const PAGE_NAMES: Record<NavTab, string> = {
   today: 'Today', discipline: 'Discipline', quit: 'Quit', habits: 'Habits', counters: 'Counters', tasks: 'Tasks', routines: 'Routines', goals: 'Goals',
   water: 'Water', breathing: 'Breathing', gym: 'Gym', sleep: 'Sleep', meals: 'Meals', timers: 'Timers', reminders: 'Reminders', ai: 'Coach',
   charts: 'Charts', focus: 'Focus', journal: 'Journal', journey: 'Journey', settings: 'Settings', medicines: 'Medicines', music: 'Music', scripts: 'Scripts',
+  schedule: 'Schedule', skincare: 'Skincare',
 };
+
+// ---- v8: small helpers for the schedule / routine / skincare tools ----
+const SCHEDULE_CATEGORIES: ScheduleCategory[] = ['Wake', 'Routine', 'Meal', 'Work', 'Meeting', 'Study', 'Training', 'Care', 'Medicine', 'Errand', 'Personal', 'Sleep', 'Other'];
+const SCHEDULE_PLACES: SchedulePlace[] = ['anywhere', 'home', 'gym', 'office', 'school'];
+function isScheduleCategory(v: unknown): v is ScheduleCategory {
+  return SCHEDULE_CATEGORIES.includes(v as ScheduleCategory);
+}
+function isSchedulePlace(v: unknown): v is SchedulePlace {
+  return SCHEDULE_PLACES.includes(v as SchedulePlace);
+}
+function guessScheduleCategory(title: string): ScheduleCategory {
+  const t = title.toLowerCase();
+  if (/\b(meeting|call|stand-?up|standup|sync|interview|appointment|dentist|doctor|clinic|vet|class|lecture|therapy)\b/.test(t)) return 'Meeting';
+  if (/\b(study|learn|course|revision|homework|read|reading|practice)\b/.test(t)) return 'Study';
+  if (/\b(gym|workout|train|run|yoga|stretch|exercise|cardio|lift)\b/.test(t)) return 'Training';
+  if (/\b(breakfast|lunch|dinner|snack|meal|eat|food|cook)\b/.test(t)) return 'Meal';
+  if (/\b(medicine|pill|dose|vitamin|supplement)\b/.test(t)) return 'Medicine';
+  if (/\b(skin ?care|face|brush|teeth|shower|shampoo|groom)\b/.test(t)) return 'Care';
+  if (/\b(buy|shop|grocer|errand|pick up|drop|bank|post)\b/.test(t)) return 'Errand';
+  if (/\b(work|code|design|write|report|deep work|focus)\b/.test(t)) return 'Work';
+  return 'Other';
+}
+/** "16:00" → "4:00 PM" for labels. */
+function formatHm(hhmm: string | undefined): string {
+  if (!hhmm) return '';
+  return formatMinutes12h(parseHmLocal(hhmm, 0));
+}
 
 const HANDLERS: Record<AgentToolName, Handler> = {
   // ---- logging ----
@@ -2740,6 +2780,200 @@ const HANDLERS: Record<AgentToolName, Handler> = {
   },
 
   // ---- undo ----
+  // ---- v8: the smart schedule ----
+  add_schedule_event: (ctx) => {
+    const { a, store, today } = ctx;
+    const title = text(a.title, 100);
+    if (!title) return invalid(ctx.name, 'What should I put on the schedule?');
+    const start = toHhmm(a.start);
+    if (!start) return invalid(ctx.name, 'When does it start? Give a time like "16:00" or "4 pm".');
+    const due = a.date === undefined || a.date === null || a.date === '' ? { key: today, label: 'today' } : resolveDueDate(a.date, today);
+    if (!due) return invalid(ctx.name, `I couldn't understand the date "${text(a.date, 40)}".`);
+    const category = isScheduleCategory(a.category) ? a.category : guessScheduleCategory(title);
+    const place = isSchedulePlace(a.place) ? a.place : defaultPlaceFor(category, title);
+    const endRaw = toHhmm(a.endTime);
+    const duration = endRaw && parseHmLocal(endRaw, 0) > parseHmLocal(start, 0) ? parseHmLocal(endRaw, 0) - parseHmLocal(start, 0) : CATEGORY_DEFAULT_MINUTES[category];
+    const id = createId('evt');
+    store.addScheduleEvent({ id, title, start, end: toHmLocal(parseHmLocal(start, 0) + duration), date: due.key, category, place, notes: text(a.notes, 200) || undefined, alarm: bool(a.alarm, false), flexible: !bool(a.fixed, false), createdByAi: true });
+    return mutate(ctx, `Added to the schedule: ${title} ${formatHm(start)}–${toHmLocal(parseHmLocal(start, 0) + duration)} ${due.label} (${category}, ${place})`, `Removed "${title}" from the schedule`, () => store.deleteScheduleEvent(id));
+  },
+  update_schedule_event: (ctx) => {
+    const { a, store, data } = ctx;
+    const found = pick(ctx.name, data.schedule || [], (e) => e.title, a.eventMatch, 'schedule event');
+    if ('failure' in found) return found.failure;
+    const ev = found.item;
+    const patch: Partial<ScheduleEvent> = {};
+    const start = toHhmm(a.start);
+    if (start) patch.start = start;
+    const end = toHhmm(a.endTime);
+    if (end) patch.end = end;
+    if (a.title !== undefined && text(a.title, 100)) patch.title = text(a.title, 100);
+    if (isScheduleCategory(a.category)) patch.category = a.category;
+    if (isSchedulePlace(a.place)) patch.place = a.place;
+    if (a.notes !== undefined) patch.notes = text(a.notes, 200) || undefined;
+    if (a.date !== undefined && a.date !== null && a.date !== '') {
+      const due = resolveDueDate(a.date, ctx.today);
+      if (!due) return invalid(ctx.name, `I couldn't understand the date "${text(a.date, 40)}".`);
+      patch.date = due.key;
+    }
+    if (!Object.keys(patch).length) return invalid(ctx.name, 'What should change — the time, the title, the type or the place?');
+    if (patch.start || patch.end) patch.movedFrom = { start: ev.start, date: ev.date };
+    const before = { ...ev };
+    store.updateScheduleEvent(ev.id, patch);
+    const when = patch.start ? ` to ${formatHm(patch.start)}` : '';
+    return mutate(ctx, `Moved "${patch.title || ev.title}"${when}${patch.date ? ` (${patch.date})` : ''}`, `Put "${ev.title}" back to ${formatHm(ev.start)}`, () => store.updateScheduleEvent(ev.id, { start: before.start, end: before.end, title: before.title, category: before.category, place: before.place, notes: before.notes, date: before.date, movedFrom: before.movedFrom }));
+  },
+  remove_schedule_event: (ctx) => {
+    const { a, store, data } = ctx;
+    const found = pick(ctx.name, data.schedule || [], (e) => e.title, a.eventMatch, 'schedule event');
+    if ('failure' in found) return found.failure;
+    const ev = found.item;
+    store.deleteScheduleEvent(ev.id);
+    return mutate(ctx, `Removed "${ev.title}" from the schedule`, `Restored "${ev.title}"`, () => store.addScheduleEvent({ ...ev }));
+  },
+  list_schedule: (ctx) => {
+    const { data, a, today } = ctx;
+    const due = a.date === undefined || a.date === null || a.date === '' ? { key: today, label: 'today' } : resolveDueDate(a.date, today);
+    if (!due) return invalid(ctx.name, `I couldn't understand the date "${text(a.date, 40)}".`);
+    const dayDate = fromDateKey(due.key);
+    dayDate.setHours(12, 0, 0, 0);
+    const items = buildDayTimeline(data, due.key, dayDate);
+    const conflicts = findConflicts(items);
+    const slots = freeSlots(items, parseHmLocal(data.settings.wakeTime, 0) + 15, parseHmLocal(data.settings.bedTime, 0), 30);
+    const lines = items.map((i) => `${toHmLocal(i.start)}–${toHmLocal(i.end)} ${i.title}${i.done ? ' (done)' : ''} [${i.category}${i.place !== 'anywhere' ? `, ${i.place}` : ''}${i.flexible === false ? ', fixed' : ''}]`);
+    const out = [`Schedule for ${due.key} (24-hour clock):`, ...(lines.length ? lines : ['nothing scheduled yet']), `Free gaps (30+ min): ${slots.length ? slots.map((sl) => `${formatHm(toHmLocal(sl.start))}–${formatHm(toHmLocal(sl.end))}`).join(', ') : 'none'}`, `Overlaps: ${conflicts.length ? conflicts.map((c) => `${c.a.title} / ${c.b.title}`).join('; ') : 'none'}`, `Open tasks without a time: ${flexibleTasksForDay(data, due.key).map((t) => t.title).join(', ') || 'none'}`].join('\n');
+    return ok(ctx.name, `Schedule for ${due.label} listed`, { output: out });
+  },
+  plan_my_day: (ctx) => {
+    const { a, store, data, today } = ctx;
+    const due = a.date === undefined || a.date === null || a.date === '' ? { key: today, label: 'today' } : resolveDueDate(a.date, today);
+    if (!due) return invalid(ctx.name, `I couldn't understand the date "${text(a.date, 40)}".`);
+    const dayDate = fromDateKey(due.key);
+    dayDate.setHours(12, 0, 0, 0);
+    const day = buildDayTimeline(data, due.key, dayDate);
+    const tasks = flexibleTasksForDay(data, due.key).slice(0, 8);
+    if (!tasks.length) return ok(ctx.name, 'Nothing to plan — every task is done or has a time.', { output: 'All open tasks are scheduled or done.' });
+    const block = clamp(a.blockMinutes, 10, 180, 30);
+    const plan = planTasksIntoDay(day, tasks, { wake: parseHmLocal(data.settings.wakeTime, 0), bed: parseHmLocal(data.settings.bedTime, 0), blockMinutes: block });
+    const ids: string[] = [];
+    for (const p of plan) {
+      const id = createId('evt');
+      ids.push(id);
+      store.addScheduleEvent({ id, title: p.title, start: p.start, end: p.end, date: due.key, category: 'Other', place: 'anywhere', notes: 'planned by the coach', createdByAi: true });
+    }
+    const line = plan.map((p) => `${formatHm(p.start)} ${p.title}`).join(', ');
+    return mutate(ctx, `Planned ${plan.length} task${plan.length === 1 ? '' : 's'} into ${due.label}: ${line}`, 'Removed the planned blocks', () => { for (const id of ids) store.deleteScheduleEvent(id); });
+  },
+  im_away: (ctx) => {
+    const { a, store, data, today } = ctx;
+    const from = toHhmm(a.from);
+    const to = toHhmm(a.to);
+    if (!from || !to) return invalid(ctx.name, 'From when until when? Give two times like "14:00" and "18:00".');
+    if (parseHmLocal(to, 0) <= parseHmLocal(from, 0)) return invalid(ctx.name, 'The end of the time away must be after its start.');
+    const due = a.date === undefined || a.date === null || a.date === '' ? { key: today } : resolveDueDate(a.date, today);
+    if (!due) return invalid(ctx.name, `I couldn't understand the date "${text(a.date, 40)}".`);
+    const place = isSchedulePlace(a.place) ? a.place : 'anywhere';
+    const reason = text(a.reason, 40) || (place === 'anywhere' ? 'outside' : place === 'office' ? 'at the office' : place === 'gym' ? 'at the gym' : place === 'school' ? 'at school' : 'at home');
+    const dayDate = fromDateKey(due.key);
+    dayDate.setHours(12, 0, 0, 0);
+    const day = buildDayTimeline(data, due.key, dayDate);
+    const events = (data.schedule || []).filter((e) => e.date <= due.key && (!e.endDate || e.endDate >= due.key));
+    const result = replanAroundAbsence(events, day, { from: parseHmLocal(from, 0), to: parseHmLocal(to, 0), place, reason });
+    const before = result.moves.map((m) => ({ id: m.event.id, start: m.event.start, end: m.event.end, movedFrom: m.event.movedFrom }));
+    store.applyScheduleMoves(result.moves.map((m) => ({ id: m.event.id, start: m.to, reason })));
+    if (data.settings.placeMode !== (place === 'anywhere' ? 'Outside' : place === 'home' ? 'Home' : place === 'office' ? 'Office' : place === 'school' ? 'School' : 'Gym')) {
+      store.updateSettings({ placeMode: place === 'anywhere' ? 'Outside' : place === 'home' ? 'Home' : place === 'office' ? 'Office' : place === 'school' ? 'School' : 'Gym' });
+    }
+    return mutate(ctx, describeAbsence(result).replace(/^./, (c) => c.toUpperCase()), 'Put the moved events back', () => { for (const b of before) store.updateScheduleEvent(b.id, { start: b.start, end: b.end, movedFrom: b.movedFrom }); });
+  },
+  // ---- v8: the routine clock ----
+  set_routine_clock: (ctx) => {
+    const { a, store, data } = ctx;
+    const anchor = a.anchor === 'bed' || a.anchor === 'custom' || a.anchor === 'wake' ? a.anchor : null;
+    if (!anchor) return invalid(ctx.name, 'Anchor to what — wake, bed or a custom start time?');
+    const routines = data.routines || [];
+    let target: Routine | undefined;
+    if (a.routineMatch !== undefined && a.routineMatch !== null && a.routineMatch !== '') {
+      const found = pick(ctx.name, routines, (r) => r.title, a.routineMatch, 'routine');
+      if ('failure' in found) return found.failure;
+      target = found.item;
+    } else {
+      const period = a.period === 'Evening' ? 'Evening' : 'Morning';
+      target = routines.find((r) => r.period === period) || routines[0];
+    }
+    if (!target) return fail(ctx.name, 'not_found', 'There is no routine yet — create one first with add_routine.');
+    const startTime = anchor === 'custom' ? toHhmm(a.startTime) : undefined;
+    if (anchor === 'custom' && !startTime) return invalid(ctx.name, 'A fixed start needs a time like "07:00".');
+    const before = { anchor: target.anchor, startTime: target.startTime };
+    store.updateRoutine(target.id, { anchor, ...(startTime ? { startTime } : {}), timed: true });
+    return mutate(ctx, `${target.title} now follows ${anchor === 'wake' ? 'the wake-up time' : anchor === 'bed' ? 'bedtime' : `a fixed start at ${formatHm(startTime)}`} — every step has a clock time`, 'Restored the previous clock', () => store.updateRoutine(target.id, { anchor: before.anchor, startTime: before.startTime }));
+  },
+  update_routine_step: (ctx) => {
+    const { a, store, data } = ctx;
+    const routines = data.routines || [];
+    const period = a.period === 'Evening' ? 'Evening' : a.period === 'Morning' ? 'Morning' : null;
+    const pool = period ? routines.filter((r) => r.period === period) : routines;
+    const found = pick(ctx.name, pool.flatMap((r) => r.steps.map((s) => ({ routine: r, step: s }))), (x) => x.step.title, a.stepMatch, 'routine step');
+    if ('failure' in found) return found.failure;
+    const { routine, step } = found.item;
+    const patch: Partial<RoutineStep> = {};
+    if (a.title !== undefined && text(a.title, 100)) patch.title = text(a.title, 100);
+    const minutes = num(a.minutes);
+    if (minutes !== undefined) patch.minutes = clamp(minutes, 1, 240, step.minutes);
+    const offset = num(a.offsetMinutes);
+    if (offset !== undefined) patch.offsetMinutes = clamp(offset, 0, 600, 0);
+    if (!Object.keys(patch).length) return invalid(ctx.name, 'What should change — the title, the minutes or the start offset?');
+    const before = { title: step.title, minutes: step.minutes, offsetMinutes: step.offsetMinutes };
+    store.updateRoutineStep(routine.id, step.id, patch);
+    const merged = { ...step, ...patch };
+    return mutate(ctx, `${merged.title}: ${merged.minutes} min${merged.offsetMinutes !== undefined ? `, starts ${merged.offsetMinutes} min after ${routine.period === 'Evening' ? 'the evening anchor' : 'wake-up'}` : ''}`, 'Restored the step', () => store.updateRoutineStep(routine.id, step.id, before));
+  },
+  // ---- v8: skincare ----
+  log_skincare: (ctx) => {
+    const { a, store, data } = ctx;
+    const period = a.skinPeriod === 'PM' ? 'PM' : a.skinPeriod === 'AM' ? 'AM' : null;
+    const state = data.skincare;
+    if (!state) return fail(ctx.name, 'not_found', 'The skincare routine is not set up.');
+    const wanted = Array.isArray(a.stepIds) ? a.stepIds.map((x) => String(x)) : [];
+    const today = ctx.today;
+    let targets: SkincareStep[] = [];
+    if (wanted.length) {
+      // Named steps win; a period, when given, narrows the search to that half of the routine.
+      const pool = period ? state.steps.filter((s) => s.period === period && !s.hidden) : state.steps;
+      for (const w of wanted) {
+        const found = matchAll(pool, (s) => s.title, w);
+        if (found.length) targets.push(found[0]);
+      }
+      if (!targets.length) return fail(ctx.name, 'not_found', `No skincare step matches "${wanted.join(', ')}".`, { candidates: state.steps.filter((s) => !s.hidden).map((s) => s.title).slice(0, 12) });
+    } else if (period) {
+      targets = state.steps.filter((s) => s.period === period && !s.hidden);
+    } else {
+      return invalid(ctx.name, 'Which steps — a period (AM / PM) or the step names?');
+    }
+    const done = bool(a.done, true);
+    const changed: SkincareStep[] = [];
+    for (const step of targets) {
+      const isDone = Boolean(state.logs?.[today]?.[step.id]);
+      if (isDone !== done) {
+        store.toggleSkincareStep(step.id, today);
+        changed.push(step);
+      }
+    }
+    if (!changed.length) return ok(ctx.name, done ? 'Those steps were already logged for today.' : 'Those steps were not logged today.', { output: done ? 'already done' : 'nothing to undo' });
+    const count = skincareDoneCount(data.skincare, today, period || changed[0].period);
+    return mutate(ctx, `${done ? 'Logged' : 'Un-logged'} ${changed.length} skincare step${changed.length === 1 ? '' : 's'}${period ? ` (${period} ${count.done}/${count.total})` : ''}`, 'Undid the skincare change', () => { for (const step of changed) store.toggleSkincareStep(step.id, today); });
+  },
+  list_skincare: (ctx) => {
+    const { data, a, today } = ctx;
+    const state = data.skincare;
+    if (!state) return ok(ctx.name, 'Skincare is not set up.', { output: 'No skincare routine.' });
+    const period = a.skinPeriod === 'PM' ? 'PM' : a.skinPeriod === 'AM' ? 'AM' : null;
+    const steps = state.steps.filter((s) => !s.hidden && (!period || s.period === period));
+    const morningEnd = morningRoutineEnd(data.routines, data.settings.wakeTime);
+    const lines = (['AM', 'PM'] as const).filter((p) => !period || p === period).flatMap((p) => skincareTimes(steps.filter((s) => s.period === p), p, data.settings.wakeTime, data.settings.bedTime, morningEnd).map(({ step, start, end }) => `${p} ${formatHm(toHmLocal(start))}–${formatHm(toHmLocal(end))} ${step.title}${data.skincare?.logs?.[today]?.[step.id] ? ' ✓' : ''}`));
+    const out = [`Skincare ${period || 'AM + PM'}:`, ...lines, skincareTimelineLine(state, today)].join('\n');
+    return ok(ctx.name, `Skincare ${period || 'routine'} listed`, { output: out });
+  },
   undo_last_action: (ctx) => {
     const r = undoLastAction();
     return r || fail(ctx.name, 'not_found', 'Nothing to undo');

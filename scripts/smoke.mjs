@@ -126,7 +126,14 @@ const go = async (name) => {
     await nav.getByRole('button', { name, exact: true }).click({ timeout: 8000 });
   }
 };
-const pages = ['Discipline HQ', 'Quit & Bed Escape', 'AI Voice Coach', 'Habits', 'Counters', 'To-Do Tasks', 'Routines', 'Life Goals', 'Water Intake', 'Meals & Care', 'Medicines', 'Breathing', 'Workout & Yoga', 'Sleep & Alarm', 'Timers & HIIT', 'Reminders', 'Music', 'AI Scripts', 'Charts & Growth', 'Focus Timer', 'Journal', 'Settings & Install'];
+// v8: the sidebar folds its groups — open every folded group first so each page button is visible.
+for (let i = 0; i < 6; i++) {
+  const foldedHeader = nav.locator('button[aria-expanded="false"]').first();
+  if (!(await foldedHeader.count())) break;
+  await foldedHeader.click({ timeout: 3000 }).catch(() => {});
+  await d.waitForTimeout(150);
+}
+const pages = ['Discipline HQ', 'Quit & Bed Escape', 'AI Voice Coach', 'Habits', 'Counters', 'To-Do Tasks', 'Routines', 'Life Goals', 'Water Intake', 'Meals & Care', 'Medicines', 'Breathing', 'Workout & Yoga', 'Sleep & Alarm', 'Timers & HIIT', 'Reminders', 'Music', 'AI Scripts', 'Charts & Growth', 'Focus Timer', 'Journal', 'Settings & Install', 'Smart Schedule', 'Skincare & Hygiene'];
 let visited = 0;
 for (const name of pages) {
   try {
@@ -162,7 +169,8 @@ await d.getByRole('button', { name: 'Add medicine', exact: true }).click({ timeo
 await d.getByRole('dialog', { name: 'Add medicine' }).waitFor({ timeout: 5000 });
 await d.getByRole('button', { name: 'Close', exact: true }).click();
 await go('Music');
-await d.getByText('Procedural mixes', { exact: true }).waitFor({ timeout: 5000 });
+await d.getByRole('heading', { name: 'Music', exact: true }).waitFor({ timeout: 5000 });
+await d.getByRole('heading', { name: /Stations for/ }).first().waitFor({ timeout: 5000 });
 await go('AI Scripts');
 await d.getByRole('button', { name: 'Generate with AI', exact: true }).click({ timeout: 5000 });
 await d.getByRole('dialog', { name: 'Generate script' }).waitFor({ timeout: 5000 });

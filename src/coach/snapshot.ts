@@ -6,12 +6,22 @@ import { activityToText } from '../utils/activity';
 import { v3ContextLines } from '../utils/aiSnapshot';
 import { wall, wallMinutes } from '../utils/clock';
 import { buildReminderTimeline, buildTimeContext, englishWeekday } from '../utils/timeAwareness';
+import { activeRoutineStep, formatRange, nextRoutineStep, routineDueOn, stepTimes, stepStatus, nowMinutes } from '../utils/routineTimeline';
+import { buildDayTimeline, eventsForDay, findConflicts, freeSlots, nowOrNext } from '../utils/schedule';
+import { skincareTimelineLine } from '../utils/skincare';
+import { counterLine } from '../utils/counterStats';
+import { parseHHMMToMinutes } from '../utils/date';
+
+export interface SnapshotBattery {
+  level: number | null;
+  charging: boolean;
+}
 
 /**
  * The coach's live snapshot of the user's day — shared by text chat (/api/agent `contextSummary`)
  * and the Live voice system instruction (v6: moved out of AgentView so both live in the coach provider).
  */
-export function buildCoachSnapshot(data: CoreData, weather: WeatherState): string {
+export function buildCoachSnapshot(data: CoreData, weather: WeatherState, battery?: SnapshotBattery | null): string {
   const today = toDateKey();
   const yesterday = addDays(today, -1);
   const metrics = data.dailyLogs[today] || emptyDailyMetrics();
@@ -20,7 +30,10 @@ export function buildCoachSnapshot(data: CoreData, weather: WeatherState): strin
   const yLog = data.habitLogs[yesterday] || {};
   const doneHabits = data.habits.filter((h) => isHabitComplete(h, hLog[h.id])).length;
   const missedYesterday = data.habits.filter((h) => !isHabitComplete(h, yLog[h.id])).map((h) => h.title);
-  const openTasks = data.tasks.filter((t) => !t.completed).slice(0, 6).map((t) => t.title);
+  const openTasks = data.tasks.filter((t) => !t.completed).slice(0, 6).map((t) => {
+    const diff = t.dueDate ? Math.round((new Date(`${t.dueDate}T12:00:00`).getTime() - new Date(`${today}T12:00:00`).getTime()) / 86400000) : 0;
+    return `${t.title}${t.dueDate ? (diff < 0 ? ` (overdue ${-diff}d)` : diff === 0 ? ' (due today)' : ` (due in ${diff}d)`) : ''}`;
+  });
   const yMissedTasks = data.tasks.filter((t) => !t.completed && t.dueDate === yesterday).map((t) => t.title);
   const todayMealEntries = (data.meals || []).filter((m) => m.date === today);
   const todayCalories = todayMealEntries.reduce((s, m) => s + (m.calories || 0), 0);
@@ -94,7 +107,27 @@ export function buildCoachSnapshot(data: CoreData, weather: WeatherState): strin
     : 'Music library: no uploads yet | procedural mixes available: epic, calm, focus, sleep';
   const scriptLine = (data.scripts || []).length ? `Scripts saved: ${(data.scripts || []).map((x) => `"${x.title}"`).join(', ')}` : 'Scripts saved: none yet (use save_script to write one)';
 
+  // ---- v8: the routine clock, the smart schedule, skincare, battery, counters ----
   const now = wall();
+  const nowMin = nowMinutes(now);
+  const weekday = now.getDay();
+  const routineLines = data.routines
+    .filter((r) => r.timed !== false && r.steps.length && routineDueOn(r, weekday))
+    .map((r) => {
+      const times = stepTimes(r, data.settings);
+      const marked = times.map((t) => `${t.step.title} ${formatRange(t.start, t.end)}${stepStatus(t, nowMin, t.step.done) === 'done' ? ' ✓' : stepStatus(t, nowMin, t.step.done) === 'now' ? ' ← NOW' : stepStatus(t, nowMin, t.step.done) === 'overdue' ? ' ← OVERDUE' : ''}`);
+      return `${r.title} (${r.period}): ${marked.join('; ')}`;
+    });
+  const active = activeRoutineStep(data, now);
+  const upcoming = nextRoutineStep(data, now);
+  const dayItems = buildDayTimeline(data, today, now);
+  const dayEvents = eventsForDay(data.schedule, today, weekday);
+  const nn = nowOrNext(dayItems, nowMin);
+  const gaps = freeSlots(dayItems, Math.max(nowMin, parseHHMMToMinutes(data.settings.wakeTime, 360)), parseHHMMToMinutes(data.settings.bedTime, 1350), 30);
+  const clash = findConflicts(dayItems);
+  const batteryLine = battery && battery.level !== null ? `Phone battery: ${battery.level}%${battery.charging ? ', CHARGING' : battery.level <= 20 ? ', LOW — suggest plugging in' : ''}` : '';
+  const counterText = (data.counters || []).slice(0, 6).map((c) => counterLine(c, today)).join(' | ');
+
   const timeContext = buildTimeContext({ wallMinutes: wallMinutes(now), bedTime: data.settings.bedTime, wakeTime: data.settings.wakeTime, todayKey: today, weekday: englishWeekday(today) });
   const timeline = buildReminderTimeline(data, today, wallMinutes(now), data.settings.missedGraceMinutes ?? 15);
   return [
@@ -122,6 +155,15 @@ export function buildCoachSnapshot(data: CoreData, weather: WeatherState): strin
     `Yesterday (${yesterday}) missed habits: [${missedYesterday.length > 0 ? missedYesterday.join(', ') : 'none!'}] | Yesterday water: ${yMetrics.waterMl}ml | Yesterday missed tasks: [${yMissedTasks.join(', ') || 'none'}]`,
     `7-day habit average: ${avg7Pct}% | 30-day average water: ${avg30Water}ml`,
     `Open tasks: [${openTasks.join('; ')}]`,
+    ...(routineLines.length ? [`ROUTINE CLOCK (real clock times — anchored to the wake-up / bedtime): ${routineLines.join(' || ')}`] : []),
+    active ? `ROUTINE STEP DUE NOW: ${active.step.title} (${formatRange(active.time.start, active.time.end)}${active.minutesLate > 1 ? `, ${active.minutesLate} min late` : ''}) — tell the user to do it now, nothing else.` : upcoming ? `NEXT ROUTINE STEP: ${upcoming.step.title} at ${formatRange(upcoming.time.start, upcoming.time.end)} (in ${upcoming.inMinutes} min)` : '',
+    dayEvents.length ? `TODAY SCHEDULE EVENTS: ${dayEvents.map((e) => `${e.start}${e.end ? `–${e.end}` : ''} ${e.title} [${e.category}, ${e.place || 'anywhere'}${e.flexible === false ? ', fixed' : ''}${e.doneDates?.[today] ? ', done' : ''}]`).join('; ')}` : 'TODAY SCHEDULE EVENTS: none yet — use add_schedule_event when the user mentions anything with a time',
+    `NOW / NEXT: ${nn.current ? `now: ${nn.current.title} (until ${formatRange(nn.current.start, nn.current.end)})` : 'now: free'}${nn.next ? ` | next: ${nn.next.title} at ${formatRange(nn.next.start, nn.next.end)}` : ' | nothing else today'}`,
+    `FREE GAPS today (30+ min): ${gaps.length ? gaps.slice(0, 6).map((g) => `${formatRange(g.start, g.end)}`).join(', ') : 'none'}`,
+    clash.length ? `SCHEDULE OVERLAPS: ${clash.slice(0, 4).map((c) => `${c.a.title} / ${c.b.title}`).join('; ')}` : '',
+    ...(batteryLine ? [batteryLine] : []),
+    data.skincare ? `${skincareTimelineLine(data.skincare, today)} (tools: log_skincare / list_skincare)` : '',
+    counterText ? `Counters: ${counterText}` : '',
     medicinesToText(data.medicines || [], data.medicationLogs, new Date(), today),
     activityToText(data.activitySamples, today),
     musicLine,

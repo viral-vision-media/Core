@@ -14,8 +14,7 @@ import type {
   Reminder,
   ReminderFrequency,
   ReminderOutcome,
-  Task,
-} from '../src/types/core';
+  Task, ScheduleEvent, Routine, RoutineStep } from '../src/types/core';
 import { createEmptyData } from '../src/data/seed';
 import { addDays, createId, emptyDailyMetrics, toDateKey } from '../src/utils/date';
 import { reminderFrequency } from '../src/utils/recurrence';
@@ -280,6 +279,39 @@ class FakeStore {
   }
   deleteChallenge(id: string): void {
     this.set((p) => ({ ...p, challenges: (p.challenges || []).filter((c) => c.id !== id) }));
+  }
+  // ---- v8: the smart schedule, the routine clock and skincare ----
+  addScheduleEvent(event: Omit<ScheduleEvent, 'id' | 'createdAt'> & { id?: string }): string {
+    const item = { ...event, id: event.id || createId('evt'), createdAt: new Date().toISOString() } as ScheduleEvent;
+    this.set((p) => ({ ...p, schedule: [item, ...(p.schedule || [])] }));
+    return item.id;
+  }
+  updateScheduleEvent(id: string, patch: Partial<ScheduleEvent>): void {
+    this.set((p) => ({ ...p, schedule: (p.schedule || []).map((e) => (e.id === id ? { ...e, ...patch, id } : e)) }));
+  }
+  deleteScheduleEvent(id: string): void {
+    this.set((p) => ({ ...p, schedule: (p.schedule || []).filter((e) => e.id !== id) }));
+  }
+  toggleScheduleDone(id: string, dateKey: string): void {
+    this.set((p) => ({ ...p, schedule: (p.schedule || []).map((e) => (e.id === id ? { ...e, doneDates: { ...(e.doneDates || {}), [dateKey]: new Date().toISOString() } } : e)) }));
+  }
+  applyScheduleMoves(moves: Array<{ id: string; start: string; end?: string; reason?: string }>): void {
+    this.set((p) => ({ ...p, schedule: (p.schedule || []).map((e) => { const m = moves.find((x) => x.id === e.id); return m ? { ...e, start: m.start, end: m.end ?? e.end, movedFrom: { start: e.start, date: e.date } } : e; }) }));
+  }
+  updateRoutine(id: string, patch: Partial<Routine>): void {
+    this.set((p) => ({ ...p, routines: p.routines.map((r) => (r.id === id ? { ...r, ...patch, id } : r)) }));
+  }
+  updateRoutineStep(routineId: string, stepId: string, patch: Partial<RoutineStep>): void {
+    this.set((p) => ({ ...p, routines: p.routines.map((r) => (r.id === routineId ? { ...r, steps: r.steps.map((s) => (s.id === stepId ? { ...s, ...patch, id: stepId } : s)) } : r)) }));
+  }
+  toggleSkincareStep(stepId: string, dateKey: string): void {
+    this.set((p) => {
+      const state = p.skincare || { steps: [], logs: {} };
+      const day = { ...(state.logs?.[dateKey] || {}) };
+      if (day[stepId]) delete day[stepId];
+      else day[stepId] = new Date().toISOString();
+      return { ...p, skincare: { ...state, logs: { ...(state.logs || {}), [dateKey]: day } } };
+    });
   }
 }
 

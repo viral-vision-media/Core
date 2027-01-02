@@ -32,7 +32,10 @@ export type NavTab =
   | 'settings'
   | 'medicines'
   | 'music'
-  | 'scripts';
+  | 'scripts'
+  // ---- v8 ----
+  | 'schedule'
+  | 'skincare';
 
 export type StudioSection = 'water' | 'breathing' | 'gym' | 'reps' | 'reminders';
 
@@ -176,6 +179,68 @@ export interface Counter {
   kind: 'count' | 'streak';
   startedAt: string; // used for streak/quit counters
   updatedAt: string;
+  /** v8: short emoji/picture key shown on the big counter card (see `counterIconFor`). */
+  icon?: string;
+  /** v8: the last ~90 changes (newest last) — powers the sparkline and the "today +N" line. */
+  history?: Array<{ at: string; value: number }>;
+  /** v8: best value ever reached (for streak counters: longest streak). */
+  best?: number;
+}
+
+// ---- v8: the smart schedule ----
+
+/**
+ * Where an event has to happen. `home` events (make the bed, tidy the room, skincare) cannot be
+ * done while the user is out, so the AI moves them when the user says "I'm going outside".
+ */
+export type SchedulePlace = 'home' | 'anywhere' | 'gym' | 'office' | 'school';
+
+export type ScheduleCategory =
+  | 'Wake'
+  | 'Routine'
+  | 'Meal'
+  | 'Work'
+  | 'Meeting'
+  | 'Study'
+  | 'Training'
+  | 'Care'
+  | 'Medicine'
+  | 'Errand'
+  | 'Personal'
+  | 'Sleep'
+  | 'Other';
+
+export interface ScheduleEvent {
+  id: string;
+  title: string;
+  /** HH:MM, 24-hour storage. */
+  start: string;
+  /** HH:MM. Missing = the default length of the category (30 min for a meeting, …). */
+  end?: string;
+  /** First day (YYYY-MM-DD). */
+  date: string;
+  /** Last day for a multi-day / repeating block. Missing = `date`. */
+  endDate?: string;
+  /** Weekdays (0 = Sunday … 6 = Saturday). Empty = every day between date and endDate. */
+  repeatDays?: number[];
+  category: ScheduleCategory;
+  place: SchedulePlace;
+  notes?: string;
+  /** The coach may move this event when the day changes (default true). Fixed events (a meeting) stay. */
+  flexible?: boolean;
+  /** Ring like an alarm at the start time (default false — a reminder is enough). */
+  alarm?: boolean;
+  /** Minutes before the start to remind (default 10; 0 = at the start). */
+  remindBefore?: number;
+  /** ISO of completion (per date key in `doneDates`). */
+  doneDates?: Record<string, string>;
+  /** v8: created by the coach. */
+  createdByAi?: boolean;
+  /** Set when the coach moved the event, with the original time for the undo. */
+  movedFrom?: { start: string; date: string };
+  createdAt: string;
+  /** The reminder the app keeps in sync for this event (so the Reminders page shows it too). */
+  reminderId?: string;
 }
 
 export interface Task {
@@ -207,12 +272,29 @@ export interface Goal {
   createdAt?: string;
 }
 
+/** v8: icon key for a routine / skincare step (see `stepIconFor` in utils/routineIcons.ts). */
+export type StepIcon =
+  | 'bed' | 'brush' | 'water' | 'shower' | 'skincare' | 'sunlight' | 'walk' | 'run'
+  | 'gym' | 'yoga' | 'meditate' | 'read' | 'journal' | 'clean' | 'food' | 'sleep'
+  | 'study' | 'work' | 'music' | 'phone' | 'vitamins' | 'stretch' | 'breathe' | 'generic';
+
 export interface RoutineStep {
   id: string;
   title: string;
   minutes: number;
   done: boolean;
+  /**
+   * v8: minutes after the routine's anchor (wake-up for a morning routine) when this step starts.
+   * When missing, the step simply follows the previous one (sequential), so older routines keep
+   * working and get clock times for free.
+   */
+  offsetMinutes?: number;
+  /** v8: optional picture for the step card. Guessed from the title when missing. */
+  icon?: StepIcon;
 }
+
+/** v8: what a routine's clock is anchored to. Morning routines default to the wake-up time, evening ones end at bedtime. */
+export type RoutineAnchor = 'wake' | 'bed' | 'custom';
 
 export interface Routine {
   id: string;
@@ -224,6 +306,16 @@ export interface Routine {
   createdAt?: string;
   /** v5: how many times every step was completed — the "I actually use this" counter. */
   completions?: number;
+  /** v8: the clock anchor. Missing = `wake` for Morning and `bed` for Evening routines. */
+  anchor?: RoutineAnchor;
+  /** v8: fixed start time (HH:MM) when `anchor` is `custom`. */
+  startTime?: string;
+  /** v8: when false the routine has no clock (plain checklist). Default true — the clock is the point of v8. */
+  timed?: boolean;
+  /** v8: the coach opens a forcing check-in at each step's time (default true). */
+  coach?: boolean;
+  /** v8: weekdays the routine is for (0 = Sunday … 6 = Saturday). Empty = every day. */
+  repeatDays?: number[];
 }
 
 export type MealType = 'Breakfast' | 'Lunch' | 'Dinner' | 'Snack';
@@ -239,6 +331,8 @@ export interface MealEntry {
   fatGrams?: number;
   aiSummary?: string;
   time: string; // HH:MM 24h storage
+  /** v8: a small photo of the meal (downscaled JPEG data URL kept inline — it is a thumbnail, the proof vault has the full one). */
+  photoDataUrl?: string;
 }
 
 export interface DailyChecklist {
@@ -357,6 +451,41 @@ export interface ProofPhoto {
 export interface ShampooTracker {
   washDates: string[]; // YYYY-MM-DD sorted desc
   targetEveryDays: number; // e.g., 2, 3, or 4 days
+}
+
+// ---- v8: skincare (and the hygiene that belongs with it) ----
+
+export type SkincarePeriod = 'AM' | 'PM';
+
+export interface SkincareStep {
+  id: string;
+  title: string;
+  /** Picture key (`StepIcon`), e.g. `skincare`, `brush`, `shower`. */
+  icon?: StepIcon;
+  period: SkincarePeriod;
+  /** HH:MM — when the step belongs in the day (AM steps are anchored to the wake-up time). */
+  time?: string;
+  /** How long the step takes (seconds). */
+  seconds?: number;
+  /** Short how-to shown under the title. */
+  hint?: string;
+  /** A photo proof is offered when the step is ticked (face wash, …). */
+  photo?: boolean;
+  /** Built-in step (cannot be deleted, can be hidden). */
+  builtin?: boolean;
+  hidden?: boolean;
+  /** Optional product name ("Niacinamide 10%"). */
+  product?: string;
+}
+
+/** dateKey → stepId → ISO time the step was done. */
+export type SkincareLogs = Record<string, Record<string, string>>;
+
+export interface SkincareState {
+  steps: SkincareStep[];
+  logs: SkincareLogs;
+  /** Once the default routine was seeded so an empty state is never re-seeded over the user's edits. */
+  seeded?: boolean;
 }
 
 export interface BookReadingLog {
@@ -1034,6 +1163,19 @@ export interface UserSettings {
   sfx?: boolean;
   /** v5: sound-effects volume 0..1 (default 0.6). */
   sfxVolume?: number;
+  // ---- v8 ----
+  /** v8: the coach opens a forcing check-in when a timed routine step starts (default true). */
+  routineNudge?: boolean;
+  /** v8: show the floating voice bubble on every page (default true). */
+  voiceBubble?: boolean;
+  /** v8: Android "draw over other apps" bubble that stays while other apps are open (default false until granted). */
+  voiceBubbleOverlay?: boolean;
+  /** v8: speak charger events — connected, full, removed (default true). */
+  chargerAnnouncements?: boolean;
+  /** v8: the coach may move flexible schedule events when the day changes (default true). */
+  smartSchedule?: boolean;
+  /** v8: daily "what's next" briefing at wake-up (default true). */
+  dayBriefing?: boolean;
 }
 
 export interface CoreData {
@@ -1111,6 +1253,13 @@ export interface CoreData {
   habitDetails?: Record<string, HabitCompletionDetail>;
   /** ISO of the last time a challenge milestone fanfare played (so it plays once). */
   lastChallengeCelebration?: string;
+  // ---- v8 ----
+  /** v8: the smart schedule — events the user or the coach placed on the day. */
+  schedule?: ScheduleEvent[];
+  /** v8: the skincare routine and its logs. */
+  skincare?: SkincareState;
+  /** v8: `${dateKey}:${routineId}:${stepId}` → ISO — when a routine step's forcing check-in was opened. */
+  routineNudgeLog?: Record<string, string>;
 }
 
 /** v5: data shape version written by this release. */
