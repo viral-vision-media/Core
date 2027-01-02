@@ -72,6 +72,11 @@ import {
 import { aiRequest } from '../services/ai';
 import { useNow } from '../hooks/useAgentExecutor';
 import { HomeV2Widgets } from '../components/HomeV2Widgets';
+import { ShowerAdvisorCard } from '../components/v9/ShowerAdvisorCard';
+import { emitWhenReady } from '../utils/appBus';
+import { CoachInitiativeCard } from '../components/v9/CoachInitiativeCard';
+import { LifeCommandCard } from '../components/v9/LifeCommandCard';
+import { emit } from '../utils/appBus';
 import { ROOM_CARE_FIELDS } from '../utils/discipline';
 import { zoneLabel } from '../utils/clock';
 import { LiveStatsStrip } from '../components/v5/LiveStatsStrip';
@@ -120,6 +125,8 @@ interface TodayViewProps {
   onOpenPanic?: () => void;
   onToggleBooster?: (dateKey: string, boosterId: string) => void;
   onToggleCare?: (dateKey: string, field: keyof DailyChecklist) => void;
+  /** v9: undo something the coach did on its own. */
+  onUndoCoachInitiative?: (logId: string) => void;
   onSetBedStatus?: (inBedNow: boolean) => void;
   onOpenBedEscape?: () => void;
   /** v2: log a medicine dose straight from the Home widget. */
@@ -168,6 +175,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
   onOpenPanic,
   onToggleBooster,
   onToggleCare,
+  onUndoCoachInitiative,
   onSetBedStatus,
   onOpenBedEscape,
   now: nowProp,
@@ -528,7 +536,11 @@ export const TodayView: React.FC<TodayViewProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => onNavigate('ai')}
+                  onClick={() => {
+                    // v9: really start the voice coach (native bubble on Android) and open its page.
+                    emitWhenReady('voiceStart', {});
+                    onNavigate('ai');
+                  }}
                   className="h-12 px-5 rounded-2xl bg-teal-500 hover:bg-teal-400 text-slate-950 font-bold text-xs sm:text-sm inline-flex items-center gap-2 active:scale-95 transition whitespace-nowrap shrink-0"
                 >
                   <Mic className="w-4 h-4" />
@@ -693,6 +705,15 @@ export const TodayView: React.FC<TodayViewProps> = ({
       {/* v5: Core Index candles + live today stats + catch-up for missed items */}
       <LiveStatsStrip data={data} todayKey={selectedDate} onLogOutcome={onLogReminderOutcome} onNavigate={onNavigate} />
 
+      {/* v9: the Life Command Center — six areas, one lever */}
+      <LifeCommandCard data={data} onNavigate={(tab) => onNavigate(tab as NavTab)} onAskStrategist={(text) => emit('coachAsk', { text })} onSpeak={(text) => void onSpeakBriefing(text)} />
+
+      {/* v9: weather-aware shower advisor + the coach's own activity */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+        <ShowerAdvisorCard data={data} weather={weather} onLogBath={() => { if (!careCheck.bath) onToggleCare?.(todayKey, 'bath'); }} onAskCoach={(text) => void onSpeakBriefing(text)} />
+        <CoachInitiativeCard data={data} onUndo={onUndoCoachInitiative} onNavigate={onNavigate} onOpenSettings={() => onNavigate('settings')} />
+      </div>
+
       {/* Autonomous Smart AI Decision Bar (Time + Weather + 10-Day Progression) */}
       <section className="rounded-3xl bg-white dark:bg-[#101722] border border-slate-200 dark:border-slate-800 p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1 min-w-0">
@@ -798,7 +819,10 @@ export const TodayView: React.FC<TodayViewProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => onNavigate('gym')}
+            onClick={() => {
+              emitWhenReady('gymLaunch', { exerciseId: null, autoStart: true });
+              onNavigate('gym');
+            }}
             className="h-11 rounded-2xl bg-slate-900 dark:bg-emerald-500 text-white dark:text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-2 hover:opacity-90 active:scale-95 transition whitespace-nowrap"
           >
             Start Workout Coach <ArrowRight className="w-3.5 h-3.5" />
@@ -887,7 +911,10 @@ export const TodayView: React.FC<TodayViewProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => onNavigate('breathing')}
+            onClick={() => {
+              emitWhenReady('breathingLaunch', { patternIdx: 0, cycles: 8, autoStart: true });
+              onNavigate('breathing');
+            }}
             className="h-11 rounded-2xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold inline-flex items-center justify-center gap-2 active:scale-95 transition whitespace-nowrap"
           >
             Start 2m Breath <ArrowRight className="w-3.5 h-3.5" />

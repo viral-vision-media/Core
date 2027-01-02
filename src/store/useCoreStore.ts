@@ -4,6 +4,9 @@ import { createEmptyData, createSeedData } from '../data/seed';import {
   BedEscapeState,
   BodyMeasurement,
   BookEntry,
+  BookPagePhoto,
+  CoachLogEntry,
+  WaterDrink,
   ChallengeState,
   Challenge,
   ChallengeDayStatus,
@@ -623,7 +626,7 @@ export function useCoreStore() {
   }, []);
 
   // Hard 6L (6000 ml) safety lock on water intake
-  const addWater = useCallback((dateKey: string, amountMl: number) => {
+  const addWater = useCallback((dateKey: string, amountMl: number, atIso?: string) => {
     playSfx('water');
     // v5.2: reaching the day's water goal gets its own fanfare
     {
@@ -633,13 +636,55 @@ export function useCoreStore() {
     }
     setData((prev) => {
       const current = prev.dailyLogs[dateKey] || emptyDailyMetrics();
-      const nextWater = Math.min(MAX_WATER_ML, Math.max(0, current.waterMl + amountMl));
+      const amount = Math.max(0, Math.round(amountMl));
+      const nextWater = Math.min(MAX_WATER_ML, Math.max(0, current.waterMl + amount));
+      // v9: every drink keeps its time, so the coach learns WHEN the user drinks and can
+      // schedule the next reminder into the real gap instead of a fixed interval.
+      const parsedAt = atIso ? new Date(atIso) : null;
+      const drink: WaterDrink = { at: parsedAt && !Number.isNaN(parsedAt.getTime()) ? parsedAt.toISOString() : clockNow().toISOString(), ml: amount };
+      const dayLog = [...(prev.waterLog?.[dateKey] || [])];
+      const last = dayLog[dayLog.length - 1];
+      // Taps within the same minute merge into one drink (quick +250 +250 = one 500 ml drink).
+      if (last && Math.abs(new Date(last.at).getTime() - new Date(drink.at).getTime()) < 60_000) {
+        dayLog[dayLog.length - 1] = { ...last, ml: last.ml + amount };
+      } else {
+        dayLog.push(drink);
+        dayLog.sort((x, y) => x.at.localeCompare(y.at));
+      }
       return {
         ...prev,
         dailyLogs: {
           ...prev.dailyLogs,
-          [dateKey]: { ...current, waterMl: nextWater },
+          [dateKey]: { ...current, waterMl: nextWater, waterLog: dayLog },
         },
+        waterLog: { ...(prev.waterLog || {}), [dateKey]: dayLog },
+      };
+    });
+  }, []);
+
+  /** v9: reset a day's water (total and drink timeline). */
+  const resetWater = useCallback((dateKey: string) => {
+    setData((prev) => {
+      const current = prev.dailyLogs[dateKey] || emptyDailyMetrics();
+      const waterLog = { ...(prev.waterLog || {}) };
+      delete waterLog[dateKey];
+      return { ...prev, dailyLogs: { ...prev.dailyLogs, [dateKey]: { ...current, waterMl: 0, waterLog: [] } }, waterLog };
+    });
+  }, []);
+
+  /** v9: remove one drink from the log (swipe-to-undo on the water timeline). */
+  const removeWaterDrink = useCallback((dateKey: string, at: string) => {
+    setData((prev) => {
+      const dayLog = (prev.waterLog?.[dateKey] || []).filter((d) => d.at !== at);
+      const removed = (prev.waterLog?.[dateKey] || []).find((d) => d.at === at);
+      const current = prev.dailyLogs[dateKey] || emptyDailyMetrics();
+      return {
+        ...prev,
+        dailyLogs: {
+          ...prev.dailyLogs,
+          [dateKey]: { ...current, waterMl: Math.max(0, current.waterMl - (removed?.ml || 0)), waterLog: dayLog },
+        },
+        waterLog: { ...(prev.waterLog || {}), [dateKey]: dayLog },
       };
     });
   }, []);
@@ -1344,7 +1389,7 @@ export function useCoreStore() {
   }, []);
 
   const markReminderTriggered = useCallback((id: string) => {
-    const now = new Date().toISOString();
+    const now = clockNow().toISOString();
     setData((prev) => ({
       ...prev,
       reminders: prev.reminders.map((r) =>
@@ -1354,7 +1399,7 @@ export function useCoreStore() {
   }, []);
 
   const snoozeReminder = useCallback((id: string, minutes = 10) => {
-    const until = new Date(Date.now() + minutes * 60000).toISOString();
+    const until = new Date(clockNow().getTime() + minutes * 60000).toISOString();
     setData((prev) => ({
       ...prev,
       reminders: prev.reminders.map((r) =>
@@ -2080,6 +2125,60 @@ export function useCoreStore() {
     }));
   }, []);
 
+  // ---- v9: Book Studio (page photos, chapters, e-books, coach notes) ----
+  /** Edit any book field (title, pages, chapters, reading position of an e-book…). */
+  const updateBook = useCallback((bookId: string, patch: Partial<BookEntry>) => {
+    setData((prev) => ({
+      ...prev,
+      books: (prev.books || []).map((b) => {
+        if (b.id !== bookId) return b;
+        const merged: BookEntry = { ...b, ...patch, id: bookId };
+        if (patch.currentPage !== undefined || patch.totalPages !== undefined) merged.completed = merged.currentPage >= merged.totalPages;
+        return merged;
+      }),
+    }));
+  }, []);
+
+  const addBookPage = useCallback((bookId: string, page: Omit<BookPagePhoto, 'id' | 'createdAt'>) => {
+    const entry: BookPagePhoto = { ...page, id: createId('pg'), createdAt: clockNow().toISOString() };
+    setData((prev) => ({
+      ...prev,
+      books: (prev.books || []).map((b) => (b.id === bookId ? { ...b, pages: [...(b.pages || []), entry] } : b)),
+    }));
+    return entry.id;
+  }, []);
+
+  const updateBookPage = useCallback((bookId: string, pageId: string, patch: Partial<BookPagePhoto>) => {
+    setData((prev) => ({
+      ...prev,
+      books: (prev.books || []).map((b) => (b.id === bookId ? { ...b, pages: (b.pages || []).map((pg) => (pg.id === pageId ? { ...pg, ...patch } : pg)) } : b)),
+    }));
+  }, []);
+
+  const removeBookPage = useCallback((bookId: string, pageId: string) => {
+    setData((prev) => ({
+      ...prev,
+      books: (prev.books || []).map((b) => (b.id === bookId ? { ...b, pages: (b.pages || []).filter((pg) => pg.id !== pageId) } : b)),
+    }));
+  }, []);
+
+  // ---- v9: the coach's own initiatives (logged so nothing repeats) ----
+  const logCoachInitiative = useCallback((entry: Omit<CoachLogEntry, 'id'>) => {
+    const next: CoachLogEntry = { ...entry, id: createId('cch') };
+    setData((prev) => ({ ...prev, coachLog: [next, ...(prev.coachLog || [])].slice(0, 200) }));
+    return next.id;
+  }, []);
+
+  /** Undo: deletes the reminder the coach created (if any) and forgets the log entry. */
+  const undoCoachInitiative = useCallback((logId: string) => {
+    const entry = dataRef.current.coachLog?.find((e) => e.id === logId);
+    setData((prev) => ({
+      ...prev,
+      reminders: entry?.reminderId ? prev.reminders.filter((r) => r.id !== entry.reminderId) : prev.reminders,
+      coachLog: (prev.coachLog || []).filter((e) => e.id !== logId),
+    }));
+  }, []);
+
   // Multi-Alarm System with Custom Song + Loudness Overdrive
   const addCustomAlarm = useCallback(
     (alarm: Omit<CustomAlarm, 'id'>) => {
@@ -2506,6 +2605,8 @@ export function useCoreStore() {
     toggleHabit,
     updateDailyMetrics,
     addWater,
+    resetWater,
+    removeWaterDrink,
     addWorkoutMinutes,
     addCounter,
     stepCounter,
@@ -2666,6 +2767,13 @@ export function useCoreStore() {
     renewQuitPledge,
     celebrateQuitMilestones,
     removePrebuiltItems,
+    // v9
+    updateBook,
+    addBookPage,
+    updateBookPage,
+    removeBookPage,
+    logCoachInitiative,
+    undoCoachInitiative,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [data]

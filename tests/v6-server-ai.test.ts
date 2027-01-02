@@ -317,8 +317,8 @@ describe('v6 agent prompt', () => {
 // E4. The shared JSON endpoint specs
 // ---------------------------------------------------------------------------
 describe('v6 shared JSON endpoint specs', () => {
-  it('covers exactly the eleven device-only paths and each has a prompt, a system line and a parser', () => {
-    const paths = ['/api/coach/checkin', '/api/medicine/analyze', '/api/script/generate', '/api/coach/plan-day', '/api/coach/quit-review', '/api/coach/phone-review', '/api/coach/lines-batch', '/api/coach/initiative', '/api/coach/weekly-review', '/api/workout/plan', '/api/goal/breakdown'];
+  it('covers exactly the fourteen device-only paths and each has a prompt, a system line and a parser', () => {
+    const paths = ['/api/coach/checkin', '/api/medicine/analyze', '/api/script/generate', '/api/coach/plan-day', '/api/coach/quit-review', '/api/coach/phone-review', '/api/coach/lines-batch', '/api/coach/initiative', '/api/coach/weekly-review', '/api/workout/plan', '/api/goal/breakdown', '/api/books/guide', '/api/books/ask', '/api/coach/autopilot'];
     for (const p of paths) {
       assert.ok(isJsonEndpoint(p), p);
       const spec = JSON_ENDPOINTS[p];
@@ -327,7 +327,7 @@ describe('v6 shared JSON endpoint specs', () => {
       assert.ok(typeof spec.buildPrompt === 'function' && typeof spec.parse === 'function');
       assert.ok(schemaFor(spec, { keys: ['a'] }) === null || typeof schemaFor(spec, { keys: ['a'] }) === 'object', `${p} schema`);
     }
-    assert.equal(Object.keys(JSON_ENDPOINTS).length, 11);
+    assert.equal(Object.keys(JSON_ENDPOINTS).length, 14);
     assert.equal(isJsonEndpoint('/api/agent'), false);
   });
 

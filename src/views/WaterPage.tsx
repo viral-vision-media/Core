@@ -1,14 +1,21 @@
 import React, { useMemo, useState } from 'react';
-import { Bell, Droplets, Minus, RotateCcw, ShieldCheck, Sparkles } from 'lucide-react';
+import { Bell, Clock3, Droplets, Minus, RotateCcw, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { BarChart } from '../components/Charts';
 import { CoreData, MAX_WATER_ML, Reminder } from '../types/core';
 import { playWaterPourSfx, unlockAudio } from '../utils/audio';
 import { emptyDailyMetrics, formatHHMM12h, formatWeekdayShort, getLastNDays, toDateKey } from '../utils/date';
+import { drinksOn, hydrationInsight, hydrationPattern, minutesOf } from '../utils/hydration';
+import { instantAtWall, wallMinutes } from '../utils/clock';
+import { formatMinutes12h } from '../utils/routineTimeline';
 
 interface WaterPageProps {
   data: CoreData;
-  onAddWater: (dateKey: string, amountMl: number) => void;
+  onAddWater: (dateKey: string, amountMl: number, atIso?: string) => void;
   onResetWater: (dateKey: string) => void;
+  /** v9: remove one drink from the timeline. */
+  onRemoveDrink?: (dateKey: string, at: string) => void;
+  /** v9: jump to the reminders page. */
+  onOpenReminders?: () => void;
   onToggleReminder: (id: string) => void;
   onAddWaterReminder: () => void;
 }
@@ -17,12 +24,21 @@ export const WaterPage: React.FC<WaterPageProps> = ({
   data,
   onAddWater,
   onResetWater,
+  onRemoveDrink,
+  onOpenReminders,
   onToggleReminder,
   onAddWaterReminder,
 }) => {
+
   const [pourKey, setPourKey] = useState(0);
   const [lockNotice, setLockNotice] = useState('');
   const todayKey = toDateKey();
+  // v9: the drink timeline + the pattern the coach learns from it
+  const liveMin = wallMinutes();
+  const drinks = drinksOn(data.waterLog, todayKey);
+  const pattern = useMemo(() => hydrationPattern(data.waterLog, todayKey, liveMin), [data.waterLog, todayKey, liveMin]);
+  const [backfill, setBackfill] = useState('12:00');
+  const [backfillMl, setBackfillMl] = useState(250);
   const metrics = data.dailyLogs[todayKey] || emptyDailyMetrics();
   const goal = Math.min(MAX_WATER_ML, Math.max(500, data.settings.waterGoalMl));
   const currentMl = Math.min(MAX_WATER_ML, metrics.waterMl);
@@ -247,6 +263,71 @@ export const WaterPage: React.FC<WaterPageProps> = ({
 
         {/* Right: Glasses & 7-Day Chart */}
         <div className="lg:col-span-7 flex flex-col gap-6">
+          <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-7 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-semibold text-slate-900 dark:text-white inline-flex items-center gap-2">
+                  <Clock3 className="w-4 h-4 text-sky-500" /> Drink timeline
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{hydrationInsight(pattern, goal, currentMl)}</p>
+              </div>
+              <span className={`${pattern.sinceLastDrink !== null && pattern.sinceLastDrink >= 120 ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300' : 'bg-sky-50 text-sky-700 dark:bg-sky-950/40 dark:text-sky-300'} rounded-full px-2.5 py-1 text-[11px] font-bold whitespace-nowrap`}>
+                {pattern.sinceLastDrink === null ? 'nothing yet today' : `${Math.floor(pattern.sinceLastDrink / 60)} h ${pattern.sinceLastDrink % 60} m since last`}
+              </span>
+            </div>
+            <div className="relative pl-4">
+              <div className="absolute left-[7px] top-1 bottom-1 w-px bg-slate-200 dark:bg-slate-700" />
+              <div className="space-y-2">
+                {drinks.length === 0 && <p className="text-xs text-slate-400 pl-4">Tap a cup above — each drink is saved with its time and the coach learns your rhythm.</p>}
+                {drinks.map((d) => {
+                  const m = minutesOf(d.at, todayKey);
+                  if (m === null) return null;
+                  return (
+                    <div key={d.at} className="relative flex items-center justify-between gap-2 rounded-xl bg-slate-50 dark:bg-[#0D131B] border border-slate-100 dark:border-slate-800 py-1.5 pl-5 pr-2">
+                      <span className="absolute -left-4 top-1/2 -translate-y-1/2 w-[15px] h-[15px] rounded-full bg-sky-500 ring-4 ring-white dark:ring-[#121820]" />
+                      <span className="text-sm font-mono font-semibold text-slate-800 dark:text-slate-100">{formatMinutes12h(m)}</span>
+                      <span className="text-xs text-slate-500 dark:text-slate-400">{d.ml} ml</span>
+                      {onRemoveDrink && (
+                        <button type="button" onClick={() => onRemoveDrink(todayKey, d.at)} className="text-slate-400 hover:text-rose-500 p-1" aria-label="Remove drink">
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="grid gap-2 grid-cols-[1fr_1fr_auto] items-end pt-2 border-t border-slate-100 dark:border-slate-800">
+              <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                Drank earlier at
+                <input type="time" value={backfill} onChange={(e) => setBackfill(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F151D] px-3 py-2 text-sm text-slate-900 dark:text-white" />
+              </label>
+              <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                Amount
+                <select value={backfillMl} onChange={(e) => setBackfillMl(Number(e.target.value))} className="mt-1 w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F151D] px-3 py-2 text-sm text-slate-900 dark:text-white">
+                  {[150, 250, 500, 750].map((m) => <option key={m} value={m}>{m} ml</option>)}
+                </select>
+              </label>
+              <button type="button" onClick={() => { const [h, mi] = backfill.split(':').map(Number); if (Number.isNaN(h)) return; onAddWater(todayKey, backfillMl, instantAtWall(todayKey, h * 60 + mi).toISOString()); }} className="h-[38px] rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold px-3">Add</button>
+            </div>
+            {pattern.usualBuckets.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-1">Usual windows</span>
+                {pattern.usualBuckets.slice(0, 4).map((b) => (
+                  <span key={b.label} className="rounded-full bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 px-2 py-0.5 text-[11px] font-semibold">{b.label} · {b.count}×</span>
+                ))}
+              </div>
+            )}
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
+              <Sparkles className="w-3 h-3 text-sky-500" />
+              {data.settings.coachAutopilot === false
+                ? 'Coach autopilot is off — turn it on in Settings and it will remind you in your real gaps.'
+                : pattern.nextUsualWindow
+                ? `The coach will schedule water into your ${pattern.nextUsualWindow.label} window when the gap gets too long.`
+                : 'The coach watches this timeline and schedules water into your longest gaps.'}
+              {onOpenReminders && <button type="button" onClick={onOpenReminders} className="underline underline-offset-2 text-sky-600 dark:text-sky-400">Reminders</button>}
+            </p>
+          </section>
           <section className="bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-7 space-y-5">
             <div className="flex items-baseline justify-between gap-4">
               <div>

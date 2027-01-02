@@ -36,7 +36,7 @@ Every release is signed with the same release key, so a new version **installs a
 Open **[viral-vision-media.github.io/Core](https://viral-vision-media.github.io/Core/)** in Chrome → **Add to Home screen**.
 
 ### Connect the AI (1 minute, free)
-**Official builds work out of the box**: the deep coach voice (two built-in Speechify keys) and a built-in Gemini key are injected at build time from encrypted repository secrets. Add your own keys for your own quota.
+**Official builds work out of the box**: the deep coach voice (two built-in Speechify keys) and up to three built-in Gemini keys are injected at build time from encrypted repository secrets (`CORE_PRESET_GEMINI_KEY`, `CORE_PRESET_GEMINI_KEY_2`, `CORE_PRESET_GEMINI_KEY_3`; every key that exists is used in turn). Add your own keys for your own quota in Settings → AI Providers.
 
 Open **Settings → AI Providers** and add **one or more free keys**. Core uses the best provider for each job and **auto-rotates to the next one when a quota runs out**, so the coach keeps working:
 
@@ -76,6 +76,21 @@ The brain wants comfort. Most self-improvement apps are trackers — they record
 Underneath it all is a **Discipline Score (0–100)** computed daily from habits, hygiene, water, sleep, training, focus, reading, no-spend and quit streaks.
 
 ---
+
+## 🆕 What v9.0 adds — a coach that acts on its own, a Reading Studio, weather-aware advice
+
+- **AI that keeps working.** Several built-in Gemini keys are used in turn (repository secrets `CORE_PRESET_GEMINI_KEY`, `CORE_PRESET_GEMINI_KEY_2`, `CORE_PRESET_GEMINI_KEY_3`). A per-minute rate limit pauses a key for about a minute instead of ten; the coach retries on its own; the real key state is shown on Home, the coach page, Reminders and Settings (*AI ready · rate limit, retry in 40s · key resting 12 min*) with **Try all keys again now**. Background features share a daily budget so they never eat the key your chats need.
+- **Coach autopilot.** Without being asked the coach checks your water gaps, the rain, your reading goal, short sleep, overdue tasks and streaks at risk. It schedules the missing reminders into your free gaps, speaks up in its own words, logs every action on Home (undoable) and caps itself at a few things a day. Toggle: Settings → *Coach intelligence*.
+- **Reminders with a fresh line.** Hydration, breathing and coaching reminders get a sentence written at the moment they fire — time, weather, your progress — instead of repeating yesterday's. The Reminders page shows what the coach scheduled today and has **Check now**.
+- **Reading Studio.** Add a paper book, photograph its pages and the coach transcribes and explains each one; import an e-book (TXT, EPUB, HTML, MD) and read it in the app with adjustable text; the reading timer turns minutes into logged pages; every chapter gets an in-depth guide written from its own text (summary, key ideas, how to apply it, questions); ask the book anything and get answers grounded in your pages. The coach can read your pages and launch all of this by voice.
+- **Weather that answers questions.** The hourly forecast powers *rain at 2 PM*, *full sun 10 AM–12*, and the **shower advisor** on Home and Skincare: warm, hot or cold water today, and the best time to shower before the rain — aware of winter, summer and rainy days.
+- **Drink timeline.** Every drink keeps its time. The coach learns when you usually drink, shows the dry gaps, and schedules water into your next usual window. Back-fill a drink at the time you had it.
+- **Journey calendar.** A month at a glance, every day coloured by how full it was and dotted by what happened (training, photos, journal, review, reading, water, focus). Tap a day to see exactly what was done. **Smart gym today** shows the session, sets, volume and gym photos.
+- **Gym achievements.** 28 badges across strength, volume, consistency, pushing past your limits (personal records, days 20% over your best), body and mind. New badges are announced once.
+- **Life Command Center.** Six life areas scored from today's logs, the one lever to pull first, and *Ask the strategist*.
+- **One navigation.** Sidebar, dock and pages hub share one map grouped Today / Build / Body / Mind & Tools / Review / System, with live badges. Home's *Start Workout Coach* and *Start 2m Breath* really start the session; *Talk to AI Coach* starts the voice coach.
+- **Scripts anywhere.** A script plays from the library, from the voice bubble on any page, or on a repeat interval (15–120 minutes) while the app is open; a now-playing bar follows you.
+- **The clock.** Native notifications and alarms are planned from the network-synced location clock and re-checked every 30 minutes, so a drifting phone clock never moves an alarm.
 
 ## 🆕 What v8.0 adds — the routine clock, a smart schedule, the voice bubble, an alarm that cannot be missed
 

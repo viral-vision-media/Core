@@ -15,7 +15,7 @@ import {
   AiRouterSettings,
 } from '../types/core';
 import { AI_MODELS, isStaleModelId, type AiModelKey } from './aiModels';
-import { PRESET_GEMINI_API_KEY, PRESET_SPEECHIFY_KEYS, presetSpeechifySignature } from './presetKey';
+import { PRESET_GEMINI_KEYS, PRESET_SPEECHIFY_KEYS, presetGeminiSignature, presetSpeechifySignature } from './presetKey';
 import { SPEECHIFY_API_BASE, SPEECHIFY_DEFAULT_FORMAT, SPEECHIFY_DEFAULT_MODEL } from './voices';
 import { toDateKey } from '../utils/date';
 
@@ -30,6 +30,10 @@ export interface AiProfileStore {
   migrated: boolean;
   /** v5: set once the built-in key was added as a profile (so removing it is respected). */
   presetApplied?: boolean;
+  /** v9: signature of the built-in Gemini keys applied as chat profiles (a new key set applies again). */
+  geminiPresetSig?: string;
+  /** v9: key signatures the user removed by hand - never re-added. */
+  geminiPresetRemoved?: string[];
   /**
    * v5.4: signature of the built-in Speechify keys that were applied as voice profiles. A different
    * signature (a rotated key) applies again; the same signature never re-adds a profile the user removed.
@@ -259,6 +263,8 @@ function safeParse(raw: string | null): AiProfileStore {
       usage: parsed.usage && typeof parsed.usage === 'object' ? parsed.usage : {},
       migrated: Boolean(parsed.migrated),
       ...(parsed.presetApplied !== undefined ? { presetApplied: Boolean(parsed.presetApplied) } : {}),
+      ...(typeof parsed.geminiPresetSig === 'string' ? { geminiPresetSig: parsed.geminiPresetSig } : {}),
+      ...(Array.isArray(parsed.geminiPresetRemoved) ? { geminiPresetRemoved: parsed.geminiPresetRemoved.filter((x): x is string => typeof x === 'string') } : {}),
       ...(typeof parsed.ttsPresetSig === 'string' ? { ttsPresetSig: parsed.ttsPresetSig } : {}),
     };
   } catch {
@@ -371,6 +377,8 @@ function persist(next: AiProfileStore): void {
   cache = next;
   writeStorage(next);
   listeners.forEach((l) => l());
+  // v9: the AI health chip (Home, sidebar, coach) re-reads the cooldowns after every recorded call.
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') window.dispatchEvent(new Event('core-ai-usage'));
 }
 
 function subscribe(l: () => void): () => void {
@@ -390,20 +398,32 @@ export function useAiProfiles(): AiProfileStore {
  */
 export function ensurePresetProfile(): boolean {
   const store = load();
-  if (store.presetApplied) return false;
-  if (!PRESET_GEMINI_API_KEY) {
-    persist({ ...store, presetApplied: true });
+  const sig = presetGeminiSignature();
+  if (!PRESET_GEMINI_KEYS.length) {
+    if (!store.presetApplied) persist({ ...store, presetApplied: true });
+    if (store.geminiPresetSig !== '') persist({ ...store, geminiPresetSig: '' });
     return false;
   }
-  if (store.profiles.some((p) => p.enabled && p.apiKey.trim() && p.caps.includes('chat'))) {
-    persist({ ...store, presetApplied: true });
-    return false;
-  }
-  const preset = createProfileFromPreset('gemini', PRESET_GEMINI_API_KEY);
-  preset.label = 'Gemini (built-in key)';
-  preset.notes = 'Works out of the box. Add your own free Google AI Studio key in Settings → AI Providers for your own quota.';
-  persist({ ...store, profiles: [preset, ...store.profiles], presetApplied: true });
-  return true;
+  if (store.geminiPresetSig === sig) return false;
+  const profiles = [...store.profiles];
+  const removed = new Set(store.geminiPresetRemoved || []);
+  const ownChat = profiles.some((p) => p.enabled && p.apiKey.trim() && p.caps.includes('chat') && !String(p.label).includes('built-in'));
+  let added = false;
+  PRESET_GEMINI_KEYS.forEach((key, i) => {
+    if (removed.has(key.slice(-6))) return;
+    if (profiles.some((p) => p.apiKey === key)) return;
+    const preset = createProfileFromPreset('gemini', key);
+    preset.label = PRESET_GEMINI_KEYS.length > 1 ? `Gemini (built-in key ${i + 1})` : 'Gemini (built-in key)';
+    // The user's own key stays first; the built-in ones are the safety net behind it.
+    preset.priority = (ownChat ? 5 : 0) + i;
+    preset.notes = i === 0
+      ? 'Works out of the box. Add your own free Google AI Studio key in Settings -> AI Providers for your own quota.'
+      : 'A second built-in key with its own free daily quota - the coach moves to it automatically when the first key is rate limited.';
+    profiles.push(preset);
+    added = true;
+  });
+  persist({ ...store, profiles, presetApplied: true, geminiPresetSig: sig });
+  return added;
 }
 
 /** Labels of the built-in voice profiles (so the UI can mark them as "built-in"). */
@@ -469,7 +489,47 @@ export function updateAiProfile(id: string, patch: Partial<AiProfile>): void {
 export function removeAiProfile(id: string): void {
   const { usage, ...rest } = load();
   delete usage[id];
-  persist({ ...rest, usage, profiles: rest.profiles.filter((p) => p.id !== id) });
+  const removed = rest.profiles.find((p) => p.id === id);
+  // v9: a built-in Gemini key the user removed on purpose is never added back.
+  const isPreset = Boolean(removed && PRESET_GEMINI_KEYS.includes(removed.apiKey));
+  persist({
+    ...rest,
+    usage,
+    profiles: rest.profiles.filter((p) => p.id !== id),
+    ...(isPreset && removed ? { geminiPresetRemoved: [...new Set([...(rest.geminiPresetRemoved || []), removed.apiKey.slice(-6)])] } : {}),
+  });
+}
+
+/** v9: forgets every "removed by hand" mark, so the built-in keys come back (Settings -> Restore built-in keys). */
+export function restorePresetProfiles(): boolean {
+  const store = load();
+  persist({ ...store, geminiPresetRemoved: [], geminiPresetSig: '' });
+  return ensurePresetProfile();
+}
+
+/** v9: lifts every cooldown at once (the "Try again now" button). */
+export function clearAllAiCooldowns(): void {
+  const store = load();
+  const usage: Record<string, AiProfileUsage> = {};
+  for (const [id, u] of Object.entries(store.usage)) usage[id] = { ...u, cooldownUntil: undefined, cooldownStartedAt: undefined, cooldownDaily: undefined, lastError: undefined };
+  persist({ ...store, usage });
+}
+
+/**
+ * v9: reads Google's own hint out of a Gemini rate-limit message - how long to wait, and whether
+ * the DAY quota (not the minute window) is used up. Without a hint the per-minute window is assumed.
+ */
+export function parseGeminiRetry(message: string): { retryMs: number | null; daily: boolean } {
+  const m = /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)([smh])"/i.exec(message) || /retry(?:ing|\s+after)?\s+in\s+(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|h)\b/i.exec(message);
+  let retryMs: number | null = null;
+  if (m) {
+    const n = Number(m[1]);
+    const unit = m[2].toLowerCase();
+    const mult = unit.startsWith('h') ? 3600_000 : unit.startsWith('m') ? 60_000 : 1000;
+    retryMs = Math.round(n * mult);
+  }
+  const daily = /per[-_ ]?day|PerDay|daily|request limit per day|current quota|reset at/i.test(message) || (retryMs !== null && retryMs >= 3600_000);
+  return { retryMs, daily };
 }
 
 export function moveAiProfile(id: string, direction: -1 | 1): void {
@@ -557,13 +617,17 @@ export function recordAiSuccess(id: string, tokens: TokenCount): void {
   addDailyUsage(today, tokens);
 }
 
-export function recordAiFailure(id: string, code: string, message: string, cooldownMs: number): void {
+export function recordAiFailure(id: string, code: string, message: string, cooldownMs: number, daily = false): void {
   const store = load();
   const u = rollUsage(store.usage[id], toDateKey());
   u.errors += 1;
   u.lastError = `${code}: ${message}`.slice(0, 240);
   u.lastErrorAt = new Date().toISOString();
-  if (cooldownMs > 0) u.cooldownUntil = Date.now() + cooldownMs;
+  if (cooldownMs > 0) {
+    u.cooldownUntil = Date.now() + cooldownMs;
+    u.cooldownStartedAt = Date.now();
+    u.cooldownDaily = daily;
+  }
   persist({ ...store, usage: { ...store.usage, [id]: u } });
 }
 
@@ -571,7 +635,7 @@ export function clearAiCooldown(id: string): void {
   const store = load();
   const u = store.usage[id];
   if (!u) return;
-  persist({ ...store, usage: { ...store.usage, [id]: { ...u, cooldownUntil: undefined, lastError: undefined } } });
+  persist({ ...store, usage: { ...store.usage, [id]: { ...u, cooldownUntil: undefined, cooldownStartedAt: undefined, cooldownDaily: undefined, lastError: undefined } } });
 }
 
 /** v5.6: how long an exhausted Speechify key is skipped (retried at most four times a day). */
@@ -707,8 +771,14 @@ export function rankProfiles(
 }
 
 /** How long the router skips a profile after a failure of this kind. */
-export function cooldownMsFor(code: string, status = 0, provider?: string): number {
-  if (code === 'rate-limit' || status === 429) return 10 * 60 * 1000;
+export function cooldownMsFor(code: string, status = 0, provider?: string, retry?: { retryMs: number | null; daily: boolean } | null): number {
+  if (code === 'rate-limit' || status === 429) {
+    // v9: Google says how long to wait. The per-minute window (10 requests) clears in about a
+    // minute - waiting ten minutes for it is what made the coach say "finished" when it was not.
+    if (retry?.daily) return Math.min(retry.retryMs ?? 30 * 60 * 1000, 6 * 60 * 60 * 1000);
+    if (retry?.retryMs) return Math.max(60_000, retry.retryMs + 5_000);
+    return 90_000;
+  }
   if (code === 'bad-key' || status === 401 || status === 403) return 60 * 60 * 1000;
   // v5.6: a voice key whose MONTHLY free characters are used up stays out of the way for hours,
   // not half an hour — every earlier retry cost a failed request and a slow first sentence.

@@ -7,6 +7,10 @@
  * encrypted repository secrets:
  *
  *   • `CORE_PRESET_GEMINI_KEY`            → VITE_PRESET_GEMINI_KEY       (chat, vision, backup voice, STT)
+ *   • `CORE_PRESET_GEMINI_KEY_2`          → VITE_PRESET_GEMINI_KEY_2     (v9: a second free Google AI Studio key —
+ *                                                                         its own daily quota; the router moves to it
+ *                                                                         when the first is rate limited)
+ *   • `CORE_PRESET_GEMINI_KEY_3`          → VITE_PRESET_GEMINI_KEY_3     (v9: a third key, same idea)
  *   • `CORE_PRESET_SPEECHIFY_KEY_1`       → VITE_PRESET_SPEECHIFY_KEY_1  (primary coach voice)
  *   • `CORE_PRESET_SPEECHIFY_KEY_2`       → VITE_PRESET_SPEECHIFY_KEY_2  (second voice account: doubles the
  *                                                                         monthly free quota; the router uses it
@@ -23,8 +27,24 @@ const buildEnv: Record<string, string | undefined> = ((import.meta as { env?: Re
 
 export const PRESET_GEMINI_API_KEY: string = String(buildEnv.VITE_PRESET_GEMINI_KEY || '').trim();
 
+/**
+ * v9: every built-in Gemini key, in priority order. Google's free tier limits each key separately
+ * (10 requests a minute, 250 a day), so each extra key is a whole extra daily pool: when one key is
+ * rate limited the router simply continues with the next one.
+ */
+export const PRESET_GEMINI_KEYS: string[] = [
+  PRESET_GEMINI_API_KEY,
+  String(buildEnv.VITE_PRESET_GEMINI_KEY_2 || '').trim(),
+  String(buildEnv.VITE_PRESET_GEMINI_KEY_3 || '').trim(),
+].filter((k, i, all) => k.length > 10 && all.indexOf(k) === i);
+
 /** True when this build was compiled with a built-in key. */
-export const hasPresetKey = (): boolean => PRESET_GEMINI_API_KEY.length > 10;
+export const hasPresetKey = (): boolean => PRESET_GEMINI_KEYS.length > 0;
+
+/** Short stable signature of the built-in Gemini keys (a new key set applies again). */
+export function presetGeminiSignature(): string {
+  return PRESET_GEMINI_KEYS.map((k) => k.slice(-6)).join(',');
+}
 
 /**
  * v5.4: the built-in Speechify voice keys, in priority order. Two separate free accounts → two

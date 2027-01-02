@@ -78,7 +78,7 @@ describe('v5.6 voice pool', () => {
     assert.equal(cooldownMsFor('quota', 402, 'speechify'), SPEECHIFY_MONTH_COOLDOWN_MS);
     assert.equal(SPEECHIFY_MONTH_COOLDOWN_MS, 6 * 60 * 60 * 1000);
     assert.equal(cooldownMsFor('quota', 402), 30 * 60 * 1000, 'other providers keep the short cooldown');
-    assert.equal(cooldownMsFor('rate-limit', 429, 'speechify'), 10 * 60 * 1000, 'a per-second rate limit is still short');
+    assert.equal(cooldownMsFor('rate-limit', 429, 'speechify'), 90_000, 'a per-second rate limit is still short');
     assert.equal(cooldownMsFor('bad-key', 401, 'speechify'), 60 * 60 * 1000);
   });
 });

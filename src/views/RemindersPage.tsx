@@ -29,6 +29,7 @@ import { addDays, formatAge, formatDurationHm, formatHHMM12h, formatTime12h, for
 import { wall, wallMinutes, zoneLabel } from '../utils/clock';
 import { isReminderDueOn, ordinalSuffix, outcomeStats, reminderDayOfMonth, reminderDueLabel, reminderFrequency } from '../utils/recurrence';
 import { PRESET_GROUPS, REMINDER_PRESETS, presetsInGroup, presetToReminder, reminderMatchesPreset } from '../utils/reminderPresets';
+import { AiHealthChip } from '../components/v9/AiHealthChip';
 
 interface RemindersPageProps {
   data: CoreData;
@@ -40,6 +41,8 @@ interface RemindersPageProps {
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
   onRestorePresets: () => void;
   onTestReminder: (rem: Reminder) => void;
+  /** v9: run the coach's own check right now (it schedules reminders into gaps). */
+  onCoachCheck?: () => void;
 }
 
 const CATEGORIES: Array<'All' | ReminderCategory> = [
@@ -205,6 +208,7 @@ export const RemindersPage: React.FC<RemindersPageProps> = ({
   onUpdateSettings,
   onRestorePresets,
   onTestReminder,
+  onCoachCheck,
 }) => {
   const [now, setNow] = useState(() => wall());
   const [tab, setTab] = useState<Tab>('schedule');
@@ -305,6 +309,7 @@ export const RemindersPage: React.FC<RemindersPageProps> = ({
     return PRESET_GROUPS.map((group) => ({ group, items: presetsInGroup(group).filter((p) => !q || p.title.toLowerCase().includes(q) || p.category.toLowerCase().includes(q)) })).filter((g) => g.items.length > 0);
   }, [templateQuery]);
   const addedCount = useMemo(() => REMINDER_PRESETS.filter((p) => reminders.some((r) => reminderMatchesPreset(r, p))).length, [reminders]);
+  const aiToday = useMemo(() => reminders.filter((r) => r.enabled && r.createdByAi && r.oneOffDate === toDateKey(now)).sort((a, b) => a.time.localeCompare(b.time)), [reminders, now]);
 
   return (
     <div className="space-y-6">
@@ -332,6 +337,44 @@ export const RemindersPage: React.FC<RemindersPageProps> = ({
       {notifPerm === 'denied' && (
         <p className="-mt-4 text-xs text-amber-600 dark:text-amber-400">Alerts are blocked. Enable notifications for Core in your phone/browser settings to receive alarms and reminders in the background.</p>
       )}
+
+      {/* v9: the coach's own reminders — what it scheduled, whether it is on, and a one-tap check */}
+      <section className="rounded-3xl bg-gradient-to-br from-indigo-600 via-violet-600 to-fuchsia-600 text-white p-5 shadow-lg shadow-indigo-600/20">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-[11px] font-mono uppercase tracking-widest text-indigo-100 inline-flex items-center gap-1.5"><Sparkles className="w-3.5 h-3.5" /> The coach makes reminders too</p>
+            <h2 className="mt-1 text-xl font-black tracking-tight">{data.settings.coachAutopilot === false ? 'Autopilot is off' : aiToday.length ? `${aiToday.length} reminder${aiToday.length === 1 ? '' : 's'} from the coach today` : 'It fills the gaps you did not plan'}</h2>
+            <p className="mt-1 text-sm text-indigo-100 max-w-xl">
+              {data.settings.coachAutopilot === false
+                ? 'Turn it on and the coach watches your water gaps, the rain, your reading goal and overdue tasks — and schedules what is missing, with a fresh spoken line at the time.'
+                : aiToday.length
+                ? aiToday.map((r) => `${r.title} ${formatHHMM12h(r.time)}`).join(' · ')
+                : 'Nothing needed planning yet. Tell the coach "remind me to stretch at 4" or let it find the gaps on its own.'}
+            </p>
+          </div>
+          <div className="flex flex-col items-end gap-2">
+            <AiHealthChip compact className="border-white/30 bg-white/15 text-white" />
+            <div className="flex gap-2">
+              <button type="button" onClick={() => onUpdateSettings({ coachAutopilot: data.settings.coachAutopilot === false })} className="rounded-2xl bg-white/15 hover:bg-white/25 px-4 py-2 text-xs font-bold">
+                {data.settings.coachAutopilot === false ? 'Turn on' : 'Turn off'}
+              </button>
+              {onCoachCheck && data.settings.coachAutopilot !== false && (
+                <button type="button" onClick={onCoachCheck} className="rounded-2xl bg-white text-indigo-700 px-4 py-2 text-xs font-bold active:scale-95 transition">Check now</button>
+              )}
+            </div>
+          </div>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2 text-[11px] font-semibold">
+          <label className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 cursor-pointer">
+            <input type="checkbox" checked={data.settings.aiReminderLines !== false} onChange={(e) => onUpdateSettings({ aiReminderLines: e.target.checked })} className="accent-white" />
+            fresh AI line when a reminder fires
+          </label>
+          <label className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 cursor-pointer">
+            <input type="checkbox" checked={data.settings.strictCheckIn !== false} onChange={(e) => onUpdateSettings({ strictCheckIn: e.target.checked })} className="accent-white" />
+            strict reminders lock the screen
+          </label>
+        </div>
+      </section>
 
       {/* stats strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">

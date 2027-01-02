@@ -1,8 +1,8 @@
 {
   "name": "core",
   "private": true,
-  "version": "8.0.0",
-  "description": "Core — the 24/7 AI discipline coach: one voice at a time, time-aware coaching and smart reminders, gym / cardio / yoga music, photo proofs, location-aware clock, daily/weekly/monthly tracking with missed detection, Core Index candlestick chart, 83 reminder + 52 habit templates, multi-provider AI with voice (PWA + Android)",
+  "version": "9.0.0",
+  "description": "Core \u2014 the 24/7 AI discipline coach: one voice at a time, time-aware coaching and smart reminders, gym / cardio / yoga music, photo proofs, location-aware clock, daily/weekly/monthly tracking with missed detection, Core Index candlestick chart, 83 reminder + 52 habit templates, multi-provider AI with voice (PWA + Android)",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",

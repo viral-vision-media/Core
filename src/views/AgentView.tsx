@@ -1,3 +1,4 @@
+import { AiHealthChip } from '../components/v9/AiHealthChip';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { TypedText } from '../components/v4/TypedText';
 import {
@@ -162,8 +163,9 @@ export const AgentView: React.FC<AgentViewProps> = ({ data, onChangeVoice, onUpd
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <p className="text-xs font-mono text-teal-600 dark:text-teal-400">
-            Multi-provider agent · {configuredProfileCount()} API profile{configuredProfileCount() === 1 ? '' : 's'} · {hasAnyProvider('chat') || liveAvailable ? 'ready' : 'not connected'}
+          <p className="text-xs font-mono text-teal-600 dark:text-teal-400 inline-flex flex-wrap items-center gap-2">
+            <span>Multi-provider agent · {configuredProfileCount()} API profile{configuredProfileCount() === 1 ? '' : 's'}</span>
+            <AiHealthChip />
           </p>
           <h1 className="mt-1 text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white">
             AI Voice Coach

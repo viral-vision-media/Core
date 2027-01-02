@@ -45,6 +45,7 @@ import { PermissionsCenter } from '../components/PermissionsCenter';
 import { ClockSettingsCard } from '../components/v5/ClockSettingsCard';
 import { SoundVoiceCard } from '../components/v5/SoundVoiceCard';
 import { V8SettingsCard } from '../components/v8/V8SettingsCard';
+import { V9SettingsCard } from '../components/v9/V9SettingsCard';
 import type { AgentMemoryCategory, AgentMemoryEntry } from '../types/core';
 const StrictnessCard = React.lazy(() => import('../components/v3/StrictnessCard').then((m) => ({ default: m.StrictnessCard })));
 const AgentMemoryPanel = React.lazy(() => import('../components/v3/AgentMemoryPanel').then((m) => ({ default: m.AgentMemoryPanel })));
@@ -1090,6 +1091,7 @@ export const MoreView: React.FC<MoreViewProps> = ({
           <ClockSettingsCard data={data} onUpdateSettings={onUpdateSettings} onToast={onToast} onRemovePrebuilt={onRemovePrebuilt} />
           <SoundVoiceCard data={data} onUpdateSettings={onUpdateSettings} />
           <V8SettingsCard data={data} onUpdateSettings={onUpdateSettings} onToast={onToast} />
+          <V9SettingsCard data={data} onUpdateSettings={onUpdateSettings} onToast={onToast} />
 
           {/* v3: strictness, coach memory, backups & export */}
           <React.Suspense fallback={null}>

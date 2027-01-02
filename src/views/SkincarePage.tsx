@@ -6,6 +6,8 @@ import { formatMinutes12h, formatRange, parseHm } from '../utils/routineTimeline
 import { formatShortDate, toDateKey } from '../utils/date';
 import { StepTile, TONE_CLASSES } from '../components/v8/StepIcon';
 import { STEP_ICON_TONES } from '../utils/routineIcons';
+import { ShowerAdvisorCard } from '../components/v9/ShowerAdvisorCard';
+import type { WeatherState } from '../hooks/useWeather';
 
 export interface SkincarePageProps {
   data: CoreData;
@@ -16,8 +18,12 @@ export interface SkincarePageProps {
   onDeleteStep: (stepId: string) => void;
   onResetSteps: () => void;
   onOpenCapture: (category: string) => void;
+  /** v9: hourly forecast for the shower advisor. */
+  weather?: WeatherState;
+  onLogBath?: () => void;
   onLogShampoo: () => void;
   onSetShampooCadence: (days: number) => void;
+  onSpeakLine?: (text: string) => void;
 }
 
 const ICON_OPTIONS: Array<{ value: NonNullable<SkincareStep['icon']>; label: string }> = [
@@ -30,7 +36,7 @@ const ICON_OPTIONS: Array<{ value: NonNullable<SkincareStep['icon']>; label: str
  * time (AM follows the wake-up, PM leads up to bedtime), a streak, a week strip and photo proofs.
  * The hygiene items that used to sit on the Meals page (brush, face wash, shampoo) live here.
  */
-export const SkincarePage: React.FC<SkincarePageProps> = ({ data, now, onToggleStep, onAddStep, onUpdateStep, onDeleteStep, onResetSteps, onOpenCapture, onLogShampoo, onSetShampooCadence }) => {
+export const SkincarePage: React.FC<SkincarePageProps> = ({ data, now, onToggleStep, onAddStep, onUpdateStep, onDeleteStep, onResetSteps, onOpenCapture, onLogShampoo, onSetShampooCadence, weather, onLogBath, onSpeakLine }) => {
   const todayKey = toDateKey(now);
   const state = data.skincare;
   const [period, setPeriod] = useState<SkincarePeriod>(() => (now.getHours() >= 17 ? 'PM' : 'AM'));
@@ -62,6 +68,7 @@ export const SkincarePage: React.FC<SkincarePageProps> = ({ data, now, onToggleS
         <h1 className="mt-1 text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white">Skin, step by step</h1>
         <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">A real AM / PM regimen with pictures, times and a streak — brush and face wash included.</p>
       </header>
+      {weather && weather.hourly.length > 0 && !data.dailyLogs[todayKey]?.dailyChecklist?.bath && <ShowerAdvisorCard data={data} weather={weather} onLogBath={onLogBath} onAskCoach={(text) => onSpeakLine?.(text)} />}
 
       {/* Streak / week / ring */}
       <section className="grid grid-cols-[1fr_auto] gap-3">

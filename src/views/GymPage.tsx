@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AchievementsGrid } from '../components/v9/AchievementsGrid';
 import { DEFAULT_VOICE_ID, isCoachVoice } from '../services/voices';
 import {
   CheckCircle2,
@@ -54,7 +55,7 @@ import { parseQuickLocalCommand, parseWorkoutVoiceCommand } from '../utils/quick
 import { Camera, History, Trash2, TrendingUp } from 'lucide-react';
 import { compressProofImage } from '../utils/discipline';
 import { aiRequest } from '../services/ai';
-import { emit, on as busOn } from '../utils/appBus';
+import { emit, on as busOn, onOrTakePending } from '../utils/appBus';
 import { WorkoutPlanCard } from '../components/v3/WorkoutPlanCard';
 import type { WorkoutPlan } from '../types/core';
 import { playByRequest, playProcedural, playTrack, stopMusic, tracksForScope, useMusicPlayer, getMusicState } from '../utils/music';
@@ -454,14 +455,16 @@ export const GymPage: React.FC<GymPageProps> = ({
 
   // v2: the agent's start_workout tool launches a specific exercise here.
   useEffect(() => {
-    const off = busOn('gymLaunch', ({ exerciseId, sets, reps }) => {
+    const off = onOrTakePending('gymLaunch', ({ exerciseId, sets, reps, autoStart }) => {
       const ex = exerciseId ? EXERCISES.find((e) => e.id === (exerciseId as ExerciseSpec['id'])) : undefined;
       if (ex) {
         pickExercise(ex);
         if (sets) setTargetSets(sets);
         if (reps) setTargetReps(reps);
       }
-      setCoachBanner(ex ? `Coach launched ${ex.name}. Tap Start AI Coach when ready.` : 'Coach opened the studio. Pick a move and start.');
+      setCoachBanner(ex ? `Coach launched ${ex.name}.` : 'Coach opened the studio.');
+      // v9: "Start Workout Coach" on Home really starts the live trainer.
+      if (autoStart) window.setTimeout(() => toggleLiveTrainerRef.current(), 500);
     });
     return off;
   }, [pickExercise]);
@@ -779,6 +782,8 @@ export const GymPage: React.FC<GymPageProps> = ({
       instruction: sysInstruction,
     });
   };
+  const toggleLiveTrainerRef = useRef(toggleLiveTrainer);
+  toggleLiveTrainerRef.current = toggleLiveTrainer;
 
   const handleQuickCmdSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -955,6 +960,9 @@ export const GymPage: React.FC<GymPageProps> = ({
 
       {/* v3: AI 7-day workout plan */}
       {onSetWorkoutPlan && onToast && <WorkoutPlanCard data={data} onSetPlan={onSetWorkoutPlan} onToast={onToast} onStart={(exerciseId, sets, reps) => emit('gymLaunch', { exerciseId, sets, reps })} />}
+
+      {/* v9: achievements — push harder, cross the limits */}
+      <AchievementsGrid data={data} onToast={onToast} />
 
       {/* 6 DISCIPLINE TABS */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">

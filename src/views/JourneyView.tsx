@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Camera, ChevronLeft, ChevronRight, Flame, Images, Mic, NotebookPen, Star, Trophy, X } from 'lucide-react';
+import { Camera, ChevronLeft, ChevronRight, Dumbbell, Flame, Images, Mic, NotebookPen, Star, Trophy, X } from 'lucide-react';
 import type { CoreData, ProofCategory, ProofPhoto } from '../types/core';
 import { addDays, formatWeekdayShort, toDateKey } from '../utils/date';
 import { captureClock, captureLabel } from '../utils/captures';
 import { daySpeech, journeyDays, journeyStats, photoSpeech, JourneyDay } from '../utils/journey';
 import { ratingLabel } from '../utils/dayReview';
+import { JourneyCalendar } from '../components/v9/JourneyCalendar';
+import { dayActivity, gymDay, gymDayLine } from '../utils/journeyCalendar';
 import { getProofImage, getProofImagesMap } from '../utils/mediaDb';
 import { speakCoachSpeech, stopActiveSpeech } from '../utils/audio';
 import { playSfx } from '../utils/sfx';
@@ -109,6 +111,11 @@ export const JourneyView: React.FC<JourneyViewProps> = ({ data, onOpenCapture })
 
   const visible = days.map((d) => ({ d, photos: filter === 'All' ? d.photos : d.photos.filter((p) => p.category === filter) })).filter((x) => (filter === 'All' ? true : x.photos.length > 0));
   let lastMonth = '';
+  const gym = useMemo(() => gymDay(data, today), [data, today]);
+  const speakGym = () => {
+    const line = gymDayLine(gym);
+    speak(`${today === toDateKey() ? 'Today' : 'That day'}: ${line}${gym.exercises.length ? `. ${gym.exercises.map((e) => `${e.name}, ${e.sets} sets of ${e.amount}${e.unit === 'sec' ? ' seconds' : ''}`).join('; ')}.` : ''}`);
+  };
 
   return (
     <div className="space-y-5 pb-24 md:pb-8 animate-page">
@@ -131,6 +138,35 @@ export const JourneyView: React.FC<JourneyViewProps> = ({ data, onOpenCapture })
           )}
         </div>
       </section>
+
+      {/* v9: the month at a glance + today's training as one smart block */}
+      <JourneyCalendar data={data} images={images} />
+      {gym.active && (
+        <section className="rounded-3xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white p-5 shadow-lg shadow-emerald-600/20 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-[11px] font-mono uppercase tracking-widest text-emerald-100 inline-flex items-center gap-1.5"><Dumbbell className="w-3.5 h-3.5" /> Smart gym today</p>
+              <h2 className="mt-1 text-xl font-black tracking-tight">{gymDayLine(gym)}</h2>
+            </div>
+            <button type="button" onClick={() => speakGym()} className="rounded-2xl bg-white/15 hover:bg-white/25 px-3 py-2 text-xs font-bold">Hear it</button>
+          </div>
+          {gym.exercises.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 text-[11px] font-semibold">
+              {gym.exercises.map((e) => (
+                <span key={e.name} className="rounded-full bg-white/15 px-2.5 py-1">{e.name} · {e.sets} × {e.amount}{e.unit === 'sec' ? ' s' : ''}</span>
+              ))}
+            </div>
+          )}
+          {gym.photos.length > 0 && (
+            <div className="flex gap-2 overflow-x-auto no-scrollbar">
+              {gym.photos.map((p) => (
+                <img key={p.id} src={images[p.mediaId || ''] || p.dataUrl || ''} alt={p.note || 'gym'} onClick={() => { const di = days.findIndex((d) => d.date === p.date); const pi = days[di]?.photos.findIndex((x) => x.id === p.id) ?? -1; if (di >= 0 && pi >= 0) setOpen({ day: di, index: pi }); }} className="w-20 h-20 rounded-2xl object-cover border border-white/30 shrink-0 cursor-zoom-in" />
+              ))}
+            </div>
+          )}
+          <p className="text-[11px] text-emerald-100">{data.dailyLogs[today]?.workoutMinutes ? `Workout logged: ${data.dailyLogs[today]?.workoutType || 'training'}` : 'Log your minutes after the session and the day fills in.'}</p>
+        </section>
+      )}
 
       {days.length === 0 ? (
         <section className="rounded-3xl bg-white dark:bg-[#121820] border border-slate-200 dark:border-slate-800 p-10 text-center space-y-3">
@@ -181,6 +217,17 @@ export const JourneyView: React.FC<JourneyViewProps> = ({ data, onOpenCapture })
                           <span className="ml-2 font-mono text-[11px] font-normal text-slate-500 dark:text-slate-400">{d.date}</span>
                         </h3>
                         {d.review?.win && <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300 truncate">“{d.review.win}”</p>}
+                        {(() => {
+                          const act = dayActivity(data, d.date);
+                          const bits: string[] = [];
+                          if (act.workouts.length) bits.push(`${act.workouts.length} set logs · ${act.volume} reps`);
+                          if (act.workoutMinutes) bits.push(`${act.workoutMinutes} min training`);
+                          if (act.pages) bits.push(`${act.pages} pages`);
+                          if (act.focusMinutes) bits.push(`${act.focusMinutes} min focus`);
+                          if (act.waterMl) bits.push(`${Math.round(act.waterMl / 100) / 10} L water`);
+                          if (act.tasksDone) bits.push(`${act.tasksDone} tasks done`);
+                          return bits.length ? <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">{bits.join(' · ')}</p> : null;
+                        })()}
                       </div>
                       <div className="flex items-center gap-1.5">
                         {d.review?.rating ? (

@@ -35,7 +35,9 @@ export type NavTab =
   | 'scripts'
   // ---- v8 ----
   | 'schedule'
-  | 'skincare';
+  | 'skincare'
+  /** v9: Reading Studio — physical page photos, e-books, reading timer, AI chapter guides. */
+  | 'books';
 
 export type StudioSection = 'water' | 'breathing' | 'gym' | 'reps' | 'reminders';
 
@@ -355,6 +357,8 @@ export interface DailyChecklist {
 
 export interface DailyMetrics {
   waterMl: number;
+  /** v9: every drink with its time and amount — powers the hydration pattern. */
+  waterLog?: WaterDrink[];
   sleepHours: number;
   sleepQuality: number; // 1-5
   mood: number; // 1-5 (0 = unset)
@@ -502,6 +506,15 @@ export interface BookEntry {
   completed: boolean;
   startedAt: string;
   logs: BookReadingLog[];
+  /** v9: chapter map for the in-depth guides. */
+  chapters?: BookChapter[];
+  /** v9: photos of physical pages (with the text the AI read). */
+  pages?: BookPagePhoto[];
+  /** v9: an imported e-book (text kept in IndexedDB, chapters in memory while reading). */
+  ebook?: EbookFile;
+  coverDataUrl?: string;
+  /** v9: the coach's running notes about the book. */
+  aiNotes?: string;
 }
 
 export interface CustomAlarm {
@@ -711,6 +724,8 @@ export interface Script {
   favorite?: boolean;
   playCount?: number;
   lastPlayedAt?: string; // ISO
+  /** v9: play this script every N minutes while the app is open (0 / undefined = only on demand). */
+  repeatEveryMin?: number;
 }
 
 export type ActivityVerdict = 'good' | 'neutral' | 'bad' | 'unclear';
@@ -839,6 +854,10 @@ export interface AiProfileUsage {
   lastErrorAt?: string; // ISO
   /** Timestamp until which the router skips this profile (quota / bad key cooldown). */
   cooldownUntil?: number;
+  /** v9: when the cooldown started (a per-minute rate limit may be retried after a minute). */
+  cooldownStartedAt?: number;
+  /** v9: the whole day's quota is gone (not only the per-minute window). */
+  cooldownDaily?: boolean;
   /** ISO date of the daily counters below (reset when the day changes). */
   day?: string;
   todayTokens?: number;
@@ -1176,6 +1195,36 @@ export interface UserSettings {
   smartSchedule?: boolean;
   /** v8: daily "what's next" briefing at wake-up (default true). */
   dayBriefing?: boolean;
+  // ---- v9 ----
+  /** v9: the coach checks the whole app on its own and acts (reminders into gaps, spoken nudges). Default true. */
+  coachAutopilot?: boolean;
+  /** v9: reminders get a fresh AI line spoken at their time (default true). */
+  aiReminderLines?: boolean;
+  /** v9: the voice bubble's mini panel offers recent scripts. Default true. */
+  bubbleScripts?: boolean;
+  /** v9: scripts with a repeat interval play while the app is open (default true). */
+  scriptIntervals?: boolean;
+}
+
+/** v9: one drink of water (or any fluid) at a moment. */
+export interface WaterDrink {
+  at: string; // ISO
+  ml: number;
+}
+
+/** v9: what the coach did on its own initiative, so each nudge fires once and the user can see it. */
+export interface CoachLogEntry {
+  id: string;
+  /** Initiative id (`hydrate:gap`). */
+  initiative: string;
+  kind: 'reminder' | 'speak' | 'task';
+  line: string;
+  why: string;
+  at: string; // ISO
+  /** The reminder it created (so it can be undone). */
+  reminderId?: string;
+  /** For task nudges: the tasks it pointed at. */
+  taskIds?: string[];
 }
 
 export interface CoreData {
@@ -1260,6 +1309,57 @@ export interface CoreData {
   skincare?: SkincareState;
   /** v8: `${dateKey}:${routineId}:${stepId}` → ISO — when a routine step's forcing check-in was opened. */
   routineNudgeLog?: Record<string, string>;
+  // ---- v9 ----
+  /** v9: per-drink water history (`dateKey → drinks`). */
+  waterLog?: Record<string, WaterDrink[]>;
+  /** v9: the coach's own actions (newest first, kept to ~200). */
+  coachLog?: CoachLogEntry[];
+  /** v9: reading studio — page photos and e-book files live in IndexedDB (`mediaDb`), their text here. */
+  bookNotes?: Record<string, string>;
+}
+
+// ---- v9: the reading studio ----
+
+export interface ChapterGuide {
+  summary: string;
+  keyPoints: string[];
+  actions: string[];
+  questions: string[];
+}
+
+export interface BookChapter {
+  id: string;
+  title: string;
+  startPage: number;
+  endPage: number;
+  /** AI-written in-depth guide of the chapter (cached until the text changes). */
+  guide?: ChapterGuide;
+}
+
+export interface BookPagePhoto {
+  id: string;
+  page: number;
+  /** IndexedDB key of the image (full size); `thumb` is a small inline data URL for the list. */
+  mediaId?: string;
+  thumb?: string;
+  /** Text the AI read on the page (OCR), so the coach can answer without the image. */
+  text?: string;
+  /** AI notes: what the page says and why it matters. */
+  note?: string;
+  createdAt: string; // ISO
+}
+
+export interface EbookFile {
+  id: string;
+  name: string;
+  /** IndexedDB key of the raw file (txt / epub / html / md). */
+  mediaId: string;
+  mimeType: string;
+  sizeBytes: number;
+  addedAt: string; // ISO
+  /** Reading position: chapter index and the character offset inside it. */
+  chapterIdx?: number;
+  charIdx?: number;
 }
 
 /** v5: data shape version written by this release. */

@@ -12,7 +12,7 @@ import {
 } from '../utils/audio';
 import { playSfx } from '../utils/sfx';
 import { toDateKey } from '../utils/date';
-import { on as busOn } from '../utils/appBus';
+import { on as busOn, onOrTakePending } from '../utils/appBus';
 import { playByRequest, playProcedural, playTrack, stopMusic, tracksForScope, useMusicPlayer, getMusicState } from '../utils/music';
 
 interface BreathingPageProps {
@@ -348,15 +348,20 @@ export const BreathingPage: React.FC<BreathingPageProps> = ({ data, onOpenRemind
       setRunning(false);
     }
   };
+  // Latest toggle for the replayed launch event (kept in a ref so the effect never holds a stale closure).
+  const toggleRef = useRef(toggle);
+  toggleRef.current = toggle;
 
   // v2: the agent's start_breathing tool selects a pattern and cycle count here.
   useEffect(() => {
-    const off = busOn('breathingLaunch', ({ patternIdx, cycles }) => {
+    const off = onOrTakePending('breathingLaunch', ({ patternIdx, cycles, autoStart }) => {
       const idx = patternIdx === null ? 0 : Math.max(0, Math.min(PATTERNS.length - 1, patternIdx));
       setPatternIdx(idx);
       resetSession(idx);
       if (cycles) setTargetCycles(cycles);
-      setDoneMessage(`Coach picked ${PATTERNS[idx].name}${cycles ? ` · ${cycles} cycles` : ''}. Tap start when ready.`);
+      setDoneMessage(`Coach picked ${PATTERNS[idx].name}${cycles ? ` · ${cycles} cycles` : ''}.${autoStart ? '' : ' Tap start when ready.'}`);
+      // v9: "Start 2m Breath" on Home really starts the session.
+      if (autoStart) window.setTimeout(() => toggleRef.current(), 350);
     });
     return off;
     // eslint-disable-next-line react-hooks/exhaustive-deps

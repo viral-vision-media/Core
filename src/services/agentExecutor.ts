@@ -15,6 +15,7 @@ import type {
   ActivityVerdict,
   AgentMemoryCategory,
   BookEntry,
+  BookPagePhoto,
   Challenge,
   CoreData,
   DailyChecklist,
@@ -61,7 +62,9 @@ import { morningRoutineEnd, skincareDoneCount, skincareTimelineLine, skincareTim
 import type { Routine, RoutineStep, ScheduleEvent, ScheduleCategory, SchedulePlace, SkincareStep } from '../types/core';
 import { setMusicVolume } from '../utils/music';
 import { adherence, adherenceLabel, dosesForDate, normalizeHhmmList, stockDaysLeft } from '../utils/medicines';
-import { addDays, createId, emptyDailyMetrics, fromDateKey, keyDiffDays, toDateKey, weekStartKey } from '../utils/date';
+import { addDays, createId, emptyDailyMetrics, formatHHMM12h, fromDateKey, getLastNDays, keyDiffDays, toDateKey, weekStartKey } from '../utils/date';
+import { instantAtWall, now as clockNow } from '../utils/clock';
+import { forecastBrief } from '../utils/forecastStore';
 import { getRandomStoicQuote } from '../data/stoic';
 import { habitMissedPeriods, isHabitCompleteOn, isReminderDueOn, outcomeStats } from '../utils/recurrence';
 
@@ -527,7 +530,7 @@ export function resolvePage(raw: unknown): NavTab | null {
 const PAGE_NAMES: Record<NavTab, string> = {
   today: 'Today', discipline: 'Discipline', quit: 'Quit', habits: 'Habits', counters: 'Counters', tasks: 'Tasks', routines: 'Routines', goals: 'Goals',
   water: 'Water', breathing: 'Breathing', gym: 'Gym', sleep: 'Sleep', meals: 'Meals', timers: 'Timers', reminders: 'Reminders', ai: 'Coach',
-  charts: 'Charts', focus: 'Focus', journal: 'Journal', journey: 'Journey', settings: 'Settings', medicines: 'Medicines', music: 'Music', scripts: 'Scripts',
+  charts: 'Charts', focus: 'Focus', journal: 'Journal', journey: 'Journey', settings: 'Settings', medicines: 'Medicines', music: 'Music', scripts: 'Scripts', books: 'Reading Studio',
   schedule: 'Schedule', skincare: 'Skincare',
 };
 
@@ -563,8 +566,58 @@ const HANDLERS: Record<AgentToolName, Handler> = {
   log_water: (ctx) => {
     const { a, store, today } = ctx;
     const amt = Math.round(clamp(a.amountMl, 50, 2000, 250));
-    store.addWater(today, amt);
-    return mutate(ctx, `+${amt}ml water`, `Removed ${amt}ml water`, () => store.addWater(today, -amt));
+    // v9: "I drank water at 12" back-fills the drink at that time so the pattern stays honest.
+    const atHm = toHhmm(a.at);
+    const atIso = atHm ? instantAtWall(today, parseHmLocal(atHm, -1)).toISOString() : undefined;
+    if (atHm && atIso && new Date(atIso).getTime() > clockNow().getTime() + 60_000) return invalid(ctx.name, 'That time is still in the future — log the drink when it happens.');
+    store.addWater(today, amt, atIso);
+    return mutate(ctx, `+${amt}ml water${atHm ? ` at ${formatHHMM12h(atHm)}` : ''}`, `Removed ${amt}ml water`, () => store.addWater(today, -amt));
+  },
+  // ---- v9 ----
+  get_forecast: (ctx) => {
+    const { today, data } = ctx;
+    const m = data.dailyLogs[today] || emptyDailyMetrics();
+    const coldDays = getLastNDays(today, 14).filter((k) => data.dailyLogs[k]?.dailyChecklist?.coldShower).length;
+    const brief = forecastBrief({ workoutDoneToday: m.workoutMinutes > 0, coldShowerHabit: coldDays >= 5 });
+    if (!brief) return ok(ctx.name, 'No forecast is loaded for this location yet (open the app once with location + internet). Answer from general knowledge and say the live forecast is unavailable.');
+    return ok(
+      ctx.name,
+      `Now ${brief.nowC !== null ? `${Math.round(brief.nowC)}°C` : 'temperature unknown'}. ${brief.rain ? `Rain: ${brief.rain}.` : 'No rain expected for the rest of today.'} ${brief.sun ? `Sun: ${brief.sun}.` : ''} Shower advice: ${brief.shower?.line || 'no advice yet'} Rest of the day: ${brief.hourlyLine}.`
+    );
+  },
+  read_book_pages: (ctx) => {
+    const { a, data } = ctx;
+    const picked = pick(ctx.name, data.books || [], (b) => b.title, a.bookMatch, 'book');
+    if ('failure' in picked) return picked.failure;
+    const from = num(a.fromPage) ?? 0;
+    const to = num(a.toPage) ?? 99999;
+    const pages = (picked.item.pages || []).filter((p) => p.text && p.page >= from && p.page <= to).sort((x, y) => x.page - y.page) as Array<BookPagePhoto & { text: string }>;
+    if (!pages.length) return ok(ctx.name, `"${picked.item.title}" has no photographed pages with text yet${picked.item.pages?.length ? ' — the page photos still need to be analyzed (book_command analyze)' : ' — photograph a page in the Reading Studio first'}.`);
+    let budget = 7000;
+    const parts: string[] = [];
+    for (const p of pages) {
+      const t = p.text.slice(0, budget);
+      if (!t) break;
+      parts.push(`[page ${p.page}] ${t}`);
+      budget -= t.length;
+    }
+    return ok(ctx.name, `Pages of "${picked.item.title}":\n${parts.join('\n')}`);
+  },
+  book_command: (ctx) => {
+    const { a, data } = ctx;
+    const action = ['analyze', 'guide', 'open'].includes(String(a.action)) ? (String(a.action) as 'analyze' | 'guide' | 'open') : 'open';
+    const picked = pick(ctx.name, data.books || [], (b) => b.title, a.bookMatch ?? '', 'book');
+    if ('failure' in picked) return picked.failure;
+    const book = picked.item;
+    const pageNum = num(a.page);
+    const page = pageNum !== undefined ? book.pages?.find((p) => p.page === pageNum) : book.pages?.[book.pages.length - 1];
+    if (action === 'analyze' && !page) return invalid(ctx.name, `"${book.title}" has no photographed page${pageNum !== undefined ? ` number ${pageNum}` : ''} — add the photo first.`);
+    const chapterIdx = num(a.chapterIdx);
+    const chapter = chapterIdx !== undefined ? book.chapters?.[chapterIdx] : undefined;
+    if (action === 'guide' && book.chapters?.length && !chapter) return invalid(ctx.name, `Chapter ${chapterIdx} does not exist — "${book.title}" has ${book.chapters.length} chapters.`);
+    emit('navigate', { tab: 'books' });
+    emit('bookCommand', { action, bookId: book.id, pageId: page?.id, chapterIdx: chapter ? chapterIdx : undefined });
+    return ok(ctx.name, action === 'analyze' ? `Analyzing page ${page?.page} of "${book.title}" in the Reading Studio` : action === 'guide' ? `Writing the guide for "${chapter?.title || book.title}"` : `Opened "${book.title}"`);
   },
   log_mood_energy: (ctx) => {
     const { a, store, today, data } = ctx;
@@ -2124,7 +2177,7 @@ const HANDLERS: Record<AgentToolName, Handler> = {
   list_books: (ctx) => {
     const books = ctx.data.books || [];
     if (!books.length) return ok(ctx.name, 'No books yet.', { output: 'No books tracked. add_book adds one.' });
-    const lines = books.map((b) => `• ${b.title} by ${b.author || 'unknown'}: page ${b.currentPage}/${b.totalPages}${b.completed ? ' — COMPLETED' : b.currentPage > 0 ? '' : ' (not started)'}`);
+    const lines = books.map((b) => `• ${b.title} by ${b.author || 'unknown'}: page ${b.currentPage}/${b.totalPages}${b.completed ? ' — COMPLETED' : b.currentPage > 0 ? '' : ' (not started)'}${b.chapters?.length ? `; chapters: ${b.chapters.map((c) => c.title).join(', ')}` : ''}${b.pages?.length ? `; ${b.pages.length} photographed pages (${b.pages.filter((p) => p.text).length} with text)` : ''}${b.ebook ? `; e-book "${b.ebook.name}"` : ''}`);
     return ok(ctx.name, `${books.length} book${books.length === 1 ? '' : 's'}`, { output: lines.join('\n') });
   },
   list_scripts: (ctx) => {

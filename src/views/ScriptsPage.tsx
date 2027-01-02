@@ -2,8 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpenText, Heart, LoaderCircle, Pause, PenLine, Play, Sparkles, Square, Trash2, X } from 'lucide-react';
 import type { CoreData, Script, ScriptKind, ScriptSection, UserSettings } from '../types/core';
 import { aiRequest } from '../services/ai';
-import { on } from '../utils/appBus';
-import { narrateScript, stopActiveSpeech, type ScriptPlayback } from '../utils/audio';
+import { getNowPlaying, toggleScriptEverywhere, stopScriptEverywhere, subscribeScriptPlayer, REPEAT_OPTIONS } from '../utils/scriptPlayer';
 
 const KIND_LABEL: Record<ScriptKind, string> = {
   motivation: 'Motivation',
@@ -51,7 +50,6 @@ export const ScriptsPage: React.FC<ScriptsPageProps> = ({ data, settings, onAdd,
   const [writeText, setWriteText] = useState('');
   const [writeKind, setWriteKind] = useState<ScriptKind>('custom');
   const [sleepMin, setSleepMin] = useState(0);
-  const playbackRef = useRef<ScriptPlayback | null>(null);
   const addRef = useRef(onAdd);
   addRef.current = onAdd;
   const settingsRef = useRef(settings);
@@ -59,51 +57,20 @@ export const ScriptsPage: React.FC<ScriptsPageProps> = ({ data, settings, onAdd,
 
   const visible = filter === 'all' ? scripts : scripts.filter((s) => s.kind === filter);
 
+  // v9: playback runs through the one global script player, so the same script keeps playing when
+  // the user leaves this page and the mini bar / voice bubble can control it.
   const play = (script: Script) => {
-    playbackRef.current?.stop();
-    if (playingId === script.id) {
-      setPlayingId(null);
-      setSectionIdx(-1);
-      return;
-    }
-    const sections: ScriptSection[] = script.sections?.length ? script.sections : splitSections(script.text);
-    setPlayingId(script.id);
-    setSectionIdx(0);
-    onRecordPlayed(script.id);
-    const playback = narrateScript(sections, settingsRef.current, {
-      voiceStyle: script.voiceStyle,
-      onSection: (i) => setSectionIdx(i),
-      maxSeconds: sleepMin ? sleepMin * 60 : undefined,
-    });
-    playbackRef.current = playback;
-    void playback.done.finally(() => {
-      if (playbackRef.current === playback) {
-        setPlayingId(null);
-        setSectionIdx(-1);
-      }
-    });
+    toggleScriptEverywhere(script, settingsRef.current, 'library');
+    if (getNowPlaying()?.scriptId === script.id) onRecordPlayed(script.id);
   };
 
-  const stop = () => {
-    playbackRef.current?.stop();
-    playbackRef.current = null;
-    stopActiveSpeech();
-    setPlayingId(null);
-    setSectionIdx(-1);
-  };
+  const stop = () => stopScriptEverywhere();
 
-  // The agent's play_script tool navigates here and starts a script by id.
-  useEffect(() => {
-    const off = on('playScript', ({ scriptId }) => {
-      const s = (data.scripts || []).find((x) => x.id === scriptId);
-      if (s) window.setTimeout(() => play(s), 250);
-    });
-    return () => {
-      off();
-      playbackRef.current?.stop();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data.scripts]);
+  useEffect(() => subscribeScriptPlayer(() => {
+    const now = getNowPlaying();
+    setPlayingId(now?.scriptId ?? null);
+    setSectionIdx(now?.section ?? -1);
+  }), []);
 
   const generate = async () => {
     const brief = prompt.trim();
@@ -183,6 +150,15 @@ export const ScriptsPage: React.FC<ScriptsPageProps> = ({ data, settings, onAdd,
                     <button type="button" onClick={() => onUpdate(s.id, { favorite: !s.favorite })} aria-label={s.favorite ? 'Unfavorite' : 'Favorite'} className="p-1.5 text-slate-400 hover:text-rose-500"><Heart className={`w-4 h-4 ${s.favorite ? 'fill-rose-500 text-rose-500' : ''}`} /></button>
                     <button type="button" onClick={() => onDelete(s.id)} aria-label={`Delete ${s.title}`} className="p-1.5 text-slate-400 hover:text-rose-600"><Trash2 className="w-3.5 h-3.5" /></button>
                   </div>
+                </div>
+                {/* v9: repeat interval — the script plays every N minutes while the app is open */}
+                <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                  <span className="text-slate-500 dark:text-slate-400 mr-1">Repeat</span>
+                  {REPEAT_OPTIONS.map((min) => (
+                    <button key={min} type="button" onClick={() => onUpdate(s.id, { repeatEveryMin: min })} className={`h-7 px-2 rounded-lg font-semibold ${(s.repeatEveryMin || 0) === min ? 'bg-teal-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'}`}>
+                      {min === 0 ? 'off' : `${min}m`}
+                    </button>
+                  ))}
                 </div>
                 {playing && (
                   <div className="rounded-2xl bg-slate-50 dark:bg-[#0D131B] p-3 space-y-2">

@@ -219,7 +219,7 @@ const B = 'boolean';
 const A = 'array';
 
 export const AGENT_TOOLS: AgentToolDef[] = [
-  tool('log_water', 'Add water intake in millilitres for today (e.g. 250 for a glass). Hard safety cap 6000 ml/day.', { amountMl: N }, ['amountMl']),
+  tool('log_water', 'Add water intake in millilitres for today (e.g. 250 for a glass). Hard safety cap 6000 ml/day. Optional `at` (HH:MM) back-fills a drink at that time — "I drank water at 12".', { amountMl: N, at: S }, ['amountMl']),
   enumTool('add_habit', 'Create a new habit. frequency: daily (default) = every day; weekly / monthly = target times per week / month.', { title: S, category: S, type: S, target: N, unit: S, frequency: S }, { category: ['Health', 'Mind', 'Work', 'Growth'], frequency: ['daily', 'weekly', 'monthly'] }, ['title', 'category']),
   enumTool('set_habit_frequency', 'Change how often an existing habit is due (daily / weekly / monthly = times per period).', { titleMatch: S, frequency: S, target: N }, { frequency: ['daily', 'weekly', 'monthly'] }, ['titleMatch', 'frequency']),
   tool('toggle_habit', 'Mark an existing habit completed or incomplete for today by matching its title.', { titleMatch: S, completed: B }, ['titleMatch', 'completed']),
@@ -245,11 +245,15 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   tool('log_care', 'Check off daily hygiene, oral/face care & room environment (bath, skincareAm, makeBed, openWindows, cleanRoom, brushAm, brushEve, brushNight, faceWashAm, …).', { item: S, done: B }, ['item']),
   tool('log_shampoo', 'Log a hair wash / shampoo session today.', { date: S }),
   tool('log_book_pages', 'Log pages read today in a book (or create a new book if none exists).', { pages: N, bookTitle: S }, ['pages']),
+  // v9 — the coach reads the whole app and acts on its own
+  tool('get_forecast', "Today's weather forecast for the user's location: when it will rain, when the sun is out, and the shower advice (warm / hot / cold water). Use it for any weather, rain, shower or going-outside question.", {}),
+  tool('read_book_pages', 'Read the text of photographed book pages so you can explain, quiz or guide the user through them.', { bookMatch: S, fromPage: N, toPage: N }, ['bookMatch']),
+  enumTool('book_command', 'Ask the Reading Studio to run something on a book: analyze a photographed page (AI reads the image), write the in-depth guide for a chapter, or open the book.', { action: S, bookMatch: S, page: N, chapterIdx: N }, { action: ['analyze', 'guide', 'open'] }, ['action']),
   tool('add_custom_alarm', 'Create an additional custom alarm at a 24-hour HH:MM time with a clear label.', { time: S, label: S, hardUnlock: B }, ['time', 'label']),
   tool('set_alarm', 'Update the morning wake-up hard alarm time, label, or enabled status.', { time: S, enabled: B, label: S }),
   tool('add_routine_step', 'Add a new step to the Morning or Evening daily routine.', { period: S, title: S, minutes: N }, ['period', 'title']),
   tool('add_journal', 'Add a daily journal reflection entry.', { win: S, lesson: S, gratitude: S, note: S, mood: N }),
-  enumTool('navigate_tab', 'Open a specific page in the Core app.', { tab: S }, { tab: ['today', 'habits', 'counters', 'tasks', 'routines', 'goals', 'water', 'breathing', 'gym', 'sleep', 'meals', 'timers', 'reminders', 'ai', 'charts', 'focus', 'journal', 'journey', 'discipline', 'quit', 'settings', 'medicines', 'music', 'scripts'] }, ['tab']),
+  enumTool('navigate_tab', 'Open a specific page in the Core app.', { tab: S }, { tab: ['today', 'habits', 'counters', 'tasks', 'routines', 'goals', 'water', 'breathing', 'gym', 'sleep', 'meals', 'timers', 'reminders', 'ai', 'charts', 'focus', 'journal', 'journey', 'discipline', 'quit', 'settings', 'medicines', 'music', 'scripts', 'books'] }, ['tab']),
   tool('log_quit_craving', 'Log defeating a craving or resetting a quit addiction clock (Smoking, Nail Biting, TV, Bad Scroll, …).', { habitMatch: S, outcome: S }, ['habitMatch', 'outcome']),
   tool('log_booster', 'Mark a natural health booster as taken (Garlic, ginger, lemon water, Turmeric, Almonds, Green tea, Honey, Sunlight).', { titleMatch: S, done: B }, ['titleMatch']),
   tool('log_bed_escape', 'Bed-Loop Breaker: open_mission (60s escape), out_of_bed (+1 win) or in_bed.', { action: S }, ['action']),
@@ -327,7 +331,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   tool('list_challenges', 'List challenges — active ones with day X of N and the timer, plus history (completed/failed).', {}),
   tool('list_stakes', 'List commitment stakes: the rule, the penalty, and today\'s verdict (kept / broke / open).', {}),
   tool('list_rewards', 'List rewards with their unlock requirement and whether each was claimed.', {}),
-  tool('list_books', 'List books: pages read vs total pages, and which one is active.', {}),
+  tool('list_books', 'List the books in the Reading Studio with their chapters, page photos (how many have text) and reading position.', {}),
   tool('list_scripts', 'List saved coaching scripts the voice can read aloud (title, kind, length).', {}),
   tool('list_alarms', 'List the morning wake alarm and every custom alarm (time, label, weekdays, enabled).', {}),
   tool('list_meals', 'List the meals logged on a date (default today) with calories and protein.', { date: S }),
@@ -394,6 +398,8 @@ export type AgentToolName =
   | 'update_counter' | 'log_mood_energy' | 'log_sleep' | 'log_workout' | 'log_screen_time' | 'log_steps'
   | 'add_reminder' | 'remove_habit' | 'remove_task' | 'remove_reminder' | 'log_meal' | 'log_care'
   | 'log_shampoo' | 'log_book_pages' | 'add_custom_alarm' | 'set_alarm' | 'add_routine_step' | 'add_journal'
+  // v9
+  | 'get_forecast' | 'list_books' | 'read_book_pages' | 'book_command'
   | 'navigate_tab' | 'log_quit_craving' | 'log_booster' | 'log_bed_escape' | 'log_expense' | 'toggle_no_spend'
   | 'lock_morning_contract' | 'open_panic_reset' | 'set_goal' | 'set_bedtime' | 'log_focus'
   | 'add_medicine' | 'log_medicine' | 'update_medicine' | 'remove_medicine' | 'log_activity' | 'ask_check_in'

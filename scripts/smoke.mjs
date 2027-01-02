@@ -127,13 +127,14 @@ const go = async (name) => {
   }
 };
 // v8: the sidebar folds its groups — open every folded group first so each page button is visible.
-for (let i = 0; i < 6; i++) {
+for (let i = 0; i < 7; i++) {
   const foldedHeader = nav.locator('button[aria-expanded="false"]').first();
   if (!(await foldedHeader.count())) break;
   await foldedHeader.click({ timeout: 3000 }).catch(() => {});
   await d.waitForTimeout(150);
 }
-const pages = ['Discipline HQ', 'Quit & Bed Escape', 'AI Voice Coach', 'Habits', 'Counters', 'To-Do Tasks', 'Routines', 'Life Goals', 'Water Intake', 'Meals & Care', 'Medicines', 'Breathing', 'Workout & Yoga', 'Sleep & Alarm', 'Timers & HIIT', 'Reminders', 'Music', 'AI Scripts', 'Charts & Growth', 'Focus Timer', 'Journal', 'Settings & Install', 'Smart Schedule', 'Skincare & Hygiene'];
+// v9: labels come from the shared nav map (src/utils/navMap.ts).
+const pages = ['Discipline HQ', 'Quit & Bed Escape', 'AI Voice Coach', 'Habits', 'Counters', 'To-Do Tasks', 'Routines', 'Life Goals', 'Water', 'Meals', 'Medicines', 'Breathing', 'Workout & Yoga', 'Sleep & Alarm', 'Timers & HIIT', 'Reminders', 'Music', 'AI Scripts', 'Charts & Growth', 'Focus Timer', 'Journal', 'Settings', 'Smart Schedule', 'Skincare & Shower', 'Reading Studio', 'Journey'];
 let visited = 0;
 for (const name of pages) {
   try {
@@ -150,7 +151,7 @@ for (const name of pages) {
 console.log(`visited ${visited}/${pages.length} pages`);
 
 // Settings → AI panel exists
-await go('Settings & Install');
+await go('Settings');
 await d.waitForTimeout(800);
 const settingsText = await d.innerText('body');
 for (const must of ['AI Providers', 'Permissions Center', 'Coach & 24/7 automation', 'Backup']) {
@@ -210,7 +211,7 @@ try {
 
   await go('Sleep & Alarm');
   await d.getByText('Sleep debt · 14 days', { exact: true }).waitFor({ timeout: 6000 });
-  await go('Meals & Care');
+  await go('Meals');
   await d.getByText('Fasting window', { exact: true }).waitFor({ timeout: 6000 });
   await go('Medicines');
   await d.getByText('Shopping list', { exact: true }).waitFor({ timeout: 6000 });
@@ -228,7 +229,7 @@ try {
   await d.getByText('Prefers to train before breakfast').first().waitFor({ timeout: 4000 });
 
   await dismissLock();
-  await go('Settings & Install');
+  await go('Settings');
   await d.getByText('Strictness', { exact: true }).first().waitFor({ timeout: 6000 });
   const v3Settings = await d.innerText('body');
   for (const must of ['Surprise audits', 'Digital Sunset', 'Coach initiative', 'Haptics', 'PIN lock', 'What the coach knows', 'Backups & export', 'First-day setup']) {

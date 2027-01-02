@@ -750,6 +750,56 @@ async function startServer() {
     }
   });
 
+  // v9: Reading Studio — the AI reads a photographed book page (transcription + explanation)
+  app.post('/api/books/page', async (req: Request, res: Response) => {
+    if (!hasGeminiKey()) {
+      res.status(503).json({ error: NO_GEMINI_KEY_MESSAGE });
+      return;
+    }
+    try {
+      const imageBase64 = String(req.body?.imageBase64 || '').trim();
+      const mimeType = String(req.body?.mimeType || 'image/jpeg').split(';')[0];
+      const bookTitle = String(req.body?.title || 'the book').trim().slice(0, 120);
+      const pageNum = Number(req.body?.page || 0);
+      if (!imageBase64) {
+        res.status(400).json({ error: 'Page image is required.' });
+        return;
+      }
+      const prompt = [
+        `This is a photograph of page ${pageNum || '?'} of the paper book "${bookTitle}".`,
+        '1) Transcribe the printed text on the page exactly as written (keep paragraph breaks; ignore page numbers, headers and marginalia; use [illegible] for unreadable words).',
+        '2) Explain in 2-3 sentences what this page says and why it matters for the argument or story.',
+        '3) Give one suggestion that helps the reader get more out of this page.',
+      ].join('\n');
+      const interaction = await gemini(() =>
+        ai.interactions.create({
+          model: AI_MODELS.text,
+          input: [{ type: 'image', data: imageBase64, mime_type: mimeType }, { type: 'text', text: prompt }],
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: { text: { type: 'string' }, note: { type: 'string' }, suggestion: { type: 'string' } },
+              required: ['text', 'note', 'suggestion'],
+            },
+          },
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        })
+      );
+      const parsed = extractJson<{ text?: string; note?: string; suggestion?: string }>(interaction.output_text || '');
+      if (!parsed || (!parsed.text && !parsed.note)) {
+        res.status(502).json({ error: 'Could not read the page.' });
+        return;
+      }
+      res.json({ text: String(parsed.text || '').slice(0, 6000), note: String(parsed.note || '').slice(0, 700), suggestion: String(parsed.suggestion || '').slice(0, 300) });
+    } catch (err) {
+      const { status, message } = formatApiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
   // Fresh Dynamic AI Reminder Speech (unique natural male coaching line every trigger)
   app.post('/api/coach/dynamic-reminder', async (req: Request, res: Response) => {
     if (!hasGeminiKey()) {
@@ -771,6 +821,7 @@ async function startServer() {
         `Reminder category: ${category}. Task: "${title}".`,
         timeText ? `Exact local time right now: ${timeText}.` : '',
         weatherSummary ? `Current weather: ${weatherSummary}.` : '',
+        req.body?.hourly ? `Rest of today: ${String(req.body.hourly).slice(0, 120)}.` : '',
         snapshot ? `Live progress & 10-day context:\n${snapshot}` : '',
         'Rules: 1 to 2 natural, grounded, energetic male coach sentences meant to be read aloud cleanly. Mention time or weather/progress naturally if relevant. Never sound canned. Plain text only — zero markdown or emojis.',
       ]
@@ -864,13 +915,18 @@ async function startServer() {
         res.status(400).json({ error: 'Valid lat and lon are required.' });
         return;
       }
-      const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m`;
+      // v9: hourly + daily forecast ride along (rain timing, sun windows, shower advice).
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&hourly=temperature_2m,precipitation_probability,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max&timezone=auto&forecast_days=2`;
       const upstream = await fetch(url);
       if (!upstream.ok) {
         res.status(502).json({ error: 'Weather service unavailable.' });
         return;
       }
-      const payload = (await upstream.json()) as { current?: { temperature_2m?: number; relative_humidity_2m?: number; weather_code?: number; wind_speed_10m?: number } };
+      const payload = (await upstream.json()) as {
+        current?: { temperature_2m?: number; relative_humidity_2m?: number; weather_code?: number; wind_speed_10m?: number };
+        hourly?: Record<string, unknown>;
+        daily?: Record<string, unknown>;
+      };
       const cur = payload.current || {};
       const code = Number(cur.weather_code ?? 0);
       res.json({
@@ -879,6 +935,8 @@ async function startServer() {
         windKmh: Number(cur.wind_speed_10m ?? 0),
         code,
         condition: describeWeatherCode(code),
+        hourly: payload.hourly,
+        daily: payload.daily,
       });
     } catch (err) {
       const { status, message } = formatApiError(err);

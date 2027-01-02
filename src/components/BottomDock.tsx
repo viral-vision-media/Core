@@ -3,10 +3,8 @@ import {
   Ban,
   BarChart3,
   Bell,
-  CalendarDays,
-  Sparkles,
   BookOpen,
-  Images,
+  CalendarDays,
   CheckSquare,
   Droplets,
   Dumbbell,
@@ -15,6 +13,7 @@ import {
   Grid2x2,
   Hash,
   Home,
+  Images,
   Mic,
   Moon,
   Music,
@@ -24,12 +23,14 @@ import {
   Settings,
   Shield,
   ShieldAlert,
+  Sparkles,
   Timer,
   Utensils,
   Wind,
   Zap,
 } from 'lucide-react';
 import { NavTab } from '../types/core';
+import { DOCK_ORDER, NAV_ITEMS } from '../utils/navMap';
 
 interface BottomDockProps {
   activeTab: NavTab;
@@ -38,35 +39,32 @@ interface BottomDockProps {
   onOpenPanic?: () => void;
 }
 
+/** Literal Tailwind classes per colour (Tailwind only generates class names it can see). */
+const DOCK_COLORS: Record<string, { activeClass: string; barClass: string }> = {
+  teal: { activeClass: 'text-teal-600 dark:text-teal-400', barClass: 'bg-teal-500' },
+  emerald: { activeClass: 'text-emerald-600 dark:text-emerald-400', barClass: 'bg-emerald-500' },
+  sky: { activeClass: 'text-sky-600 dark:text-sky-400', barClass: 'bg-sky-500' },
+  indigo: { activeClass: 'text-indigo-600 dark:text-indigo-400', barClass: 'bg-indigo-500' },
+  rose: { activeClass: 'text-rose-600 dark:text-rose-400', barClass: 'bg-rose-500' },
+  amber: { activeClass: 'text-amber-600 dark:text-amber-400', barClass: 'bg-amber-500' },
+  violet: { activeClass: 'text-violet-600 dark:text-violet-400', barClass: 'bg-violet-500' },
+  fuchsia: { activeClass: 'text-fuchsia-600 dark:text-fuchsia-400', barClass: 'bg-fuchsia-500' },
+  slate: { activeClass: 'text-slate-900 dark:text-white', barClass: 'bg-slate-900 dark:bg-teal-400' },
+};
+const DOCK_COLOR_OF: Record<NavTab, keyof typeof DOCK_COLORS> = {
+  today: 'teal', ai: 'teal', schedule: 'teal', reminders: 'indigo', tasks: 'slate', habits: 'teal', routines: 'emerald', goals: 'amber', counters: 'indigo', books: 'violet', focus: 'amber',
+  water: 'sky', gym: 'emerald', meals: 'amber', skincare: 'rose', sleep: 'indigo', medicines: 'rose', breathing: 'teal', journal: 'sky', scripts: 'teal', music: 'fuchsia', timers: 'amber',
+  journey: 'teal', charts: 'teal', discipline: 'rose', quit: 'rose', settings: 'slate',
+};
+
+/** Label + icon per module — the dock shows the open module in its context slot (v9: from the shared nav map). */
+const MODULES: Array<{ id: NavTab; label: string; icon: Icon; activeClass: string; barClass: string }> = DOCK_ORDER.map((id) => {
+  const item = NAV_ITEMS[id];
+  return { id, label: item?.short || id, icon: item?.icon || Home, ...DOCK_COLORS[DOCK_COLOR_OF[id]] };
+});
+
 type Icon = typeof Dumbbell;
 
-/** Label + icon per module — the dock shows the open module in its context slot. */
-const MODULES: Array<{ id: NavTab; label: string; icon: Icon; activeClass: string; barClass: string }> = [
-  { id: 'discipline', label: 'Discipline', icon: Shield, activeClass: 'text-rose-600 dark:text-rose-400', barClass: 'bg-rose-500' },
-  { id: 'quit', label: 'Quit', icon: Ban, activeClass: 'text-rose-600 dark:text-rose-400', barClass: 'bg-rose-500' },
-  { id: 'gym', label: 'Train', icon: Dumbbell, activeClass: 'text-emerald-600 dark:text-emerald-400', barClass: 'bg-emerald-500' },
-  { id: 'water', label: 'Water', icon: Droplets, activeClass: 'text-sky-600 dark:text-sky-400', barClass: 'bg-sky-500' },
-  { id: 'breathing', label: 'Breathe', icon: Wind, activeClass: 'text-teal-600 dark:text-teal-400', barClass: 'bg-teal-500' },
-  { id: 'meals', label: 'Fuel', icon: Utensils, activeClass: 'text-amber-600 dark:text-amber-400', barClass: 'bg-amber-500' },
-  { id: 'habits', label: 'Habits', icon: Flame, activeClass: 'text-teal-600 dark:text-teal-400', barClass: 'bg-teal-500' },
-  { id: 'tasks', label: 'Tasks', icon: CheckSquare, activeClass: 'text-slate-900 dark:text-white', barClass: 'bg-slate-900 dark:bg-teal-400' },
-  { id: 'routines', label: 'Routines', icon: Repeat, activeClass: 'text-emerald-600 dark:text-emerald-400', barClass: 'bg-emerald-500' },
-  { id: 'sleep', label: 'Sleep', icon: Moon, activeClass: 'text-indigo-600 dark:text-indigo-400', barClass: 'bg-indigo-500' },
-  { id: 'medicines', label: 'Meds', icon: Pill, activeClass: 'text-rose-600 dark:text-rose-400', barClass: 'bg-rose-500' },
-  { id: 'music', label: 'Music', icon: Music, activeClass: 'text-fuchsia-600 dark:text-fuchsia-400', barClass: 'bg-fuchsia-500' },
-  { id: 'scripts', label: 'Scripts', icon: ScrollText, activeClass: 'text-teal-600 dark:text-teal-400', barClass: 'bg-teal-500' },
-  { id: 'timers', label: 'Timers', icon: Timer, activeClass: 'text-amber-600 dark:text-amber-400', barClass: 'bg-amber-500' },
-  { id: 'reminders', label: 'Alerts', icon: Bell, activeClass: 'text-indigo-600 dark:text-indigo-400', barClass: 'bg-indigo-500' },
-  { id: 'schedule', label: 'Schedule', icon: CalendarDays, activeClass: 'text-teal-600 dark:text-teal-400', barClass: 'bg-teal-500' },
-  { id: 'skincare', label: 'Skincare', icon: Sparkles, activeClass: 'text-rose-600 dark:text-rose-400', barClass: 'bg-rose-500' },
-  { id: 'goals', label: 'Goals', icon: Flag, activeClass: 'text-amber-600 dark:text-amber-400', barClass: 'bg-amber-500' },
-  { id: 'counters', label: 'Counters', icon: Hash, activeClass: 'text-indigo-600 dark:text-indigo-400', barClass: 'bg-indigo-500' },
-  { id: 'focus', label: 'Focus', icon: Zap, activeClass: 'text-teal-600 dark:text-teal-400', barClass: 'bg-teal-500' },
-  { id: 'charts', label: 'Charts', icon: BarChart3, activeClass: 'text-teal-600 dark:text-teal-400', barClass: 'bg-teal-500' },
-  { id: 'journal', label: 'Journal', icon: BookOpen, activeClass: 'text-sky-600 dark:text-sky-400', barClass: 'bg-sky-500' },
-  { id: 'journey', label: 'Journey', icon: Images, activeClass: 'text-teal-600 dark:text-teal-400', barClass: 'bg-teal-500' },
-  { id: 'settings', label: 'Settings', icon: Settings, activeClass: 'text-slate-900 dark:text-white', barClass: 'bg-slate-900 dark:bg-teal-400' },
-];
 
 /**
  * v4 phone dock: five fixed slots that always fit a 390 px screen —

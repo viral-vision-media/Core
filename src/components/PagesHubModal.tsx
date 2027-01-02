@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { skincareStreak } from '../utils/skincare';
 import {
   Ban,
   BarChart3,
@@ -33,7 +32,7 @@ import {
 } from 'lucide-react';
 import { CoreData, NavTab } from '../types/core';
 import { emptyDailyMetrics, isHabitComplete, toDateKey } from '../utils/date';
-import { EXERCISES } from '../data/exercises';
+import { NAV_GROUPS, NAV_ITEMS, navBadges } from '../utils/navMap';
 
 interface PagesHubModalProps {
   open: boolean;
@@ -73,226 +72,16 @@ export const PagesHubModal: React.FC<PagesHubModalProps> = ({
   const todayCalories = todayMeals.reduce((s, m) => s + (m.calories || 0), 0);
   const todayProtein = todayMeals.reduce((s, m) => s + (m.proteinGrams || 0), 0);
 
-  const quickLaunch: Array<{ id: NavTab; label: string; icon: typeof Droplets; badge: string }> = [
-    { id: 'discipline', label: 'Discipline', icon: Shield, badge: 'HQ' },
-    { id: 'quit', label: 'Quit & Bed', icon: Ban, badge: `${(data.quitHabits || []).length} clocks` },
-    { id: 'water', label: 'Water', icon: Droplets, badge: `${(metrics.waterMl / 1000).toFixed(1)}/6L` },
-    { id: 'breathing', label: 'Breathe', icon: Wind, badge: '6 paces' },
-    { id: 'meals', label: 'Macros', icon: Utensils, badge: `${todayProtein}g P` },
-    { id: 'gym', label: 'Bed / Home', icon: Dumbbell, badge: '6 modes' },
-    { id: 'sleep', label: 'Alarm', icon: Moon, badge: '30m lock' },
-    { id: 'reminders', label: 'Alerts', icon: Bell, badge: `${data.reminders.filter((r) => r.enabled).length}` },
-    { id: 'schedule', label: 'Smart schedule', icon: CalendarDays, badge: `${(data.schedule || []).length} events` },
-    { id: 'skincare', label: 'Skincare', icon: Sparkles, badge: data.skincare ? `${skincareStreak(data.skincare)}d streak` : 'new' },
-    { id: 'habits', label: 'Habits', icon: Flame, badge: `${habitsDone}/${data.habits.length}` },
-    { id: 'charts', label: 'Charts', icon: BarChart3, badge: 'Trends' },
-    { id: 'settings', label: 'Settings', icon: Settings, badge: 'Limits' },
-  ];
-
-  const groups: Array<{ title: string; items: HubItem[] }> = [
-    {
-      title: 'Overview',
-      items: [
-        {
-          id: 'today',
-          label: 'Home Cockpit',
-          subtitle: 'Live dashboard',
-          icon: Home,
-          tint: 'text-teal-600 dark:text-teal-400',
-        },
-        {
-          id: 'discipline',
-          label: 'Discipline HQ',
-          subtitle: 'Score · Contracts · Proof',
-          icon: Shield,
-          tint: 'text-rose-600 dark:text-rose-400',
-        },
-        {
-          id: 'quit',
-          label: 'Quit & Bed Escape',
-          subtitle: 'Addictions · Garlic · Bed Escape',
-          icon: Ban,
-          tint: 'text-rose-600 dark:text-rose-400',
-        },
-        {
-          id: 'ai',
-          label: 'AI Voice Coach',
-          subtitle: 'Real-time male coach',
-          icon: Mic,
-          tint: 'text-teal-600 dark:text-teal-400',
-        },
-      ],
-    },
-    {
-      title: 'Daily Growth',
-      items: [
-        {
-          id: 'habits',
-          label: 'Habits',
-          subtitle: `${habitsDone}/${data.habits.length} done`,
-          icon: Flame,
-          tint: 'text-teal-600 dark:text-teal-400',
-        },
-        {
-          id: 'counters',
-          label: 'Counters',
-          subtitle: `${data.counters.length} trackers`,
-          icon: Hash,
-          tint: 'text-indigo-500',
-        },
-        {
-          id: 'tasks',
-          label: 'To-Do Tasks',
-          subtitle: `${openTasks} open`,
-          icon: CheckSquare,
-          tint: 'text-slate-700 dark:text-slate-200',
-        },
-        {
-          id: 'routines',
-          label: 'Routines',
-          subtitle: `${routineStepsDone}/${routineStepsTotal} steps`,
-          icon: Repeat,
-          tint: 'text-emerald-500',
-        },
-        {
-          id: 'goals',
-          label: 'Life Goals',
-          subtitle: `${data.goals.length} active`,
-          icon: Flag,
-          tint: 'text-amber-500',
-        },
-      ],
-    },
-    {
-      title: 'Body, Food & Training',
-      items: [
-        {
-          id: 'meals',
-          label: 'Meals & Care',
-          subtitle: `${todayCalories} kcal · ${todayProtein}g P`,
-          icon: Utensils,
-          tint: 'text-amber-500',
-        },
-        {
-          id: 'water',
-          label: 'Water Intake',
-          subtitle: `${(metrics.waterMl / 1000).toFixed(1)}L / ${(data.settings.waterGoalMl / 1000).toFixed(1)}L`,
-          icon: Droplets,
-          tint: 'text-sky-500',
-        },
-        {
-          id: 'breathing',
-          label: 'Breathing Studio',
-          subtitle: '60fps + AI voice',
-          icon: Wind,
-          tint: 'text-teal-500',
-        },
-        {
-          id: 'gym',
-          label: 'Workout & Yoga',
-          subtitle: `${EXERCISES.length} home & bed moves`,
-          icon: Dumbbell,
-          tint: 'text-emerald-500',
-        },
-        {
-          id: 'sleep',
-          label: 'Sleep & Alarm',
-          subtitle: 'Sounds · 30m unlock',
-          icon: Moon,
-          tint: 'text-indigo-500',
-        },
-        {
-          id: 'medicines',
-          label: 'Medicines',
-          subtitle: `${(data.medicines || []).length} scheduled · AI analysis`,
-          icon: Pill,
-          tint: 'text-rose-500',
-        },
-        {
-          id: 'timers',
-          label: 'Timers & HIIT',
-          subtitle: 'HIIT · Stopwatch',
-          icon: Timer,
-          tint: 'text-amber-500',
-        },
-        {
-          id: 'reminders',
-          label: 'Reminders',
-          subtitle: `${data.reminders.filter((r) => r.enabled).length} active`,
-          icon: Bell,
-          tint: 'text-indigo-500',
-        },
-        {
-          id: 'schedule',
-          label: 'Smart schedule',
-          subtitle: 'Your day on one line — the coach moves it when plans change',
-          icon: CalendarDays,
-          tint: 'text-teal-500',
-        },
-        {
-          id: 'skincare',
-          label: 'Skincare & hygiene',
-          subtitle: 'AM / PM routine with pictures, times and a streak',
-          icon: Sparkles,
-          tint: 'text-rose-500',
-        },
-      ],
-    },
-    {
-      title: 'Insights & Controls',
-      items: [
-        {
-          id: 'music',
-          label: 'Music',
-          subtitle: `${(data.musicTracks || []).length} tracks · procedural mixes`,
-          icon: Music,
-          tint: 'text-fuchsia-500',
-        },
-        {
-          id: 'scripts',
-          label: 'AI Scripts',
-          subtitle: `${(data.scripts || []).length} to read aloud`,
-          icon: ScrollText,
-          tint: 'text-teal-600 dark:text-teal-400',
-        },
-        {
-          id: 'charts',
-          label: 'Charts & Growth',
-          subtitle: 'Trends & heatmaps',
-          icon: BarChart3,
-          tint: 'text-teal-600 dark:text-teal-400',
-        },
-        {
-          id: 'focus',
-          label: 'Focus Timer',
-          subtitle: `${metrics.focusMinutes}m today`,
-          icon: Timer,
-          tint: 'text-amber-500',
-        },
-        {
-          id: 'journal',
-          label: 'Journal',
-          subtitle: `${data.journal.length} entries`,
-          icon: BookOpen,
-          tint: 'text-sky-500',
-        },
-        {
-          id: 'journey',
-          label: 'Journey',
-          subtitle: `${(data.proofs || []).length} photos kept`,
-          icon: Images,
-          tint: 'text-teal-600 dark:text-teal-400',
-        },
-        {
-          id: 'settings',
-          label: 'Settings',
-          subtitle: `${metrics.screenTimeHours || 0}/${data.settings.screenTimeLimitHours ?? 3}h screen`,
-          icon: Smartphone,
-          tint: 'text-slate-600 dark:text-slate-300',
-        },
-      ],
-    },
-  ];
+  // v9: every badge and subtitle is a live number from the shared nav map — nothing is typed in by hand.
+  const badges = navBadges(data, todayKey);
+  const groups: Array<{ title: string; items: HubItem[] }> = NAV_GROUPS.map((g) => ({
+    title: g.title,
+    items: g.items.map((i) => ({ id: i.id, label: i.label, subtitle: (i.badge && badges[i.badge]) || i.description, icon: i.icon, tint: i.tint })),
+  }));
+  const quickLaunch: Array<{ id: NavTab; label: string; icon: typeof Droplets; badge: string }> = (['habits', 'water', 'gym', 'reminders', 'books', 'tasks', 'meals', 'sleep', 'skincare', 'schedule', 'journal', 'settings'] as NavTab[])
+    .map((id) => NAV_ITEMS[id])
+    .filter((i): i is NonNullable<typeof i> => Boolean(i))
+    .map((i) => ({ id: i.id, label: i.short, icon: i.icon as typeof Droplets, badge: (i.badge && badges[i.badge]) || (i.id === 'settings' ? 'AI keys & alarms' : i.id === 'sleep' ? (data.settings.alarmEnabled ? 'alarm on' : 'alarm off') : i.description) }));
 
   const q = query.trim().toLowerCase();
   const filteredGroups = useMemo(() => {

@@ -179,6 +179,58 @@ export function wall(): Date {
   return new Date(real.getTime() + shift);
 }
 
+/**
+ * The real instant of a wall-clock minute (HH:MM since midnight) on a given day in the user's
+ * location zone — the inverse of `wall()`. v9: back-filled drinks, reminder times and the
+ * coach's own scheduled reminders all go through here so they never use the device's zone.
+ */
+export function instantAtWall(dateKey: string, minutes: number): Date {
+  const real = now();
+  const shift = zoneOffsetMs(currentZone(), real) + real.getTimezoneOffset() * 60000;
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const w = new Date(real.getTime() + shift);
+  w.setFullYear(y, m - 1, d);
+  w.setHours(Math.floor((minutes % 1440) / 60), minutes % 60, 0, 0);
+  return new Date(w.getTime() - shift);
+}
+
+/**
+ * Upcoming real instants of a wall-clock HH:MM in the user's location zone — one per day for the
+ * next `days` days, today included. The native notification / alarm plans are built from these, so
+ * a reminder at 07:00 fires at 07:00 where the user is, not at 07:00 in the phone's zone.
+ */
+function addDaysKey(key: string, n: number): string {
+  const d = new Date(`${key}T12:00:00`);
+  d.setDate(d.getDate() + n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function upcomingWallInstants(hhmm: string, opts: { days?: number; nowMs?: number } = {}): Array<{ at: Date; dateKey: string; weekday: number; minute: number }> {
+  const [h, m] = (hhmm || '').split(':').map(Number);
+  const minute = (Number.isFinite(h) ? h : 0) * 60 + (m || 0);
+  const nowMs = opts.nowMs ?? realNowMs();
+  const today = todayKey();
+  const out: Array<{ at: Date; dateKey: string; weekday: number; minute: number }> = [];
+  for (let i = 0; i < (opts.days ?? 14); i++) {
+    const dateKey = addDaysKey(today, i);
+    const at = instantAtWall(dateKey, minute);
+    if (at.getTime() <= nowMs + 60_000) continue;
+    out.push({ at, dateKey, weekday: new Date(`${dateKey}T12:00:00`).getDay(), minute });
+  }
+  return out;
+}
+
+/** Weekday (0 = Sunday) of today in the user's location zone. */
+export function wallWeekday(): number {
+  return new Date(`${todayKey()}T12:00:00`).getDay();
+}
+
+/** The hour (0-23) of a real instant in the user's location zone. */
+export function wallHoursOf(instant: Date): number {
+  const shifted = new Date(instant.getTime() + zoneOffsetMs(currentZone(), instant));
+  return shifted.getUTCHours();
+}
+
 /** Today's date key (YYYY-MM-DD) in the user's location. */
 export function todayKey(): string {
   return keyOf(wall());

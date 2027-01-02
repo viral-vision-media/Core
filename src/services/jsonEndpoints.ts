@@ -495,6 +495,110 @@ export const GOAL_BREAKDOWN_SPEC: JsonEndpointSpec<{ tasks: string[] }> = {
 };
 
 /** Every JSON endpoint by path. The server registers one route per entry. */
+// ---- v9: Reading Studio + coach autopilot ----
+
+export interface ChapterGuide {
+  title: string;
+  summary: string;
+  keyPoints: string[];
+  actions: string[];
+  questions: string[];
+}
+
+export const CHAPTER_GUIDE_SPEC: JsonEndpointSpec<ChapterGuide> = {
+  path: '/api/books/guide',
+  system: 'You are a thoughtful reading coach writing an in-depth chapter guide. Return only valid JSON.',
+  maxTokens: 1100,
+  schema: {
+    type: 'object',
+    properties: {
+      title: str('Chapter title as printed'),
+      summary: str('4-7 sentences: what the chapter argues and how it connects to the previous ideas'),
+      keyPoints: strArray('4-7 key ideas, one line each, specific to this text'),
+      actions: strArray('2-4 practical exercises or ways to apply the chapter'),
+      questions: strArray('3-5 reflective questions for the reader'),
+    },
+    required: ['title', 'summary', 'keyPoints', 'actions', 'questions'],
+  },
+  buildPrompt(body) {
+    const title = String(body.title || '').trim();
+    const chapter = String(body.chapter || '').trim();
+    const text = String(body.text || '').trim();
+    if (!text) throw new AiError('No chapter text to guide.', 'server', 400);
+    return [
+      `Book: "${title}". Chapter: "${chapter}".`,
+      `Chapter text:\n${text.slice(0, 9000)}`,
+      'Write an in-depth guide to THIS chapter (quote or refer to its actual ideas — never generic advice).',
+      'Return strict JSON only: {"title": string, "summary": string (4-7 sentences), "keyPoints": string[] (4-7), "actions": string[] (2-4), "questions": string[] (3-5)}.',
+    ].join('\n');
+  },
+  parse(parsed) {
+    if (!parsed || (!textOf(parsed.summary) && !Array.isArray(parsed.keyPoints))) throw new AiError('The guide came back empty.', 'parse', 502);
+    return {
+      title: textOf(parsed.title, 120),
+      summary: textOf(parsed.summary, 1600),
+      keyPoints: listOf(parsed.keyPoints, 8, 260),
+      actions: listOf(parsed.actions, 5, 260),
+      questions: listOf(parsed.questions, 6, 220),
+    };
+  },
+};
+
+export const BOOK_ASK_SPEC: JsonEndpointSpec<{ answer: string; citations: string[] }> = {
+  path: '/api/books/ask',
+  system: 'You are a reading companion answering questions about a specific book from its text. Return only valid JSON.',
+  maxTokens: 700,
+  schema: {
+    type: 'object',
+    properties: { answer: str('3-6 sentences, grounded in the text'), citations: strArray('1-3 short verbatim phrases from the text that support the answer') },
+    required: ['answer'],
+  },
+  buildPrompt(body) {
+    const question = String(body.question || '').trim();
+    if (!question) throw new AiError('No question asked.', 'server', 400);
+    return [
+      `Book: "${String(body.title || '').trim()}".`,
+      `Text available (pages / chapter):\n${String(body.text || '').trim().slice(0, 9000)}`,
+      `Reader's question: ${question.slice(0, 400)}`,
+      'Answer from the text above. If the text does not contain the answer, say so plainly and answer from general knowledge of the book, marking it as such. Return strict JSON only: {"answer": string, "citations": string[]}.',
+    ].join('\n');
+  },
+  parse(parsed) {
+    if (!parsed || !textOf(parsed.answer)) throw new AiError('No answer came back.', 'parse', 502);
+    return { answer: textOf(parsed.answer, 1400), citations: listOf(parsed.citations, 3, 160) };
+  },
+};
+
+/** One call writes fresh lines for every rule the autopilot fired this round (cheap: one request). */
+export const AUTOPILOT_SPEC: JsonEndpointSpec<{ lines: Record<string, string> }> = {
+  path: '/api/coach/autopilot',
+  system: 'You are Core Coach speaking in your own voice, unprompted, about something you noticed in the user’s day. Return only valid JSON.',
+  maxTokens: 500,
+  schema: {},
+  buildPrompt(body) {
+    const items = Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : [];
+    if (!items.length) throw new AiError('Nothing to say.', 'server', 400);
+    return [
+      `You are the discipline coach inside the Core app. It is ${String(body.timeText || '')} for ${String(body.name || 'friend')}. You checked the app on your own and noticed the things below.`,
+      'Rewrite each draft as ONE short spoken line (max 32 words), second person, specific, warm but firm, no markdown. Keep the key fact (time, number, weather).',
+      `Noticed: ${JSON.stringify(items.map((i) => ({ id: i.id, draft: i.line, why: i.why }))).slice(0, 1800)}`,
+      'Return strict JSON only: an object { "<id>": "<spoken line>" } with every id.',
+    ].join('\n');
+  },
+  schemaFor() {
+    return null;
+  },
+  parse(parsed) {
+    const lines: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed || {})) {
+      const t = textOf(v, 240);
+      if (t && !/^\s*\{/.test(t)) lines[k] = t;
+    }
+    if (!Object.keys(lines).length) throw new AiError('No lines came back.', 'parse', 502);
+    return { lines };
+  },
+};
+
 export const JSON_ENDPOINTS: Record<string, JsonEndpointSpec<unknown>> = {
   [CHECKIN_SPEC.path]: CHECKIN_SPEC,
   [MEDICINE_SPEC.path]: MEDICINE_SPEC,
@@ -507,6 +611,9 @@ export const JSON_ENDPOINTS: Record<string, JsonEndpointSpec<unknown>> = {
   [WEEKLY_REVIEW_SPEC.path]: WEEKLY_REVIEW_SPEC,
   [WORKOUT_PLAN_SPEC.path]: WORKOUT_PLAN_SPEC,
   [GOAL_BREAKDOWN_SPEC.path]: GOAL_BREAKDOWN_SPEC,
+  [CHAPTER_GUIDE_SPEC.path]: CHAPTER_GUIDE_SPEC,
+  [BOOK_ASK_SPEC.path]: BOOK_ASK_SPEC,
+  [AUTOPILOT_SPEC.path]: AUTOPILOT_SPEC,
 };
 
 /** True when `path` is served by a spec in this module. */

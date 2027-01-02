@@ -1,5 +1,44 @@
 # Changelog
 
+## v9.0.0 — the coach that acts on its own, a Reading Studio, weather-aware advice, the Journey calendar
+
+### AI that keeps working
+- **Several built-in Gemini keys, used in turn.** `VITE_PRESET_GEMINI_KEY`, `VITE_PRESET_GEMINI_KEY_2`, `VITE_PRESET_GEMINI_KEY_3` (repository secrets `CORE_PRESET_GEMINI_KEY*`). Every key that exists is added as a profile; a key the user removed on purpose stays removed until *Restore built-in keys*.
+- **Cooldowns that match the real limit.** Google's `retryDelay` is read from the error: a per-minute window pauses the key for about a minute (it used to be ten), a daily quota for the stated time. A user's own request retries a key whose minute window has passed.
+- **A background budget.** Proactive features (pre-generated lines, nudges, audits, initiatives) share a 60-requests-per-day budget so they never eat the quota your chats need. Fresh reminder lines have their own cap (40/day) because they are user-facing moments.
+- **The real state, everywhere.** `getAiHealth()` → *AI ready · rate limit, retry in 40s · key resting 12 min · no key · offline*, shown on Home, the coach page, Reminders and Settings. **Try all keys again now** lifts every cooldown; **Restore built-in keys** re-adds the presets.
+- The coach's snapshot now carries the hydration pattern, the rest-of-day forecast and the shower advice. New coach tools: `get_forecast`, `read_book_pages`, `book_command`; `log_water` back-fills a drink at a time.
+
+### Coach autopilot
+- Rule engine `evaluateInitiatives` (hydration gap, shower before the rain, reading behind, short sleep, overdue tasks, streak at risk, evening wind-down) runs every 15 minutes and on resume. It creates at most 4 reminders and speaks at most 4 lines a day, never during the sleep window, never twice for the same reason. Lines are rewritten by the AI in one request (`/api/coach/autopilot`) and fall back to the rule's own words. Everything is logged (`coachLog`) and a created reminder can be undone from Home.
+
+### Reminders
+- Preset-type reminders (hydration, breathing, coaching) get a **fresh line written when they fire** (`/api/coach/dynamic-reminder`, user-priority, with the day's rain / sun hint), falling back to the pre-generated line, the reminder's note and the local rule.
+- The Reminders page shows what the coach scheduled today, the autopilot switch, *fresh AI line when a reminder fires*, *strict reminders lock the screen*, and **Check now**.
+
+### Reading Studio
+- Paper books: photograph a page (stored in IndexedDB, shrunk for the AI), **Read this page** transcribes and explains it (`/api/books/page`, vision). The text stays with the page so the coach can answer from it.
+- E-books: import TXT / EPUB / HTML / MD (a dependency-free EPUB reader), read in the app with adjustable text, per-chapter position.
+- Chapters: page ranges for paper books, imported chapters for e-books; **Write guide** produces a summary, key ideas, applications and questions from the chapter's own text (`/api/books/guide`).
+- **Ask the book** (`/api/books/ask`) answers from the photographed pages and the current chapter, with citations.
+- Reading timer, position slider, streak, pages-today. Agent commands `analyze | guide | open` are replayed when the page mounts.
+
+### Weather, water, Journey, gym
+- `fetchWeather` brings the hourly + daily Open-Meteo forecast (server and direct); `useWeather` exposes `hourly`, `daily`, `highlights`; `forecastStore` keeps the last forecast for plain-TS readers.
+- **Shower advisor** (`showerAdvice`): cold / cool / warm / hot water from temperature, season and rain timing, the best minute to shower, a line the coach says. On Home and Skincare.
+- **Drink timeline**: `addWater` records every drink with its time (`waterLog`); the Water page shows the timeline, the usual windows, the dry gap and a back-fill control; `hydrationPattern` / `suggestedHydrationMinute` drive the autopilot.
+- **Journey calendar** (`monthGrid`, `dayActivity`): the month at a glance with activity dots and a heat colour, a day detail, **Smart gym today** (`gymDay`), activity lines in the timeline.
+- **Gym achievements** (`evaluateAchievements`): 28 badges over workout logs, habits, reading and hydration; personal records, limit-breaking days, streaks; announced once (`AchievementsGrid`).
+
+### Navigation, scripts, clock
+- `navMap.ts` is the single source for sidebar, dock and pages hub (Today / Build / Body / Mind & Tools / Review / System) with live badges (`navBadges`).
+- `scriptPlayer.ts`: one global player; scripts play from the library, the voice bubble panel, the agent, or on a repeat interval (`Script.repeatEveryMin`, 15–120 minutes, never during sleep or focus). A now-playing bar follows the script.
+- Launch events (`gymLaunch`, `breathingLaunch`, `playScript`) are replayed when the lazy page mounts and can auto-start; Home's three CTAs really start their features.
+- Native notification / alarm plans use `upcomingWallInstants` (location wall clock), not the phone's zone; the network clock is re-synced every 30 minutes and the plans are rebuilt when the skew changes.
+
+### Settings
+- Settings → *Coach intelligence*: Coach autopilot, Fresh AI line when a reminder fires, Scripts on repeat, Scripts in the voice bubble, Reading goal, the live key state, Try all keys again now, Restore built-in keys.
+
 ## v8.0.0 — the routine clock, a smart schedule, the voice bubble, an alarm that cannot be missed
 
 ### The routine clock

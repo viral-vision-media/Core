@@ -11,8 +11,8 @@ export interface AppEvents {
   openCheckIn: { prompt?: string };
   speakNow: { text: string; style?: string };
   playScript: { scriptId: string };
-  gymLaunch: { exerciseId: string | null; sets?: number; reps?: number };
-  breathingLaunch: { patternIdx: number | null; cycles?: number };
+  gymLaunch: { exerciseId: string | null; sets?: number; reps?: number; autoStart?: boolean };
+  breathingLaunch: { patternIdx: number | null; cycles?: number; autoStart?: boolean };
   toast: { text: string; kind?: 'info' | 'success' | 'warn' };
   /** Music started by the agent — Gym/Breathing pages show a mini bar. */
   musicChanged: Record<string, never>;
@@ -48,6 +48,10 @@ export interface AppEvents {
   voiceStart: Record<string, never>;
   /** v8: open the schedule page focused on a day (YYYY-MM-DD). */
   openSchedule: { date?: string };
+  /** v9: the agent asks the Book Studio to run a page analysis / chapter guide (it owns the async AI call). */
+  bookCommand: { action: 'analyze' | 'guide' | 'open' | 'import'; bookId?: string; pageId?: string; chapterIdx?: number };
+  /** v9: run the coach's own checks right now (Home card button). */
+  coachAutopilotRun: Record<string, never>;
 }
 
 /** Events fired right before a lazy page mounts are buffered until a listener drains them. */
@@ -56,6 +60,19 @@ const pending = new Map<keyof AppEvents, AppEvents[keyof AppEvents]>();
 export function emitWhenReady<K extends keyof AppEvents>(event: K, payload: AppEvents[K]): void {
   pending.set(event, payload);
   emit(event, payload);
+  // A mounted listener handled it right away — nothing to replay when the page remounts later.
+  if (handlers.get(event)?.size) pending.delete(event);
+}
+
+/**
+ * Subscribe AND replay the event that was fired just before this (lazy) page mounted. This is how
+ * "start the workout" from Home / the agent reaches a page that did not exist yet.
+ */
+export function onOrTakePending<K extends keyof AppEvents>(event: K, handler: Handler<K>): () => void {
+  const off = on(event, handler);
+  const missed = takePending(event);
+  if (missed !== undefined) handler(missed);
+  return off;
 }
 
 export function takePending<K extends keyof AppEvents>(event: K): AppEvents[K] | undefined {

@@ -29,9 +29,92 @@ import {
   readRouterSettings,
   recordAiFailure,
   recordAiSuccess,
+  parseGeminiRetry,
   todayTokens,
   type TokenCount,
 } from './aiProfiles';
+
+// ---------------------------------------------------------------------------
+// v9: the daily request budget for BACKGROUND features, and the AI status chip
+// ---------------------------------------------------------------------------
+
+const BG_KEY = 'core_ai_bg_requests_v1';
+/** Google's free tier allows 250 requests a day per key; background coaching may use at most this many of them. */
+export const BACKGROUND_REQUESTS_PER_DAY = 60;
+/** A per-minute rate limit is over after this long; a user's own request may retry after it. */
+const MINUTE_WINDOW_MS = 60_000;
+
+function bgCounter(): { day: string; count: number } {
+  try {
+    const raw = localStorage.getItem(BG_KEY);
+    const parsed = raw ? (JSON.parse(raw) as { day?: string; count?: number }) : null;
+    const today = new Date().toISOString().slice(0, 10);
+    if (parsed && parsed.day === today && typeof parsed.count === 'number') return { day: today, count: parsed.count };
+  } catch {
+    // ignore
+  }
+  return { day: new Date().toISOString().slice(0, 10), count: 0 };
+}
+
+export function backgroundRequestsToday(): number {
+  return bgCounter().count;
+}
+
+function countBackgroundRequest(): void {
+  try {
+    const c = bgCounter();
+    localStorage.setItem(BG_KEY, JSON.stringify({ day: c.day, count: c.count + 1 }));
+  } catch {
+    // ignore
+  }
+}
+
+export interface AiHealth {
+  /** A chat provider can serve a request right now. */
+  ready: boolean;
+  /** Short human line for the chip ("AI ready", "Rate limit · retry in 42s"). */
+  label: string;
+  reason: 'ready' | 'no-key' | 'offline' | 'cooling' | 'budget';
+  /** Requests the first chat key made today (Google's free tier: 250 a day). */
+  requestsToday: number;
+  /** Chat providers currently in cooldown. */
+  cooling: Array<{ id: string; label: string; until: number; secondsLeft: number; code: string }>;
+  /** Background requests used today out of the budget. */
+  backgroundUsed: number;
+  backgroundBudget: number;
+  /** Number of built-in / own chat keys. */
+  keys: number;
+}
+
+/** v9: what the AI chip on Home and the Coach page shows. */
+export function getAiHealth(now: number = Date.now()): AiHealth {
+  const profiles = getAiProfiles();
+  const usage = getAiUsage();
+  const chat = profiles.filter((p) => p.enabled && p.apiKey && p.caps.includes('chat'));
+  const cooling = chat
+    .filter((p) => (usage[p.id]?.cooldownUntil || 0) > now)
+    .map((p) => ({ id: p.id, label: p.label, until: usage[p.id].cooldownUntil || 0, secondsLeft: Math.max(0, Math.ceil(((usage[p.id].cooldownUntil || 0) - now) / 1000)), code: (usage[p.id].lastError || '').split(':')[0] || 'rate-limit' }))
+    .sort((a, b) => a.until - b.until);
+  const today = new Date(now).toISOString().slice(0, 10);
+  const requestsToday = chat.reduce((sum, p) => (usage[p.id]?.day === today ? sum + (usage[p.id].todayRequests || 0) : sum), 0);
+  const backgroundUsed = backgroundRequestsToday();
+  const base = { requestsToday, cooling, backgroundUsed, backgroundBudget: BACKGROUND_REQUESTS_PER_DAY, keys: chat.length };
+  if (isOffline()) return { ...base, ready: false, reason: 'offline', label: 'Offline' };
+  if (!chat.length) return { ...base, ready: false, reason: 'no-key', label: 'No AI key' };
+  // A per-minute cooldown that started over a minute ago does not block a user's own request.
+  const blocking = cooling.filter((c) => !(c.code === 'rate-limit' && c.secondsLeft <= 0));
+  const shortOnly = cooling.length > 0 && cooling.every((c) => c.code === 'rate-limit');
+  if (!blocking.length && cooling.length) return { ...base, ready: true, reason: 'ready', label: 'AI ready' };
+  if (shortOnly) {
+    const s = cooling[0].secondsLeft;
+    return { ...base, ready: false, reason: 'cooling', label: s > 0 ? `Rate limit · retry in ${s < 60 ? `${s}s` : `${Math.ceil(s / 60)} min`}` : 'AI ready' };
+  }
+  if (cooling.length) {
+    const s = cooling[0].secondsLeft;
+    return { ...base, ready: false, reason: 'cooling', label: `Key resting · ${Math.ceil(s / 60)} min` };
+  }
+  return { ...base, ready: true, reason: 'ready', label: 'AI ready' };
+}
 
 import { AiError, fetchWithTimeout, isOffline, NO_KEY_MESSAGE, type AiErrorCode, type AiRoute, type Json } from './aiCore';
 import { isTransientError, withRetry } from '../utils/retry';
@@ -476,6 +559,19 @@ async function callDirect<T>(path: string, body: Json, opts: AiRequestOptions): 
   const cap = capabilityFor(path, body);
   const background = Boolean(opts.background);
   let candidates = opts.profileId ? profiles.filter((p) => p.id === opts.profileId) : rankProfiles(profiles, usage, cap, { background });
+  // v9: a USER's own request may retry a key whose per-minute rate limit started over a minute ago -
+  // the window has passed, and "cooling down" used to hide a key that would have worked.
+  if (!opts.profileId && !background) {
+    const now = Date.now();
+    const relaxed = profiles.filter((p) => {
+      if (!p.enabled || !p.apiKey || !p.caps.includes(cap) || candidates.includes(p)) return false;
+      const u = usage[p.id];
+      if (!u?.cooldownUntil || u.cooldownUntil <= now) return false;
+      const code = (u.lastError || '').split(':')[0];
+      return code === 'rate-limit' && now - (u.cooldownStartedAt || 0) >= MINUTE_WINDOW_MS && !u.cooldownDaily;
+    });
+    if (relaxed.length) candidates = [...candidates, ...relaxed];
+  }
   if (path === '/api/news') candidates = candidates.filter((p) => p.provider === 'gemini');
   if (opts.profileId && candidates[0]) {
     // A forced test must run even while the profile is cooling down.
@@ -496,6 +592,12 @@ async function callDirect<T>(path: string, body: Json, opts: AiRequestOptions): 
   if (background && todayTokens() >= settings.aiDailyTokenBudget) {
     throw new AiError('Today\'s AI token budget is spent — background coaching pauses until tomorrow. User requests still work.', 'budget', 402);
   }
+  // v9: Google limits REQUESTS a day, not tokens. Background coaching gets its own, smaller share so
+  // it can never use up the free daily requests the user needs for the coach, scripts and photos.
+  if (background && backgroundRequestsToday() >= BACKGROUND_REQUESTS_PER_DAY) {
+    throw new AiError('Background coaching used its share of today\'s AI requests — your own requests still work.', 'budget', 402);
+  }
+  if (background) countBackgroundRequest();
   if (!settings.aiAutoRotate || opts.profileId) candidates = candidates.slice(0, 1);
 
   let lastError: AiError | null = null;
@@ -513,7 +615,8 @@ async function callDirect<T>(path: string, body: Json, opts: AiRequestOptions): 
           ? err
           : new AiError(err instanceof Error ? err.message : 'Unexpected AI error.', 'server');
       e.profileId = profile.id;
-      recordAiFailure(profile.id, e.code, e.message, cooldownMsFor(e.code, e.status, profile.provider));
+      const retry = e.code === 'rate-limit' ? { retryMs: e.retryMs ?? null, daily: Boolean(e.daily) } : null;
+      recordAiFailure(profile.id, e.code, e.message, cooldownMsFor(e.code, e.status, profile.provider, retry), Boolean(retry?.daily));
       lastError = e;
       if (!isRotatable(e.code)) throw e;
       // Rotatable → try the next provider.
@@ -545,19 +648,33 @@ export interface WeatherPayload {
   windKmh: number;
   code: number;
   condition: string;
+  /** v9: raw Open-Meteo arrays for the hourly / daily forecast (parsed by `parseOpenMeteoForecast`). */
+  hourly?: Record<string, unknown>;
+  daily?: Record<string, unknown>;
 }
+
+const WEATHER_QUERY = 'current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&hourly=temperature_2m,precipitation_probability,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max&timezone=auto&forecast_days=2';
 
 export async function fetchWeather(lat: number, lon: number): Promise<WeatherPayload> {
   // Try the bundled server first on the web (it may be caching / proxying), otherwise hit Open-Meteo directly.
   if (resolveAiRoute() === 'server') {
+    // v9: an older server without the forecast arrays still answers the "now" part; the client
+    // fills the forecast itself in that case.
     const server = await callServer<WeatherPayload>(`/api/weather?lat=${lat}&lon=${lon}`, undefined, 8000);
-    if (server.ok) return server.data;
+    if (server.ok && server.data.hourly && server.data.daily) return server.data;
+    if (server.ok) {
+      const extra = await fetchForecastArrays(lat, lon).catch(() => null);
+      if (extra) return { ...server.data, ...extra };
+      return server.data;
+    }
   }
-  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m`;
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&${WEATHER_QUERY}`;
   const res = await fetchWithTimeout(url, { headers: { Accept: 'application/json' } }, 10000);
   if (!res.ok) throw new AiError('Weather service unavailable.', 'server', 502);
   const payload = (await res.json()) as {
     current?: { temperature_2m?: number; relative_humidity_2m?: number; weather_code?: number; wind_speed_10m?: number };
+    hourly?: Record<string, unknown>;
+    daily?: Record<string, unknown>;
   };
   const cur = payload.current || {};
   const code = Number(cur.weather_code ?? 0);
@@ -567,7 +684,16 @@ export async function fetchWeather(lat: number, lon: number): Promise<WeatherPay
     windKmh: Number(cur.wind_speed_10m ?? 0),
     code,
     condition: describeWeatherCode(code),
+    hourly: payload.hourly,
+    daily: payload.daily,
   };
+}
+
+async function fetchForecastArrays(lat: number, lon: number): Promise<{ hourly: Record<string, unknown>; daily: Record<string, unknown> } | null> {
+  const res = await fetchWithTimeout(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&${WEATHER_QUERY}`, { headers: { Accept: 'application/json' } }, 10000);
+  if (!res.ok) return null;
+  const payload = (await res.json()) as { hourly?: Record<string, unknown>; daily?: Record<string, unknown> };
+  return payload.hourly && payload.daily ? { hourly: payload.hourly, daily: payload.daily } : null;
 }
 
 // ---------------------------------------------------------------------------

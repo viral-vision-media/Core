@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { fetchWeather as requestWeather } from '../services/ai';
+import { dayHighlights, parseOpenMeteoForecast, type DayForecast, type HourPoint } from '../utils/weather';
+import { wallMinutes } from '../utils/clock';
+import { setForecast } from '../utils/forecastStore';
 
 export interface WeatherState {
   tempC: number | null;
@@ -13,6 +16,11 @@ export interface WeatherState {
   loading: boolean;
   error: string | null;
   refresh: () => void;
+  /** v9: today's remaining hours (location-local) — rain timing, sun windows, the shower advisor. */
+  hourly: HourPoint[];
+  daily: DayForecast[];
+  /** "rain at 2 PM" / "full sun 10 AM–12 PM" for the rest of today. */
+  highlights: { rain: string | null; sun: string | null; nextRainInMin: number | null };
 }
 
 const CACHE_KEY = 'core_weather_cache_v1';
@@ -28,6 +36,8 @@ interface CachedWeather {
   locationLabel: string;
   updatedAt: string;
   savedAt: number;
+  hourly?: HourPoint[];
+  daily?: DayForecast[];
 }
 
 function loadCached(): CachedWeather | null {
@@ -36,6 +46,7 @@ function loadCached(): CachedWeather | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CachedWeather;
     if (Date.now() - parsed.savedAt > CACHE_TTL_MS) return null;
+    if (!parsed.hourly || !parsed.daily) return null;
     return parsed;
   } catch {
     return null;
@@ -83,6 +94,16 @@ export function useWeather(): WeatherState {
     try {
       const coords = await requestCoords();
       const data = await requestWeather(coords.lat, coords.lon);
+      let hourly: HourPoint[] = [];
+      let daily: DayForecast[] = [];
+      if (data.hourly && data.daily) {
+        const dates = Array.isArray((data.daily as { time?: unknown }).time) ? ((data.daily as { time: string[] }).time) : [];
+        const todayLocal = dates[0] || '';
+        const parsed = parseOpenMeteoForecast({ hourly: data.hourly, daily: data.daily }, todayLocal, 0);
+        hourly = parsed.hourly;
+        daily = parsed.daily;
+        setForecast(hourly, daily);
+      }
 
       const entry: CachedWeather = {
         tempC: Math.round(data.tempC),
@@ -94,6 +115,8 @@ export function useWeather(): WeatherState {
         locationLabel: coords.label,
         updatedAt: new Date().toISOString(),
         savedAt: Date.now(),
+        hourly,
+        daily,
       };
       localStorage.setItem(CACHE_KEY, JSON.stringify(entry));
       setCached(entry);
@@ -122,5 +145,8 @@ export function useWeather(): WeatherState {
     loading,
     error,
     refresh: () => void fetchWeather(true),
+    hourly: cached?.hourly || [],
+    daily: cached?.daily || [],
+    highlights: dayHighlights(cached?.hourly || [], wallMinutes()),
   };
 }

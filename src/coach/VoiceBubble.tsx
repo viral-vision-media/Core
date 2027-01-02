@@ -1,5 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronUp, Mic, MicOff, Radio, Settings2, Square, Volume2, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronUp, Mic, MicOff, Play, Radio, ScrollText, Settings2, Square, Volume2, X } from 'lucide-react';
+import type { Script, UserSettings } from '../types/core';
+import { getNowPlaying, toggleScriptEverywhere, subscribeScriptPlayer } from '../utils/scriptPlayer';
 import { useCoach } from './CoachProvider';
 import { describeVoiceState } from './voiceState';
 import { setVoiceBubbleState } from '../services/nativeDevice';
@@ -33,7 +35,16 @@ function loadPos(): Pos | null {
  * On Android, Settings → "Voice bubble over other apps" adds a native twin of this orb that stays
  * on screen while other apps are open (VoiceBubbleService).
  */
-export const VoiceBubble: React.FC<{ hidden: boolean; onOpenCoach: () => void; onOpenSettings?: () => void }> = ({ hidden, onOpenCoach, onOpenSettings }) => {
+export const VoiceBubble: React.FC<{ hidden: boolean; onOpenCoach: () => void; onOpenSettings?: () => void; scripts?: Script[]; settings?: Partial<UserSettings>; onRecordPlayed?: (id: string) => void; onOpenScripts?: () => void }> = ({ hidden, onOpenCoach, onOpenSettings, scripts = [], settings, onRecordPlayed, onOpenScripts }) => {
+  const [nowPlayingId, setNowPlayingId] = useState<string | null>(getNowPlaying()?.scriptId ?? null);
+  useEffect(() => subscribeScriptPlayer(() => setNowPlayingId(getNowPlaying()?.scriptId ?? null)), []);
+  // Favorites first, then the newest — three is enough for a mini panel.
+  const quickScripts = useMemo(() => [...scripts].sort((a, b) => Number(b.favorite || false) - Number(a.favorite || false) || b.createdAt.localeCompare(a.createdAt)).slice(0, 3), [scripts]);
+  const playFromBubble = (script: Script) => {
+    if (!settings) return;
+    toggleScriptEverywhere(script, settings, 'bubble');
+    if (getNowPlaying()?.scriptId === script.id) onRecordPlayed?.(script.id);
+  };
   const c = useCoach();
   const [pos, setPos] = useState<Pos | null>(() => loadPos());
   const [dragging, setDragging] = useState(false);
@@ -161,6 +172,25 @@ export const VoiceBubble: React.FC<{ hidden: boolean; onOpenCoach: () => void; o
             {onOpenSettings && <button type="button" onClick={onOpenSettings} className="h-8 w-8 rounded-lg bg-white/10 flex items-center justify-center" aria-label="Voice settings"><Settings2 className="h-4 w-4" /></button>}
             <button type="button" onClick={onOpenCoach} className="h-8 px-2.5 rounded-lg bg-teal-600 text-[11px] font-semibold ml-auto">Open Coach</button>
           </div>
+          {/* v9: the latest scripts, playable from any page */}
+          {quickScripts.length > 0 && (
+            <div className="mt-2 pt-2 border-t border-white/10 space-y-1">
+              <p className="text-[10px] font-semibold text-white/50 uppercase tracking-wider flex items-center justify-between">
+                <span className="inline-flex items-center gap-1"><ScrollText className="w-3 h-3" /> Scripts</span>
+                {onOpenScripts && <button type="button" onClick={onOpenScripts} className="text-teal-300 normal-case tracking-normal">All</button>}
+              </p>
+              {quickScripts.map((script) => {
+                const playing = nowPlayingId === script.id;
+                return (
+                  <button key={script.id} type="button" onClick={() => playFromBubble(script)} className={`w-full h-8 px-2 rounded-lg flex items-center gap-2 text-[11px] ${playing ? 'bg-teal-600/30 text-teal-100' : 'bg-white/5 hover:bg-white/10 text-white/85'}`}>
+                    {playing ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                    <span className="truncate text-left flex-1">{script.title}</span>
+                    {script.repeatEveryMin ? <span className="text-[9px] text-white/50">{script.repeatEveryMin}m</span> : null}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 

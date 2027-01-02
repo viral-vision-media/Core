@@ -23,6 +23,7 @@ import { JSON_ENDPOINTS, extractJson, num, textOf, type JsonEndpointSpec } from 
 import { ensurePlayableAudio } from '../utils/audioFormat';
 import { countWords } from '../utils/voiceText';
 
+import { parseGeminiRetry } from './aiProfiles';
 import { AiError, fetchWithTimeout, isOffline, type Json } from './aiCore';
 
 const DEFAULT_TIMEOUT_MS = 45000;
@@ -122,7 +123,16 @@ function formatGeminiError(err: unknown, profileLabel: string): AiError {
     return new AiError(`${profileLabel}: refused the request (key may lack access to this model).`, 'bad-key', 403);
   }
   if (msg.includes('RESOURCE_EXHAUSTED') || status === 429) {
-    return new AiError(`${profileLabel}: daily quota or rate limit reached — rotating to the next provider.`, 'rate-limit', 429);
+    // v9: Google's answer says whether the minute window or the whole day is gone, and how long to wait.
+    const hint = parseGeminiRetry(msg);
+    const err = new AiError(
+      hint.daily ? `${profileLabel}: today's free quota is used up — rotating to the next key.` : `${profileLabel}: per-minute rate limit — rotating to the next key.`,
+      'rate-limit',
+      429
+    );
+    err.retryMs = hint.retryMs;
+    err.daily = hint.daily;
+    return err;
   }
   if (msg.includes('quota') || status === 402) {
     return new AiError(`${profileLabel}: quota exhausted.`, 'quota', 402);
@@ -886,6 +896,7 @@ export async function handleDirect(path: string, body: Json, profile: AiProfile,
         `Reminder category: ${category}. Task: "${title}".`,
         timeText ? `Exact local time right now: ${timeText}.` : '',
         weatherSummary ? `Current weather: ${weatherSummary}.` : '',
+        body.hourly ? `Rest of today: ${String(body.hourly).slice(0, 120)}.` : '',
         snapshot ? `Live progress & 10-day context:\n${snapshot}` : '',
         'Rules: 1 to 2 natural, grounded, energetic male coach sentences meant to be read aloud cleanly (max 45 words). Mention time or weather/progress naturally if relevant. Never sound canned. Plain text only — zero markdown or emojis.',
       ]
@@ -952,6 +963,23 @@ export async function handleDirect(path: string, body: Json, profile: AiProfile,
         coachTip: textOf(parsed.coachTip, 300),
         provider: profile.label,
       };
+    }
+    case '/api/books/page': {
+      const imageBase64 = String(body.imageBase64 || '').trim();
+      const mimeType = String(body.mimeType || 'image/jpeg').split(';')[0];
+      if (!imageBase64) throw new AiError('Page image is required.', 'server', 400);
+      const bookTitle = textOf(body.title, 120) || 'the book';
+      const pageNum = Number(body.page || 0);
+      const prompt = [
+        `This is a photograph of page ${pageNum || '?'} of the paper book "${bookTitle}".`,
+        '1) Transcribe the printed text on the page exactly as written (keep paragraph breaks; ignore page numbers, headers and marginalia; use [illegible] for unreadable words).',
+        '2) Explain in 2-3 sentences what this page says and why it matters for the argument or story.',
+        '3) Give one suggestion that helps the reader get more out of this page.',
+        'Return strict JSON only: {"text": string (the transcription), "note": string (the explanation), "suggestion": string (one sentence)}.',
+      ].join('\n');
+      const parsed = await generateJson<Json>(profile, prompt, 'You are a careful reader transcribing and explaining a book page. Return only valid JSON.', 2400, { data: imageBase64, mimeType });
+      if (!parsed || (!textOf(parsed.text) && !textOf(parsed.note))) throw new AiError('Could not read the page.', 'parse', 502);
+      return { text: textOf(parsed.text, 6000), note: textOf(parsed.note, 700), suggestion: textOf(parsed.suggestion, 300), provider: profile.label };
     }
     case '/api/proof/verify': {
       const imageBase64 = String(body.imageBase64 || '').trim();
@@ -1061,7 +1089,10 @@ export async function handleDirect(path: string, body: Json, profile: AiProfile,
     case '/api/coach/initiative':
     case '/api/coach/weekly-review':
     case '/api/workout/plan':
-    case '/api/goal/breakdown': {
+    case '/api/goal/breakdown':
+    case '/api/books/guide':
+    case '/api/books/ask':
+    case '/api/coach/autopilot': {
       const spec = JSON_ENDPOINTS[path] as JsonEndpointSpec<Json>;
       const parsed = await generateJson<Json>(profile, spec.buildPrompt(body), spec.system, spec.maxTokens);
       return { ...spec.parse(parsed, body), provider: profile.label };

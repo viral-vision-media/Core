@@ -65,6 +65,8 @@ jobs:
       - name: Build web bundle
         env:
           VITE_PRESET_GEMINI_KEY: ${{ secrets.CORE_PRESET_GEMINI_KEY }}
+          VITE_PRESET_GEMINI_KEY_2: ${{ secrets.CORE_PRESET_GEMINI_KEY_2 }}
+          VITE_PRESET_GEMINI_KEY_3: ${{ secrets.CORE_PRESET_GEMINI_KEY_3 }}
           VITE_PRESET_SPEECHIFY_KEY_1: ${{ secrets.CORE_PRESET_SPEECHIFY_KEY_1 }}
           VITE_PRESET_SPEECHIFY_KEY_2: ${{ secrets.CORE_PRESET_SPEECHIFY_KEY_2 }}
         run: npm run build
@@ -133,6 +135,20 @@ jobs:
             echo
             echo "### Changes in this build"
             git log -n 20 --pretty='- %s (`%h`)'
+            echo
+            echo "### v9.0 — the coach that acts on its own, a Reading Studio, weather-aware advice, the Journey calendar"
+            echo "**AI that keeps working** — several built-in Gemini keys are used in turn; a per-minute rate limit now pauses a key for about a minute instead of ten, the coach retries on its own, and the real key state is shown everywhere (AI ready · rate limit, retry in 40s · key resting). Settings → Coach intelligence has “Try all keys again now” and “Restore built-in keys”."
+            echo "**Coach autopilot** — without being asked, the coach checks your water gaps, the rain, your reading goal, short sleep, overdue tasks and streaks at risk. It schedules the missing reminders into your free gaps, speaks up in its own words, logs everything on Home (each action undoable) and never floods the day."
+            echo "**Reminders get a fresh line** — hydration, breathing and coaching reminders are written at the moment they fire (time, weather, your progress) instead of repeating yesterday’s sentence. The Reminders page shows what the coach scheduled today, with Check now."
+            echo "**Reading Studio** — add a paper book, photograph its pages and the coach transcribes and explains each one; import an e-book (TXT, EPUB, HTML, MD) and read it in the app; a reading timer turns minutes into logged pages; every chapter gets an in-depth guide written from its own text; ask the book anything. Coach tools: list_books, read_book_pages, book_command."
+            echo "**Weather that answers questions** — the hourly forecast powers “rain at 2 PM”, “full sun 10 AM–12”, and the shower advisor on Home and Skincare: warm, hot or cold water today, and the best time to shower before the rain."
+            echo "**Drink timeline** — every drink keeps its time. The coach learns when you usually drink, shows your dry gaps and schedules water into the next usual window. Back-fill a drink at the time you had it."
+            echo "**Journey calendar** — a month at a glance, every day coloured by how full it was and dotted by what happened (training, photos, journal, review, reading, water, focus). Tap a day to see exactly what was done. “Smart gym today” shows the session, sets, volume and gym photos."
+            echo "**Gym achievements** — 28 badges across strength, volume, consistency, pushing past your limits, body and mind. Personal records, limit-breaking days (20% over your best), streaks. New badges are announced once."
+            echo "**Life Command Center** — six life areas scored from today’s logs, the one lever to pull first, and Ask the strategist."
+            echo "**One navigation** — the sidebar, the dock and the pages hub now share one map with live badges (habits done, open tasks, alerts today, water %, pages). Home’s Start Workout Coach and Start 2m Breath really start the session; Talk to AI Coach starts the voice coach."
+            echo "**Scripts anywhere** — a script plays from the library, from the voice bubble on any page, or on a repeat interval (15 / 30 / 45 / 60 / 120 minutes) while the app is open; a small now-playing bar follows you."
+            echo "**The clock** — native notifications and alarms are planned from the network-synced location clock, re-checked every 30 minutes; a phone clock that drifts no longer moves your alarms."
             echo
             echo "### v8.0 — the routine clock, a smart schedule, the voice bubble, an alarm that cannot be missed"
             echo "**The routine clock** — every routine step has a real clock time anchored to your wake-up (6:00 wake-up → Make Bed 6:05–6:07, Brush Teeth 6:07–6:10). When a step's time arrives Core opens a check-in and the coach tells you to start it. A timeline with pictures, a live now marker and in-place editing."
@@ -263,6 +279,8 @@ jobs:
         env:
           VITE_BASE_PATH: /Core/
           VITE_PRESET_GEMINI_KEY: ${{ secrets.CORE_PRESET_GEMINI_KEY }}
+          VITE_PRESET_GEMINI_KEY_2: ${{ secrets.CORE_PRESET_GEMINI_KEY_2 }}
+          VITE_PRESET_GEMINI_KEY_3: ${{ secrets.CORE_PRESET_GEMINI_KEY_3 }}
           VITE_PRESET_SPEECHIFY_KEY_1: ${{ secrets.CORE_PRESET_SPEECHIFY_KEY_1 }}
           VITE_PRESET_SPEECHIFY_KEY_2: ${{ secrets.CORE_PRESET_SPEECHIFY_KEY_2 }}
         run: npm run build -- --base=/Core/

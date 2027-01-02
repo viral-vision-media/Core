@@ -1,11 +1,14 @@
 // High-capacity on-device IndexedDB vault for 100+ days of proof photos & custom uploaded alarm songs.
 
 const DB_NAME = 'core_media_db_v1';
-/** v2 (version 2) adds the scoped music library store; existing stores are untouched. */
-const DB_VERSION = 2;
+/** v3 (version 3) adds the Reading Studio store (page photos + imported e-books); earlier stores are untouched. */
+const DB_VERSION = 3;
 const STORE_PROOFS = 'proof_images';
 const STORE_ALARMS = 'alarm_songs';
 const STORE_MUSIC = 'music_tracks';
+const STORE_BOOKS = 'book_media';
+/** One photographed page or e-book text, as a data URL / string. */
+const MAX_BOOK_MEDIA_BYTES = 25 * 1024 * 1024;
 
 /** Maximum size of a custom alarm song (base64 inflates ~33%, so keep headroom on low-end phones). */
 export const MAX_ALARM_SONG_BYTES = 15 * 1024 * 1024;
@@ -53,6 +56,9 @@ function openMediaDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORE_MUSIC)) {
         db.createObjectStore(STORE_MUSIC, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_BOOKS)) {
+        db.createObjectStore(STORE_BOOKS, { keyPath: 'id' });
       }
     };
     req.onsuccess = () => {
@@ -363,5 +369,112 @@ export function readAudioDuration(file: File): Promise<number> {
     } catch {
       resolve(0);
     }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// v9: Reading Studio — photographed book pages and imported e-book text
+// ---------------------------------------------------------------------------
+
+export interface StoredBookMedia {
+  id: string;
+  /** Data URL for images, plain text for e-books. */
+  value: string;
+  savedAt: string;
+}
+
+/** Saves page photos / e-book text. Resolves false (never throws) when storage is full or unavailable. */
+export async function saveBookMedia(id: string, value: string): Promise<boolean> {
+  if (value.length > MAX_BOOK_MEDIA_BYTES) return false;
+  try {
+    await runTx(
+      STORE_BOOKS,
+      'readwrite',
+      (tx) => {
+        tx.objectStore(STORE_BOOKS).put({ id, value, savedAt: new Date().toISOString() } satisfies StoredBookMedia);
+      },
+      'resolve'
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function getBookMedia(id: string): Promise<string | null> {
+  try {
+    const record = await new Promise<StoredBookMedia | undefined>((resolve, reject) => {
+      void openMediaDb().then((db) => {
+        const tx = db.transaction(STORE_BOOKS, 'readonly');
+        const req = tx.objectStore(STORE_BOOKS).get(id);
+        req.onsuccess = () => resolve(req.result as StoredBookMedia | undefined);
+        req.onerror = () => reject(req.error);
+        tx.onabort = () => reject(tx.error);
+        tx.onerror = () => reject(tx.error);
+      }, reject);
+    });
+    return record?.value ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteBookMedia(id: string): Promise<void> {
+  try {
+    await runTx(
+      STORE_BOOKS,
+      'readwrite',
+      (tx) => {
+        tx.objectStore(STORE_BOOKS).delete(id);
+      },
+      'resolve'
+    );
+  } catch {
+    // Ignore
+  }
+}
+
+/** Down-scales a page photo so the AI sees a sharp page at a fraction of the bytes. */
+export function shrinkImage(file: Blob, maxSide = 1600, quality = 0.86): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('canvas unavailable');
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error('Could not shrink the image'));
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Could not read the image'));
+    };
+    img.src = url;
+  });
+}
+
+/** Tiny inline thumbnail for lists (a few KB). */
+export function thumbOf(dataUrl: string, side = 96): Promise<string> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = side;
+      canvas.height = Math.max(1, Math.round((side * img.height) / img.width));
+      canvas.getContext('2d')?.drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL('image/jpeg', 0.6));
+    };
+    img.onerror = () => resolve('');
+    img.src = dataUrl;
   });
 }

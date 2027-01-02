@@ -28,6 +28,10 @@ export class AiError extends Error {
   profileId?: string;
   /** True when every candidate was skipped because the daily token budget is spent. */
   budget?: boolean;
+  /** v9: for a rate limit — how long the provider asked us to wait (null when it did not say). */
+  retryMs?: number | null;
+  /** v9: true when the DAY quota is used up (not just the per-minute window). */
+  daily?: boolean;
 
   constructor(message: string, code: AiErrorCode, status = 500) {
     super(message);

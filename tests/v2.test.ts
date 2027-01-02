@@ -91,7 +91,7 @@ describe('AI router', () => {
   });
 
   it('maps error kinds to cooldown lengths and rotatable codes', () => {
-    assert.equal(cooldownMsFor('rate-limit', 429), 10 * 60 * 1000);
+    assert.equal(cooldownMsFor('rate-limit', 429), 90_000, 'v9: a per-minute window is not a ten-minute bench');
     assert.equal(cooldownMsFor('bad-key', 401), 60 * 60 * 1000);
     assert.ok(cooldownMsFor('server', 503) > 0);
     assert.equal(cooldownMsFor('parse'), 0);

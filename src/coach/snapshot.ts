@@ -1,6 +1,8 @@
 import type { CoreData, ProofCategory } from '../types/core';
 import type { WeatherState } from '../hooks/useWeather';
 import { addDays, emptyDailyMetrics, formatHHMM12h, formatTime12h, getLastNDays, isHabitComplete, toDateKey } from '../utils/date';
+import { hourlyLine, showerAdvice } from '../utils/weather';
+import { hydrationInsight, hydrationPattern } from '../utils/hydration';
 import { medicinesToText } from '../utils/medicines';
 import { activityToText } from '../utils/activity';
 import { v3ContextLines } from '../utils/aiSnapshot';
@@ -66,7 +68,18 @@ export function buildCoachSnapshot(data: CoreData, weather: WeatherState, batter
   const last30 = getLastNDays(today, 30);
   const avg30Water = Math.round(last30.reduce((sum, key) => sum + (data.dailyLogs[key]?.waterMl || 0), 0) / last30.length);
 
-  const weatherLine = weather.tempC !== null ? `${weather.tempC}°C / ${weather.tempF}°F, ${weather.condition}, Humidity ${weather.humidity}%` : 'unavailable';
+  const liveMin = wallMinutes();
+  const weatherLine =
+    (weather.tempC !== null ? `${weather.tempC}°C / ${weather.tempF}°F, ${weather.condition}, Humidity ${weather.humidity}%` : 'unavailable') +
+    (weather.hourly?.length ? ` | Rest of today: ${hourlyLine(weather.hourly, liveMin)}` : '');
+  // v9: the coach reasons from drink TIMES and the forecast, not just totals.
+  const hydration = hydrationPattern(data.waterLog, today, liveMin);
+  const hydrationLine = hydrationInsight(hydration, data.settings.waterGoalMl || 2500, metrics.waterMl);
+  // A "cold shower habit" = cold showers ticked on at least 5 of the last 14 days.
+  const coldDays = getLastNDays(today, 14).filter((k) => data.dailyLogs[k]?.dailyChecklist?.coldShower).length;
+  const shower = weather.hourly?.length
+    ? showerAdvice(weather.hourly, weather.daily || [], liveMin, { workoutDoneToday: metrics.workoutMinutes > 0, coldShowerHabit: coldDays >= 5, nowTempC: weather.tempC ?? undefined })
+    : null;
 
   const calGoal = data.settings.calorieGoal || 2200;
   const protGoal = data.settings.proteinGoalGrams || 140;
@@ -138,6 +151,8 @@ export function buildCoachSnapshot(data: CoreData, weather: WeatherState, batter
       : [],
     ...timeline.lines,
     `Live weather: ${weatherLine}`,
+    `Hydration pattern: ${hydrationLine}`,
+    ...(shower ? [`Shower advice (use it when the user asks about showering or when the daily checklist bath is still open): ${shower.line}`] : []),
     `Alarms: Primary ${data.settings.alarmEnabled ? `ON at ${formatHHMM12h(data.settings.wakeTime)}` : 'OFF'} | Extra alarms: ${(data.customAlarms || []).filter((a) => a.enabled).length} active | Bedtime: ${formatHHMM12h(data.settings.bedTime)}`,
     `Today habits: ${doneHabits}/${data.habits.length} [${habitTitles.join(', ')}]`,
     `Today body: Water ${Math.min(6000, metrics.waterMl)}/${Math.min(6000, data.settings.waterGoalMl)}ml (HARD 6.0L SAFETY CAP), Sleep ${metrics.sleepHours}h, Mood ${metrics.mood}/5, Energy ${metrics.energy}/5, Workout ${metrics.workoutMinutes}m`,
